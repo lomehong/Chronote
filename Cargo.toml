@@ -36,7 +36,7 @@ tauri-plugin-dialog = "=2.6.0"
 # 漏开时应用内更新与助手连通性测试会无视系统代理直连（v0.1.0～v0.2.0 升级失败的根因）。
 # 访问 127.0.0.1 的回环客户端一律显式 `.no_proxy()`。
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls", "system-proxy"] }
-tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls", "zip"] }
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "zip"] }
 url = "2"
 tokio = { version = "1", features = ["time"] }
 tiny_http = "0.12"
