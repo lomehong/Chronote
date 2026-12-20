@@ -82,3 +82,30 @@
 - **性能与体积**：首次启动专用浏览器约需 1–3 秒（等待 CDP 端口，上限 25 秒）；每次浏览器调用为该次操作建立一次 CDP WebSocket；`browser-profile` 会随使用增长，未做自动清理；`web_fetch` 2 MB 截断 / 5 跳上限未做大响应实测。
 - **安全边界**：`web_search` / `web_fetch` 的 SSRF 守卫基于解析时 DNS（固定到解析结果）并拒绝非公网地址；未覆盖系统 hosts 被篡改、代理自身访问内网等本机环境风险。网页内容属于不可信输入，可能包含针对模型的提示词注入；系统提示要求不编造并引用来源，但未做内容级过滤。浏览器工具与联网工具由同一组开关控制、默认开启（用户可关闭），关闭后 MCP 与内置助手同时生效。
 - **截图**：S13 未采集界面截图；窄窗口设置页布局未走查；未用第三方 MCP 客户端（如桌面 MCP 宿主）实际调用 web / browser 工具（仅在 E2E 中以 Node HTTP 调 MCP 端点与 `chronote-agent.exe` 真实链路验证）。
+
+## 5. 追加：v0.2.2 发布记录与解包版冒烟（2026-12-21）
+
+本节追加于 §4 之后，不改写上文历史结论。
+
+- **提交与 tag**：`main` 提交 `585e37f`（`feat: S12 笔记历史版本与 S13 联网/浏览器工具（v0.2.2）`，47 个文件新增 / 修改，含三处版本号与 `Cargo.lock` / `ui/package-lock.json` 升到 `0.2.2`）已推送；附注 tag `v0.2.2` 指向 `585e37f`。
+- **流水线**：
+  - `main` CI run `50690017575`：**success**（Windows checks：前端检查 / 构建、fmt、clippy、全量 Rust 测试、结构守卫、构建双 exe）。
+  - Release workflow run `50690027641`：**success**（全部步骤 success：前端检查 / 构建、`verify-release-version` 0.2.2、fmt / clippy / 全量测试、结构守卫、签名 NSIS 构建、`Prepare latest.json`、`Publish GitHub Release`；2026-12-20T23:04:18Z 完成）。
+- **发布结果**：GitHub Release [v0.2.2](https://github.com/lomehong/Chronote/releases/tag/v0.2.2) 已发布，正式版（非 draft / prerelease），发布时间 `2026-12-20T23:03:30Z`（本地 2026-12-21 07:03）。资产 3 个：
+  - `Chronote_0.2.2_x64-setup.exe` — 15,525,501 字节（SHA-256 `166cc6f96e682e176f23119dac979ad6eeabd4f62c58c0b6786c6660054aefa8`）；
+  - `Chronote_0.2.2_x64-setup.exe.sig` — 436 字节（SHA-256 `a3c70b777b36552ae985297523c98beac825b79e8bbc3d804d2af2759af4a0b3`）；
+  - `latest.json` — 717 字节（SHA-256 `bdd649c5ec8c6504a2925d63b0875e60d4563d56ae69ae8e36bb7953b1582e15`）。
+- **清单与签名核对**（经 GitHub API 资产端点取回内容）：
+  - `latest.json`：`version = "0.2.2"`，`platforms.windows-x86_64.url` 指向 `https://github.com/lomehong/Chronote/releases/download/v0.2.2/Chronote_0.2.2_x64-setup.exe`，`signature` 与 `.sig` 内容逐字符一致；GitHub `/releases/latest` 解析到 `v0.2.2`，经系统代理访问公开端点 `/releases/latest/download/latest.json` 返回同一清单；
+  - 下载的三个资产 SHA-256 与 GitHub API 资产摘要一致；用 `src-tauri/tauri.conf.json` 内置 minisign 公钥验签 `verified = true`（签名算法 `ED` 预哈希，密钥 ID `31D14319E7D12CDF` 一致，受信注释含 `file:Chronote_0.2.2_x64-setup.exe`、`version:0.2.2`）；
+  - `7z x` 解包确认安装包含 `chronote.exe`（22,567,936 字节）与 `chronote-agent.exe`（33,878,528 字节）。
+- **安装包解包版真机冒烟（15 / 15 PASS）**：用从 Release 下载并已校验的安装包解压出的 release 双 exe，在临时 `CHRONOTE_DATA_DIR`、WebView2 CDP 下运行（**不使用** debug-only 环境变量：真实必应、默认可见浏览器、mock OpenAI SSE 模型仅作助手推理端点）：
+  1. 启动版本 `app_version = 0.2.2`、`schema_version = 2`；
+  2. S12：历史版本入口 / 宽弹层 / 预览切换 / 恢复 / 新历史（第三版 → 第二版 → 第一版）；
+  3. 设置默认 `web_enabled=true`、`browser_enabled=true`、`browser_available=Microsoft Edge`；
+  4. MCP `tools/list` 33 个（含 `web_search` / `browser_navigate` 等）；
+  5. `web_search("杭州 今天 天气", 3)` 经真实必应返回结果（首条为杭州天气预报页面，含标题 / 链接 / 摘要）；
+  6. `web_fetch("https://example.com/")` 读取成功（title `Example Domain`）；`web_fetch("http://127.0.0.1/page1")` 被拒（「只能读取公开互联网地址」）；
+  7. 默认可见 Edge 窗口打开本地测试页「发布版测试页」，PowerShell 窗口标题匹配 `发布版测试页 - 用户配置 1 - Microsoft Edge`；`browser_snapshot` 返回编号元素（`[1] input:text "输入关键词"` 等）；`browser_close` 关闭成功；
+  8. 助手页配置 mock 模型后发送「查一下杭州今天的天气」：mock 首轮请求携带 33 个工具 → 流式 `web_search` 工具调用 → 真实必应结果经回环网关回传模型（tool 消息含 `"source":"Bing"`）→ 最终回复「搜索完成：已获得真实必应结果。」；关闭联网开关后 `tools/list` 为 31；主窗口 0 未捕获异常 / `console.error`。
+- **仍未验**：`v0.2.1 → v0.2.2` 的真实在线升级全链路（检查 → 下载 → 验签通过 → 保存协调 → passive NSIS 安装 → 重启后版本变化）；实际 NSIS 安装向导与覆盖安装重启；真实厂商模型端点在线调用；§4 列出的 Chrome 路径、新标签页自动切换、复杂站点（登录 / CAPTCHA / SPA / 下载上传）等场景。
