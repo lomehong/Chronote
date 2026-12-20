@@ -1,0 +1,149 @@
+# Agent 接入指南（内置助手 + 本地 MCP）
+
+时简 Chronote 自 S9 起提供可选扩展 **Agent 结合**（所有者批准的扩展，不修改 `docs/product-design-v0.1.md` 的需求权威）。它有两种形态，共用同一套 Rust 工具层与同一套高风险确认机制：
+
+1. **内置 AI 助手**：主窗口侧栏的「助手」页，配置模型端点后可直接对话并管理任务 / 笔记。
+2. **本地 MCP 接入**：默认关闭；开启后仅监听 `127.0.0.1`，让本机其他 Agent / MCP 客户端读写时简；也提供 `chronote --mcp-bridge` stdio 桥给只支持命令的客户端。
+
+> 应用**默认离线**：没有配置模型端点且没有启用 MCP 时，应用不发起任何网络请求。前端 `ui/src` 仍保持零网络访问（结构守卫强制）；联网只发生在 Rust 后端且由用户配置触发。
+
+---
+
+## 1. 内置助手
+
+### 配置
+
+主窗口 → 侧栏底部「设置」→ 设置窗口「助手」分区：
+
+| 项 | 说明 |
+| --- | --- |
+| 提供方 | `OpenAI 兼容`（Chat Completions）或 `Anthropic`（Messages） |
+| Base URL | 留空使用提供方默认地址；也可填写自建网关 / 本地兼容服务地址（需以 `http://` 或 `https://` 开头） |
+| 模型 | 留空使用默认模型；也可填写端点支持的任意模型名 |
+| API Key | 只保存在本机数据库 `meta.agent_api_key`；保存后界面只显示 `••••` + 尾号，不回显明文；不写入备份 |
+
+保存后可点「测试连接」发送一次最小请求验证端点与 Key（成功 / 失败都如实提示，不伪造成功）。修改提供方、Base URL 或模型会重置当前对话上下文；清除 API Key 后助手不可用，直到重新填写并保存。
+
+### 使用
+
+- 进入「助手」页，输入消息后按 `Enter` 发送（`Shift+Enter` 换行）；「清空对话」清除界面记录与模型上下文。
+- 助手回复为纯文本气泡；每次工具调用在对话中以一行工具轨迹显示（工具名 + 结果摘要）；失败以错误样式显示；接口错误（HTTP 状态 / 网络失败）以错误消息出现在对话里，不会显示虚假的成功。
+- 对话记录与模型上下文保存在本机数据库 `meta.agent_session`（版本 v1、单会话，不含备份）；应用重启后保留。切换提供方 / 模型 / Base URL 会清空。
+- 一次用户消息内最多执行 8 轮工具调用；单条用户消息最多 8,000 字；发给模型的单个工具结果超过 16,000 字会截断并注明；对话展示最多保留最近 200 条。
+
+### 与模型共享的数据
+
+只有用户**主动配置并发送消息**后，Rust 后端才会向配置的端点发送：系统提示、当前会话的对话内容、工具定义，以及工具执行结果（可能包含任务标题 / 描述 / 计划日期、笔记标题 / 正文、关联关系等）。请只配置你信任的模型端点。
+
+---
+
+## 2. 本地 MCP 接入
+
+### 开启与关闭
+
+设置窗口「助手」→「本地 MCP 接入」：
+
+- 端口范围 1024–65535，默认 `3939`；端口被占用时启用会失败并如实提示，不会留下半启动状态。
+- 点击「启用本地 MCP」后：只监听 `127.0.0.1:<port>`，自动生成 64 位十六进制 Bearer Token，把连接信息写入数据目录的 `mcp.json`，并把启用状态写入 `meta.mcp_enabled` / `meta.mcp_port` / `meta.mcp_token`。
+- 重启应用时，如果上次处于启用状态会自动按保存的端口与 Token 恢复；恢复失败不影响应用启动。
+- 「应用端口」会重启监听；「重置 Token」立即生成新 Token 并重启（已启用时），旧 Token 立刻失效（401）。
+- 「停用并关闭端口」立即关闭监听并移除 `mcp.json`；之后应用重启不会自动启用。
+
+### 传输与协议
+
+- 端点：`POST http://127.0.0.1:<port>/mcp`（Streamable HTTP，无状态；响应 `Content-Type: application/json`；`initialize` 响应带 `Mcp-Session-Id: chronote-local`）。
+- 认证：每个请求必须带 `Authorization: Bearer <token>`；缺失或错误返回 HTTP 401。
+- 请求：JSON-RPC 2.0；通知（无 `id`，如 `notifications/initialized`）返回 HTTP 202 空响应。
+- 支持方法：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`。
+- 协议版本：客户端请求 `2024-11-05` / `2025-03-26` / `2025-06-18` 时按请求协商，否则回落到 `2025-03-26`。
+- `tools/call` 结果为标准 `content: [{ type: "text", text: <JSON> }]` 与 `isError`；工具参数 / 业务错误以 `isError: true` 返回文本，未知方法返回 JSON-RPC `-32601`。
+- 未实现：GET SSE 流、有状态会话、OAuth / 远程访问、采样 / 提示词等其它 MCP 能力。仅支持本机回环。
+
+### 客户端配置
+
+**HTTP 客户端（支持 Streamable HTTP 的客户端）**：使用设置页显示的「本机端点」与「Bearer Token」，把它加入客户端的远程 MCP 配置（HTTP 头 `Authorization: Bearer <token>`）。
+
+**stdio 客户端（只支持命令的客户端，如常见桌面客户端）**：应用可执行文件支持 `--mcp-bridge`；它从数据目录的 `mcp.json`（或环境变量 `CHRONOTE_DATA_DIR` 指定的目录）读取端点与 Token，把 stdin 每行 JSON-RPC 请求转发到本机 HTTP 服务并把响应写到 stdout（不初始化窗口 / 不创建第二实例）。设置页提供「复制 MCP 客户端配置（stdio）」按钮，内容形如：
+
+```json
+{
+  "mcpServers": {
+    "chronote": {
+      "command": "<安装目录>\\chronote.exe",
+      "args": ["--mcp-bridge"]
+    }
+  }
+}
+```
+
+注意：stdio 桥要求 Chronote 正在运行且已启用本地 MCP 接入；未启用 / 未运行时对请求返回 JSON-RPC 错误。重置 Token 后旧 `mcp.json` 会被覆盖，桥会读取新配置。
+
+---
+
+## 3. 共享工具层（22 个工具）
+
+工具定义在 `src-tauri/src/tools.rs`，内置助手与 MCP 的 `tools/list` 使用同一份清单；写操作复用与 IPC 命令相同的写路径（`Db` 锁 → `BEGIN IMMEDIATE` 事务 → 成功后才替换快照 → 广播 `workspace-changed` 让主窗口即时刷新；失败时快照不动）。
+
+### 只读（7）
+
+| 工具 | 参数 | 说明 |
+| --- | --- | --- |
+| `get_today` | 无 | 今日视图（今日日期、待办、待续、今日已完成） |
+| `list_tasks` | `status`（`todo` 默认 / `done` / `all`）、`search`、`planned_from`、`planned_to`、`include_trashed`、`limit`（1–200，默认 50） | 列出任务；按候选任务排序（计划日期优先、再创建时间） |
+| `get_task` | `task_id` | 任务详情 + 关联笔记摘要（含回收站中的关联对象） |
+| `list_notes` | `search`、`limit`（1–100，默认 20） | 未在回收站笔记摘要 / 搜索片段 |
+| `get_note` | `note_id` | 笔记全文（Markdown）+ 关联任务 |
+| `get_plan` | `date`（默认今天）、`mode`（`day` / `week` 默认 `week`） | 计划日 / 周视图 |
+| `get_review` | `from`、`to`（默认最近七天） | 回顾三列表与摘要 |
+
+### 直接写入（11）
+
+| 工具 | 说明 |
+| --- | --- |
+| `create_task` | 新建任务（标题、描述可选、计划日期可选） |
+| `update_task` | 只修改传入的标题 / 描述 |
+| `set_task_status` | 完成 / 重新打开（`done`） |
+| `set_task_date` | 改期（`YYYY-MM-DD`）或取消安排（`null`） |
+| `create_note` | 新建笔记；可带 `link_task_id` 在单事务里创建并关联 |
+| `update_note` | 只修改传入的标题 / 正文 |
+| `link_task_note` | 关联已有任务与笔记（幂等） |
+| `unlink_task_note` | 解除关联（不删对象） |
+| `create_task_linked` | 从笔记新建任务并关联（单事务） |
+| `restore_task` / `restore_note` | 从回收站恢复（只清 `deleted_at`） |
+
+### 高风险（4，必须经确认卡片）
+
+| 工具 | 说明 | 未确认时 |
+| --- | --- | --- |
+| `trash_task` / `trash_note` | 移入回收站（只写 `deleted_at`，不删关系） | 不执行，返回「用户拒绝 / 确认超时」 |
+| `purge_task` / `purge_note` | 永久删除回收站里的对象及其关联（对象须已在回收站） | 不执行；非回收站对象直接拒绝，不弹卡片 |
+
+> 恢复正常对象属于低风险、可逆操作，直接执行；回收站与永久删除仍遵循产品规则（只改 `deleted_at` / 只删所选对象及其关联）。
+
+### 确认卡片流程
+
+`trash_*` / `purge_*` 执行前，后端在主窗口弹出 sheet（与现有确认面板同一组件，默认焦点在「拒绝」，Esc / 遮罩 = 拒绝）：
+
+- 标题：`助手请求执行操作` 或 `MCP 客户端请求执行操作`；正文写明操作对象与后果；底部标注来源与工具名。
+- 用户点「允许」→ 唤醒等待线程执行工具；点「拒绝」/ Esc / 遮罩 → 工具返回错误文本（MCP `isError: true`；内置助手把拒绝结果告诉模型并如实说明未执行）。
+- 等待超时 180 秒按拒绝处理，并自动关闭卡片。
+- 此确认只保护经 Agent 工具层发起的操作；应用界面自身的移入回收站 / 永久删除面板保持不变。
+
+---
+
+## 4. 存储、备份与隐私
+
+Agent 相关设置全部在既有 `meta` 表中，**不进入完整备份**（备份只包含任务、笔记、关联，见技术方案 §7）：
+
+| meta 键 | 内容 |
+| --- | --- |
+| `agent_provider` | `openai` / `anthropic` |
+| `agent_base_url` | 模型端点基础地址（默认不落库，按提供方回退默认值） |
+| `agent_model` | 模型名 |
+| `agent_api_key` | API Key 明文（仅本机库；界面只回显尾号提示） |
+| `agent_session` | 助手对话与提供方上下文 JSON（v1 单会话） |
+| `mcp_enabled` / `mcp_port` / `mcp_token` | 本地 MCP 开关、端口与 Bearer Token |
+
+数据目录下的 `mcp.json` 含本机端点与 Token，供 stdio 桥读取；停用 MCP 时删除。不要把它或 Token 分享给不可信程序。测试或便携场景可用环境变量 `CHRONOTE_DATA_DIR` 指定独立数据目录（同时影响 `mcp.json` 位置），自动化测试一律使用独立临时目录，不触碰 `%LOCALAPPDATA%\com.chronote.app\`。
+
+更完整的威胁模型见 [SECURITY.md](../SECURITY.md)。

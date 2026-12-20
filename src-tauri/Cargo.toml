@@ -27,10 +27,15 @@ chronote-storage = { workspace = true }
 chronote-markdown = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-single-instance = { workspace = true }
 tauri-plugin-opener = { workspace = true }
 tauri-plugin-dialog = { workspace = true }
+reqwest = { workspace = true }
+tauri-plugin-updater = { workspace = true }
+url = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

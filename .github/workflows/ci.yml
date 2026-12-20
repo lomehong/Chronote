@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  check:
+    name: Windows checks
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Frontend check (tsc + eslint + unit tests)
+        working-directory: ui
+        run: npm run check
+
+      - name: Frontend build
+        working-directory: ui
+        run: npm run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.93.0"
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Rust format
+        run: cargo fmt --all --check
+
+      - name: Rust clippy (deny warnings, jobs 2)
+        run: cargo clippy --workspace --all-targets --jobs 2 -- -D warnings
+
+      - name: Rust tests (jobs 2)
+        run: cargo test --workspace --jobs 2
+
+      - name: Structure guards
+        shell: bash
+        run: bash scripts/structure-guards.sh
+
+      - name: Build desktop shell (custom-protocol, jobs 2)
+        run: cargo build -p chronote --features custom-protocol --jobs 2

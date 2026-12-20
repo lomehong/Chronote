@@ -1,0 +1,41 @@
+{
+  "name": "时简 Chronote",
+  "direction": "02 折页",
+  "status": "已接入侧栏、关于页、favicon 与 Windows 打包图标",
+  "master": "app-icon.svg",
+  "mark": "mark.svg",
+  "logo": {
+    "light": "logo-light.svg",
+    "dark": "logo-dark.svg"
+  },
+  "windows_icon": "icon.ico",
+  "favicon": {
+    "svg": "favicon.svg",
+    "ico": "favicon.ico"
+  },
+  "small_sizes": [
+    16,
+    24
+  ],
+  "png_sizes": [
+    16,
+    24,
+    32,
+    48,
+    64,
+    128,
+    256,
+    512
+  ],
+  "font_licenses": [
+    "LICENSE-Inter.txt",
+    "LICENSE-NotoSansSC.txt"
+  ],
+  "tauri_icon_mapping": {
+    "app-icon.png": "app-icon.png",
+    "32x32.png": "sizes/32x32.png",
+    "128x128.png": "sizes/128x128.png",
+    "128x128@2x.png": "sizes/256x256.png",
+    "icon.ico": "icon.ico"
+  }
+}

@@ -1,0 +1,125 @@
+/* 助手页（Agent 扩展）：对话记录、工具轨迹、输入栏；沿用 v0.3 的卡面与 token。 */
+
+.agent-page .toolbar { gap: var(--sp-2); }
+.agent-toolbar-actions { display: flex; align-items: center; gap: var(--sp-2); }
+.agent-content { min-height: 100%; flex: 1; }
+.agent-thread { display: flex; flex-direction: column; gap: 12px; padding-bottom: var(--sp-3); }
+.agent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--sp-2);
+  padding: 44px var(--sp-4) var(--sp-6);
+  color: var(--label-2);
+}
+.agent-empty .icon { width: 30px; height: 30px; color: var(--accent); }
+.agent-empty .empty-title { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: 600; color: var(--label); }
+.agent-empty .empty-text { max-width: 420px; font-size: var(--fs-control); line-height: 20px; }
+.agent-suggestions { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: center; margin-top: var(--sp-2); }
+.agent-msg { display: flex; flex-direction: column; gap: 4px; max-width: 88%; }
+.agent-msg--user { align-self: flex-end; align-items: flex-end; }
+.agent-msg--assistant, .agent-msg--error { align-self: flex-start; align-items: flex-start; }
+.agent-bubble {
+  padding: 9px 13px;
+  border-radius: 15px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.agent-msg--user .agent-bubble {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-bottom-right-radius: 6px;
+}
+.agent-msg--assistant .agent-bubble {
+  background: var(--card);
+  color: var(--label);
+  box-shadow: var(--sh-card);
+  border-bottom-left-radius: 6px;
+}
+.agent-msg--error .agent-bubble {
+  background: color-mix(in srgb, var(--red) 10%, var(--card));
+  color: var(--red);
+  box-shadow: 0 0 0 .5px color-mix(in srgb, var(--red) 28%, transparent);
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+}
+.agent-msg--error .icon { width: 15px; height: 15px; flex: none; margin-top: 3px; }
+.agent-msg-time { font-size: var(--fs-tag); line-height: 14px; color: var(--label-3); padding: 0 3px; }
+.agent-tool {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 92%;
+  padding: 5px 10px;
+  border-radius: var(--r-full);
+  background: var(--fill);
+  font-size: var(--fs-meta);
+  line-height: 18px;
+  color: var(--label-2);
+}
+.agent-tool-name { font-weight: 600; color: var(--label); flex: none; }
+.agent-tool-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.agent-tool.is-failed { color: var(--red); }
+.agent-tool.is-failed .agent-tool-name { color: var(--red); }
+.agent-thinking {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 7px 12px;
+  border-radius: var(--r-full);
+  background: var(--fill);
+  font-size: var(--fs-meta);
+  line-height: 18px;
+  color: var(--label-2);
+}
+.agent-thinking .spinner { width: 12px; height: 12px; }
+.agent-composer {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  padding: 12px var(--content-x) var(--sp-4);
+  border-top: 1px solid var(--sep);
+  background: var(--bg);
+}
+.agent-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 160px;
+  resize: none;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--sh-card);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--label);
+  user-select: text;
+}
+.agent-input::placeholder { color: var(--label-3); }
+.agent-input:focus-visible { outline: 0; box-shadow: var(--sh-card), 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-tint); }
+.agent-send { height: 38px; padding: 0 var(--sp-4); border-radius: var(--r-lg); }
+.agent-send .icon { width: 15px; height: 15px; }
+.agent-setup {
+  background: var(--card);
+  border-radius: var(--r-xl);
+  box-shadow: var(--sh-card);
+  padding: var(--sp-6);
+  margin-top: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+.agent-setup h2 { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: 600; }
+.agent-setup p { font-size: var(--fs-control); line-height: 20px; color: var(--label-2); max-width: 480px; }
+.agent-setup .actions { margin-top: var(--sp-2); }

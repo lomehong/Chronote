@@ -1,14 +1,23 @@
 //! 时简 Chronote 应用壳（技术方案 1、5）：装配插件、打开数据库与快照、注册命令。
 //! 只做装配，不写业务规则——规则在 chronote-core，持久化在 chronote-storage。
 
+mod agent;
 mod commands;
 mod error;
+mod mcp;
 mod state;
+mod tools;
+mod updater;
 
 use chronote_storage::Db;
 use tauri::Manager;
 
 use crate::state::AppState;
+
+/// stdio 桥入口（`chronote --mcp-bridge`）：不初始化 Tauri 窗口，只转发 MCP 请求到本机服务。
+pub fn run_mcp_bridge() -> i32 {
+    mcp::run_mcp_bridge()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -34,9 +43,13 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // 数据目录：Tauri app_local_data_dir（%LOCALAPPDATA%\com.chronote.app）。
-            // 空目录即首次启动：建库、建表、装载空快照 → 今日页空状态（AC-01）。
-            let data_dir = app.path().app_local_data_dir()?;
+            // 数据目录：默认 Tauri app_local_data_dir（%LOCALAPPDATA%\com.chronote.app）。
+            // 设置 CHRONOTE_DATA_DIR 时改用指定目录（测试隔离 / 便携场景）；空目录即首次启动：
+            // 建库、建表、装载空快照 → 今日页空状态（AC-01）。
+            let data_dir = match std::env::var_os("CHRONOTE_DATA_DIR") {
+                Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
+                _ => app.path().app_local_data_dir()?,
+            };
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("chronote.db");
             // 数据无法打开（技术方案 7.5）：不删除、不改写任何现有文件——把 chronote.db* 改名保留在
@@ -63,6 +76,13 @@ pub fn run() {
                 .load_workspace()
                 .map_err(|e| format!("无法读取数据：{e}"))?;
             app.manage(AppState::new(data_dir, db, snapshot, recovery));
+            // 在线升级插件：配置来自 tauri.conf.json 的 plugins.updater（GitHub Releases + 内置公钥）。
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            // 可选本地 MCP：若上次已启用，按保存的端口与 Token 自动恢复（失败不影响应用启动）。
+            mcp::auto_start(app.handle());
+            // 在线升级：加载自动更新开关并启动后台自动检查 / 自动安装循环。
+            updater::init(app.handle());
             Ok(())
         });
     // 调试构建额外注册测试钩子（让 note_update / 关联写命令返回 storage 错误，用于真机验证 AC-15、AC-22；外链试运行）；发布构建不含。
@@ -109,6 +129,19 @@ pub fn run() {
         commands::theme_set,
         commands::open_settings,
         commands::settings_take_open,
+        agent::agent_settings_get,
+        agent::agent_settings_set,
+        agent::agent_get_state,
+        agent::agent_clear_session,
+        agent::agent_send_message,
+        agent::agent_resolve_confirmation,
+        agent::agent_pending_confirmations,
+        agent::agent_test_connection,
+        agent::mcp_config_set,
+        agent::mcp_regenerate_token,
+        updater::updates_get_status,
+        updater::updates_set_auto,
+        updater::updates_check,
         commands::debug_set_fail_note_save,
         commands::debug_set_dry_open_external,
         commands::debug_take_opened_external,
@@ -163,7 +196,20 @@ pub fn run() {
         commands::settings_get,
         commands::theme_set,
         commands::open_settings,
-        commands::settings_take_open
+        commands::settings_take_open,
+        agent::agent_settings_get,
+        agent::agent_settings_set,
+        agent::agent_get_state,
+        agent::agent_clear_session,
+        agent::agent_send_message,
+        agent::agent_resolve_confirmation,
+        agent::agent_pending_confirmations,
+        agent::agent_test_connection,
+        agent::mcp_config_set,
+        agent::mcp_regenerate_token,
+        updater::updates_get_status,
+        updater::updates_set_auto,
+        updater::updates_check
     ]);
     let result = builder.run(tauri::generate_context!());
     if let Err(err) = result {

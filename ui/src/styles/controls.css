@@ -246,3 +246,38 @@ textarea.field { height: auto; padding: var(--sp-2); resize: none; }
 .qa-input::placeholder { color: var(--label-3); }
 .qa-err { padding: 0 14px 10px 44px; margin-top: -6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--red); }
 .qa-err[hidden] { display: none; }
+
+/* ---------- 快速录入：日期内联高亮与自动日期胶囊 ---------- */
+.qa-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: var(--h-md);
+  display: flex;
+  align-items: center;
+}
+.qa-input-wrap .qa-input { width: 100%; }
+.qa-input-wrap.has-hl .qa-input { color: transparent; caret-color: var(--label); }
+.qa-input-wrap.has-hl .qa-input::selection { background: var(--accent-tint); color: transparent; }
+.qa-mirror {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  white-space: pre;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--label);
+}
+.qa-mirror-inner { display: block; }
+.qa-hl {
+  background: var(--accent-tint);
+  color: var(--label);
+  border-radius: 4px;
+  box-shadow: inset 0 -1.5px 0 var(--accent);
+}
+.qa-date { display: flex; align-items: center; gap: 2px; flex: none; }
+.qa-clear-date { width: 22px; height: 22px; border-radius: var(--r-xs); }
+.chip.is-auto { color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent); }

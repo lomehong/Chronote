@@ -248,3 +248,77 @@ export interface StartupStatus {
   recovery_required: boolean;
   quarantined_files: string[];
 }
+
+/** Agent 模型提供方：OpenAI 兼容（Chat Completions）/ Anthropic（Messages） */
+export type AgentProvider = "openai" | "anthropic";
+
+/** 设置窗口 · 助手分区：模型配置与本地 MCP 接入状态（API Key 只返回是否已保存与尾号提示） */
+export interface AgentSettings {
+  provider: AgentProvider;
+  base_url: string;
+  default_base_url: string;
+  model: string;
+  default_model: string;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+  configured: boolean;
+  mcp_enabled: boolean;
+  mcp_running: boolean;
+  mcp_port: number;
+  mcp_token: string;
+  /** 本地 MCP 端点（仅本机回环地址） */
+  mcp_url: string;
+  /** 当前应用可执行文件路径（stdio 桥配置用） */
+  bridge_exe: string;
+  /** 复制给只支持命令的 MCP 客户端的启动命令 */
+  bridge_command: string;
+}
+
+/** 内置助手对话里的一条展示消息 */
+export interface AgentDisplayMessage {
+  id: string;
+  /** user / assistant / tool / error */
+  role: "user" | "assistant" | "tool" | "error";
+  text: string;
+  tool_name?: string | null;
+  created_at: string;
+}
+
+/** 高风险操作确认卡片（内置助手与本地 MCP 共用）：允许后才执行移入回收站 / 永久删除 */
+export interface AgentConfirmation {
+  id: string;
+  /** assistant（内置助手）或 mcp（本地 MCP 客户端） */
+  source: string;
+  tool: string;
+  title: string;
+  detail: string;
+  created_at: string;
+}
+
+/** 助手页状态 */
+export interface AgentUiState {
+  configured: boolean;
+  provider: string;
+  model: string;
+  messages: AgentDisplayMessage[];
+  pending: AgentConfirmation[];
+}
+
+/** 在线升级状态（设置·更新 / 主窗口进度提示共用；前端经事件 update-status 与命令读取） */
+export interface UpdateStatus {
+  current_version: string;
+  auto_update: boolean;
+  /** idle | checking | up_to_date | available | downloading | installing | error */
+  state: string;
+  available_version: string | null;
+  notes: string | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  /** 0..1；总大小未知时为 null */
+  progress: number | null;
+  message: string;
+  last_checked_at: string | null;
+  last_error: string | null;
+  /** 本次检查 / 安装是否由用户手动触发（自动检查失败不弹主窗口错误提示） */
+  manual: boolean;
+}

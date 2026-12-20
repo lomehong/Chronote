@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AgentConfirmation,
   Note,
   NoteLinksView,
   NoteSearchHit,
@@ -22,6 +23,7 @@ import type {
   TaskRow,
   TasksView,
   TodayView,
+  UpdateStatus,
   Workspace,
 } from "../shared/contract.ts";
 import { isShown, setCaretEnd } from "../shared/dom.ts";
@@ -33,16 +35,21 @@ import {
 } from "../shared/FloatLayer.tsx";
 import { addDays, fmtMD, fmtMDW, localDateOf, relDay, weekStart, weekday } from "../shared/format.ts";
 import { Sprite } from "../shared/icons.tsx";
+import { AgentPage } from "../agent/AgentPage.tsx";
 import { isLinked, matchesTitle } from "../shared/links.ts";
 import * as ipc from "../shared/ipc.ts";
 import { toIpcError } from "../shared/ipc.ts";
 import type { Notice } from "../shared/NoticeBar.tsx";
 import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
+import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
+import { UpdateToast } from "../shared/UpdateToast.tsx";
+import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
 import { PlanPage, type PlanViewMode } from "../plan/PlanPage.tsx";
 import { TaskDetail } from "../tasks/TaskDetail.tsx";
 import { TasksPage } from "../tasks/TasksPage.tsx";
+import { parseQuickDate } from "../tasks/quickDate.ts";
 import type { TasksQrow } from "../tasks/TasksPage.tsx";
 import { TodayPage } from "../today/TodayPage.tsx";
 import { ReviewPage } from "../review/ReviewPage.tsx";
@@ -85,7 +92,7 @@ export function App() {
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [collapsedDone, setCollapsedDone] = useState(true);
   const [qrowToday, setQrowToday] = useState<Qrow>(EMPTY_QROW);
-  const [qrowTasks, setQrowTasks] = useState<TasksQrow>({ open: false, text: "", date: null, err: "" });
+  const [qrowTasks, setQrowTasks] = useState<TasksQrow>({ open: false, text: "", date: null, dateCleared: false, err: "" });
   const [qrowPlan, setQrowPlan] = useState<{ text: string; err: string }>({ text: "", err: "" });
   const [planView, setPlanView] = useState<PlanViewMode>("week");
   const [planAnchor, setPlanAnchor] = useState("");
@@ -108,6 +115,11 @@ export function App() {
   const [startup, setStartup] = useState<StartupStatus | null>(null);
   const [sheet, setSheet] = useState<SheetModel | null>(null);
   const [sheetOut, setSheetOut] = useState<SheetModel | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [agentConfirms, setAgentConfirms] = useState<AgentConfirmation[]>([]);
+  const agentConfirmsRef = useRef<AgentConfirmation[]>([]);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [float, setFloat] = useState<FloatState | null>(null);
 
   // ---------- 最新值引用（给一次性注册的全局事件监听用） ----------
@@ -158,12 +170,16 @@ export function App() {
     workspaceChanged: () => void;
     flushRequest: (id: number) => void;
     restored: () => void;
+    confirmation: (info: AgentConfirmation) => void;
+    confirmationClosed: (id: string) => void;
   }>({
     keydown: () => {},
     onCloseRequested: () => {},
     workspaceChanged: () => {},
     flushRequest: () => {},
     restored: () => {},
+    confirmation: () => {},
+    confirmationClosed: () => {},
   });
 
   const detailTask =
@@ -183,6 +199,7 @@ export function App() {
   detailRef.current = detail;
   sheetRef.current = sheet;
   floatRef.current = float;
+  agentConfirmsRef.current = agentConfirms;
   qrowTodayRef.current = qrowToday;
   qrowTasksRef.current = qrowTasks;
   qrowPlanRef.current = qrowPlan;
@@ -236,6 +253,17 @@ export function App() {
 
   const showError = (title: string, message: string): void => {
     setNotice({ kind: "error", title, body: message });
+  };
+
+  // Agent 高风险操作确认卡片（内置助手与本地 MCP 共用；允许 / 拒绝都会唤醒后端等待线程）。
+  const answerAgentConfirm = async (id: string, approved: boolean): Promise<void> => {
+    setAgentConfirms((prev) => prev.filter((item) => item.id !== id));
+    try {
+      await ipc.agentResolveConfirmation(id, approved);
+    } catch (e) {
+      const err = toIpcError(e);
+      if (err.code !== "not_found") showError("无法回应确认", err.message);
+    }
   };
 
   const taskById = (id: string | null | undefined): Task | null => {
@@ -516,13 +544,17 @@ export function App() {
     if (submittingRef.current) return;
     const q =
       where === "today" ? qrowTodayRef.current : where === "tasks" ? qrowTasksRef.current : qrowPlanRef.current;
-    const text = q.text;
+    const rawText = q.text;
+    const todayIso = todayRef.current?.date ?? "";
+    const parsed =
+      where === "tasks" && !qrowTasksRef.current.dateCleared ? parseQuickDate(rawText, todayIso) : null;
+    const text = parsed ? parsed.title : rawText;
     const planned =
       where === "today"
-        ? (todayRef.current?.date ?? null)
+        ? (todayIso || null)
         : where === "plan"
-          ? (planAnchorRef.current || todayRef.current?.date || null)
-          : qrowTasksRef.current.date;
+          ? (planAnchorRef.current || todayIso || null)
+          : (qrowTasksRef.current.date ?? parsed?.date ?? null);
     submittingRef.current = true;
     try {
       const task = await ipc.taskCreate({ title: text, description: "", planned_date: planned });
@@ -533,8 +565,9 @@ export function App() {
       } else if (where === "tasks") {
         setQrowTasks((prev) => ({
           ...prev,
-          text: prev.text === text ? "" : prev.text,
-          date: prev.text === text ? null : prev.date,
+          text: prev.text === rawText ? "" : prev.text,
+          date: prev.text === rawText ? null : prev.date,
+          dateCleared: prev.text === rawText ? false : prev.dateCleared,
           err: "",
         }));
       } else {
@@ -1248,6 +1281,17 @@ export function App() {
     });
   };
 
+  const undoNoteTrash = async (id: string, title: string): Promise<void> => {
+    try {
+      const restored = await ipc.noteRestore(id);
+      applyNoteSummary(restored);
+      void refreshNotes();
+      setNotice({ kind: "info", title: `已恢复「${title}」`, body: "笔记回到了列表里。" });
+    } catch (e) {
+      showError("撤销失败", toIpcError(e).message);
+    }
+  };
+
   const confirmNoteTrash = (id: string): void => {
     const cur = noteRef.current.id === id ? noteRef.current : null;
     const summary = snapshotRef.current?.notes.find((n) => n.id === id) ?? null;
@@ -1282,7 +1326,12 @@ export function App() {
             updateNote({ ...EMPTY_NOTE_SESSION });
           }
           void refreshNotes();
-          setNotice({ kind: "info", title: `已将「${title}」移入回收站` });
+          setNotice({
+            kind: "info",
+            title: `已将「${title}」移入回收站`,
+            actionLabel: "撤销",
+            onAction: () => void undoNoteTrash(id, title),
+          });
           focusSoon(() => {
             if (focusFirst(".note-item")) return;
             if (focusFirst(".note-list-pane [data-action='new-note']")) return;
@@ -1757,6 +1806,17 @@ export function App() {
   };
 
   // ---------- 移入回收站（确认面板） ----------
+  const undoTaskTrash = async (id: string, title: string): Promise<void> => {
+    try {
+      const restored = await ipc.taskRestore(id);
+      applyTask(restored);
+      await refreshViews();
+      setNotice({ kind: "info", title: `已恢复「${title}」`, body: "任务回到了原来的列表。" });
+    } catch (e) {
+      showError("撤销失败", toIpcError(e).message);
+    }
+  };
+
   const confirmTrash = (id: string): void => {
     const task = taskById(id);
     if (!task) return;
@@ -1783,7 +1843,12 @@ export function App() {
             detailTriggerRef.current = null;
             setDetail(null);
           }
-          setNotice({ kind: "info", title: `已将「${title}」移入回收站` });
+          setNotice({
+            kind: "info",
+            title: `已将「${title}」移入回收站`,
+            actionLabel: "撤销",
+            onAction: () => void undoTaskTrash(id, title),
+          });
         } catch (e) {
           showError("移入回收站失败", toIpcError(e).message);
         }
@@ -2018,7 +2083,7 @@ export function App() {
   };
 
   const closeTasksQrow = (): void => {
-    setQrowTasks({ open: false, text: "", date: null, err: "" });
+    setQrowTasks({ open: false, text: "", date: null, dateCleared: false, err: "" });
     focusSoon(() => {
       focusFirst('.page [data-action="new-task"]');
     });
@@ -2026,10 +2091,17 @@ export function App() {
 
   const onQrowPickDate = (anchor: HTMLElement): void => {
     openCalendar(anchor, qrowTasksRef.current.date, (iso) => {
-      setQrowTasks((q) => ({ ...q, date: iso, err: "" }));
+      setQrowTasks((q) => ({ ...q, date: iso, dateCleared: false, err: "" }));
       focusSoon(() => {
         focusFirst(".page [data-qrow-date]");
       });
+    });
+  };
+
+  const onQrowClearDate = (): void => {
+    setQrowTasks((q) => ({ ...q, date: null, dateCleared: true, err: "" }));
+    focusSoon(() => {
+      focusFirst(".page [data-qrow-date]");
     });
   };
 
@@ -2111,7 +2183,7 @@ export function App() {
     pendingFlushRef.current = null;
     setCollapsedDone(true);
     setQrowToday(EMPTY_QROW);
-    setQrowTasks({ open: false, text: "", date: null, err: "" });
+    setQrowTasks({ open: false, text: "", date: null, dateCleared: false, err: "" });
     setQrowPlan({ text: "", err: "" });
     filterRef.current = DEFAULT_FILTER;
     setFilter(DEFAULT_FILTER);
@@ -2192,8 +2264,17 @@ export function App() {
 
   // ---------- 全局键盘 ----------
   const handleGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (shortcutsOpen) return;
     const key = e.key;
     const active = document.activeElement as HTMLElement | null;
+    if (agentConfirmsRef.current.length > 0) {
+      if (key === "Escape") {
+        e.preventDefault();
+        const cur = agentConfirmsRef.current[0];
+        if (cur) void answerAgentConfirm(cur.id, false);
+      }
+      return;
+    }
     const f = floatRef.current;
     if (f) {
       if (key === "Escape") {
@@ -2257,6 +2338,11 @@ export function App() {
       }
       return;
     }
+    if (isShortcutHelpKey(e) && !isEditableTarget(active)) {
+      e.preventDefault();
+      setShortcutsOpen(true);
+      return;
+    }
     if (key === "Escape" && pageRef.current === "notes" && active?.id === "note-editor") {
       // 笔记编辑区 Esc：焦点移到工具行（当前模式分段），不丢内容（ui-design §9）。
       e.preventDefault();
@@ -2301,6 +2387,12 @@ export function App() {
   handlersRef.current.flushRequest = (id: number) => handleFlushRequest(id);
   handlersRef.current.restored = () => {
     void applyExternalRestore();
+  };
+  handlersRef.current.confirmation = (info: AgentConfirmation) => {
+    setAgentConfirms((prev) => (prev.some((item) => item.id === info.id) ? prev : [...prev, info]));
+  };
+  handlersRef.current.confirmationClosed = (id: string) => {
+    setAgentConfirms((prev) => prev.filter((item) => item.id !== id));
   };
 
   // ---------- 副作用 ----------
@@ -2376,6 +2468,35 @@ export function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  // 在线升级状态：启动时读取一次，之后由 update-status 事件推送（自动检查 / 下载 / 安装进度）。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen<UpdateStatus>("update-status", (event) => {
+      setUpdateStatus(event.payload);
+      if (event.payload.state !== "error") setUpdateDismissed(false);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((e: unknown) => {
+        console.warn("注册更新状态监听失败", e);
+      });
+    void ipc
+      .updatesGetStatus()
+      .then((status) => {
+        if (!disposed) setUpdateStatus(status);
+      })
+      .catch(() => {
+        // 读取失败不影响主流程
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -2433,6 +2554,47 @@ export function App() {
     };
     track(listen<number>("flush-request", (event) => handlersRef.current.flushRequest(event.payload)));
     track(listen("workspace-restored", () => handlersRef.current.restored()));
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) fn();
+    };
+  }, []);
+
+  // Agent 高风险操作确认：监听后端确认请求 / 超时关闭，并在启动时补取可能错过的待确认项。
+  useEffect(() => {
+    let disposed = false;
+    const unsubs: Array<() => void> = [];
+    const track = (p: Promise<() => void>): void => {
+      void p
+        .then((fn) => {
+          if (disposed) fn();
+          else unsubs.push(fn);
+        })
+        .catch((e: unknown) => {
+          console.warn("注册 Agent 确认事件失败", e);
+        });
+    };
+    track(
+      listen<AgentConfirmation>("agent-confirmation", (event) => handlersRef.current.confirmation(event.payload)),
+    );
+    track(
+      listen<string>("agent-confirmation-closed", (event) => handlersRef.current.confirmationClosed(event.payload)),
+    );
+    void ipc
+      .agentPendingConfirmations()
+      .then((list) => {
+        if (disposed) return;
+        setAgentConfirms((prev) => {
+          const merged = [...prev];
+          for (const item of list) {
+            if (!merged.some((x) => x.id === item.id)) merged.push(item);
+          }
+          return merged;
+        });
+      })
+      .catch(() => {
+        // 后端尚未就绪或没有待确认项
+      });
     return () => {
       disposed = true;
       for (const fn of unsubs) fn();
@@ -2532,6 +2694,7 @@ export function App() {
         onQrowText={(v) => setQrowTasks((q) => ({ ...q, text: v, err: "" }))}
         onQrowSubmit={() => void submitQuickAdd("tasks")}
         onQrowPickDate={onQrowPickDate}
+        onQrowClearDate={onQrowClearDate}
         onQrowClose={closeTasksQrow}
         onNewTask={openTasksQrow}
         onClearSearch={clearSearch}
@@ -2611,6 +2774,8 @@ export function App() {
         onGotoTrash={() => openSettingsWindow("trash", "task")}
       />
     );
+  } else if (page === "agent") {
+    pageContent = <AgentPage onOpenSettings={(view) => openSettingsWindow(view)} />;
   } else {
     const rangeNow = today ? reviewRange(reviewRangeMode, reviewAnchor || today, today) : null;
     pageContent = (
@@ -2642,7 +2807,13 @@ export function App() {
       <div className="frame">
         <WindowControls />
         <div className="app">
-          <Sidebar page={page} counts={counts} onNavigate={switchPage} onOpenSettings={() => openSettingsWindow()} />
+          <Sidebar
+            page={page}
+            counts={counts}
+            onNavigate={switchPage}
+            onOpenSettings={() => openSettingsWindow()}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
           <main className="main">
             {pageContent}
             {detail && detailTask ? (
@@ -2704,7 +2875,41 @@ export function App() {
             ) : null}
           </main>
         </div>
-        {sheet || sheetOut ? (
+        {(agentConfirms[0] ?? null) ? (
+          (() => {
+            const confirm = agentConfirms[0] as AgentConfirmation;
+            const purge = confirm.tool.startsWith("purge_");
+            return (
+              <div className="sheet-host">
+                <SheetView
+                  model={{
+                    title: confirm.source === "mcp" ? "MCP 客户端请求执行操作" : "助手请求执行操作",
+                    body: (
+                      <>
+                        <p>
+                          <strong>{confirm.title}</strong>
+                        </p>
+                        <p>{confirm.detail}</p>
+                        <p className="meta">
+                          {`来源：${confirm.source === "mcp" ? "本地 MCP 客户端" : "内置助手"} · 工具：${confirm.tool}`}
+                        </p>
+                      </>
+                    ),
+                    autofocus: "deny",
+                    actions: [
+                      { label: "拒绝", kind: "secondary", action: "deny" },
+                      { label: purge ? "允许并永久删除" : "允许", kind: purge ? "danger" : "primary", action: "allow" },
+                    ],
+                    onAction: () => {},
+                  }}
+                  closing={false}
+                  onAction={(action) => void answerAgentConfirm(confirm.id, action === "allow")}
+                  onScrim={() => void answerAgentConfirm(confirm.id, false)}
+                />
+              </div>
+            );
+          })()
+        ) : sheet || sheetOut ? (
           <div className="sheet-host">
             <SheetView
               model={(sheet ?? sheetOut) as SheetModel}
@@ -2713,6 +2918,14 @@ export function App() {
               onScrim={closeSheet}
             />
           </div>
+        ) : null}
+        {shortcutsOpen ? <ShortcutsSheet onClose={() => setShortcutsOpen(false)} /> : null}
+        {updateStatus ? (
+          <UpdateToast
+            status={updateStatus}
+            dismissed={updateDismissed}
+            onDismiss={() => setUpdateDismissed(true)}
+          />
         ) : null}
       </div>
       {float ? <FloatLayer float={float} /> : null}

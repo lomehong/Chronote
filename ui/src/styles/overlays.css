@@ -24,7 +24,7 @@
   transform: translateX(-50%);
   width: min(var(--sheet-w), calc(100% - 40px));
   background: var(--float-a);
-  border-radius: 0 0 16px 16px;
+  border-radius: 16px;
   box-shadow: var(--sh-pop);
   padding: 22px var(--sp-6) var(--sp-5);
   display: flex;
@@ -183,4 +183,68 @@
 
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none; }
+}
+
+/* ---------- 快捷键速查面板（?；ui-design §7.8 同语言） ---------- */
+.shortcuts-host { position: absolute; inset: 0; z-index: 60; pointer-events: none; }
+.shortcuts-host > * { pointer-events: auto; }
+.shortcuts-scrim { z-index: 60; }
+.shortcuts-panel {
+  position: absolute;
+  z-index: 61;
+  top: var(--h-toolbar);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(660px, calc(100% - 40px));
+  max-height: calc(100% - 48px);
+  overflow-y: auto;
+  background: var(--float-a);
+  border-radius: 16px;
+  box-shadow: var(--sh-pop);
+  padding: 20px var(--sp-6) var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  outline: none;
+  transition: transform var(--t-slow) var(--ease), opacity var(--t-slow) var(--ease);
+}
+@starting-style {
+  .shortcuts-panel { transform: translateX(-50%) translateY(-24px); opacity: 0; }
+}
+.shortcuts-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.shortcuts-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-6); }
+.shortcuts-group h3 {
+  font-size: var(--fs-tag);
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--label-3);
+  letter-spacing: .04em;
+  margin-bottom: var(--sp-2);
+}
+.shortcuts-list { display: flex; flex-direction: column; gap: 9px; margin: 0; }
+.shortcuts-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.shortcuts-row dt { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; flex: none; max-width: 100%; }
+.shortcuts-row dd { margin: 0; flex: 1 1 150px; min-width: 0; font-size: var(--fs-control); line-height: 19px; color: var(--label-2); }
+.shortcut-keys { display: inline-flex; align-items: center; gap: 4px; }
+.shortcut-or { font-size: var(--fs-tag); color: var(--label-3); }
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 .5px var(--rim), 0 1px 0 rgba(0, 0, 0, .12);
+  font-family: var(--font-ui);
+  font-size: var(--fs-tag);
+  line-height: 1;
+  font-weight: 500;
+  color: var(--label);
+  white-space: nowrap;
+}
+.shortcuts-foot { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+@media (max-width: 600px) {
+  .shortcuts-groups { grid-template-columns: minmax(0, 1fr); }
 }

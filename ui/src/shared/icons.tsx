@@ -37,6 +37,10 @@ export function Sprite() {
       <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2-.8 2-1.7 0-1.3-1.2-1.6-1.2-2.6 0-.8.7-1.4 1.6-1.4h1.6a4.5 4.5 0 0 0 4.5-4.5c0-3.7-3.6-6.8-8.5-6.8Z"/><circle cx="8" cy="10" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="16" cy="10" r="1.1" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.7v.3"/></symbol>
       <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13.5 6.5 5h11L20 13.5V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4.5Z"/><path d="M4 13.5h5l1 2.5h4l1-2.5h5"/></symbol>
+      <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10.3 10h.01M13.7 10h.01M17 10h.01M7 13.5h.01M17 13.5h.01M10 13.5h4"/></symbol>
+      <symbol id="i-agent" viewBox="0 0 24 24"><path d="m11 3.5 1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9L11 3.5Z"/><path d="m18.5 15 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
       <symbol id="g-today" viewBox="0 0 24 24">
       <circle cx="12" cy="12" r="4.1" fill="currentColor"/>
       <path d="M12 3.1v2.2M12 18.7v2.2M3.1 12h2.2M18.7 12h2.2M5.7 5.7l1.55 1.55M16.75 16.75l1.55 1.55M5.7 18.3l1.55-1.55M16.75 7.25l1.55-1.55" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"/>
@@ -91,6 +95,24 @@ export function Sprite() {
       <circle cx="12" cy="12" r="8.7" fill="currentColor"/>
       <rect x="10.9" y="10.7" width="2.2" height="6" rx="1.1" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
       <circle cx="12" cy="7.7" r="1.35" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      </symbol>
+      <symbol id="g-keys" viewBox="0 0 24 24">
+      <rect x="2.9" y="5.4" width="18.2" height="13.2" rx="3.1" fill="currentColor"/>
+      <circle cx="7.6" cy="9.6" r="1.25" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      <circle cx="12" cy="9.6" r="1.25" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      <circle cx="16.4" cy="9.6" r="1.25" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      <circle cx="7.6" cy="13.4" r="1.25" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      <rect x="10.7" y="12.5" width="8.2" height="1.8" rx=".9" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      <rect x="7.4" y="15.5" width="9.2" height="1.5" rx=".75" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
+      </symbol>
+      <symbol id="g-agent" viewBox="0 0 24 24">
+      <path d="M10.8 2.9 13 8.8l5.9 2.2-5.9 2.2-2.2 5.9-2.2-5.9L2.7 11l5.9-2.2 2.2-5.9Z" fill="currentColor"/>
+      <path d="m18.2 14.2 1 2.7 2.7 1-2.7 1-1 2.7-1-2.7-2.7-1 2.7-1 1-2.7Z" fill="currentColor"/>
+      </symbol>
+      <symbol id="g-update" viewBox="0 0 24 24">
+      <path d="M19.4 12.2a7.4 7.4 0 0 1-12.9 4.8" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>
+      <path d="M4.6 11.8a7.4 7.4 0 0 1 12.9-4.8" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>
+      <path d="M17.9 3.1v4.4h-4.4M6.1 20.9v-4.4h4.4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"/>
       </symbol>
     </svg>
   );

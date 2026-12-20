@@ -326,3 +326,62 @@ test("trash_view.json 符合 TrashView 契约（回收站任务 / 笔记按删�
   assert.equal(view.notes[0].id, "n2");
   assert.match(view.notes[0].deleted_at, UTC_STAMP);
 });
+
+test("Agent 扩展接口字段集合与 IPC 约定一致（TS 手工镜像）", () => {
+  assert.deepEqual(interfaceFields("AgentSettings"), [
+    "api_key_hint",
+    "base_url",
+    "bridge_command",
+    "bridge_exe",
+    "configured",
+    "default_base_url",
+    "default_model",
+    "has_api_key",
+    "mcp_enabled",
+    "mcp_port",
+    "mcp_running",
+    "mcp_token",
+    "mcp_url",
+    "model",
+    "provider",
+  ]);
+  assert.deepEqual(interfaceFields("AgentDisplayMessage"), [
+    "created_at",
+    "id",
+    "role",
+    "text",
+    "tool_name",
+  ]);
+  assert.deepEqual(interfaceFields("AgentConfirmation"), [
+    "created_at",
+    "detail",
+    "id",
+    "source",
+    "title",
+    "tool",
+  ]);
+  assert.deepEqual(interfaceFields("AgentUiState"), [
+    "configured",
+    "messages",
+    "model",
+    "pending",
+    "provider",
+  ]);
+});
+
+test("UpdateStatus 接口字段集合与升级 IPC 约定一致", () => {
+  assert.deepEqual(interfaceFields("UpdateStatus"), [
+    "auto_update",
+    "available_version",
+    "current_version",
+    "downloaded_bytes",
+    "last_checked_at",
+    "last_error",
+    "manual",
+    "message",
+    "notes",
+    "progress",
+    "state",
+    "total_bytes",
+  ]);
+});

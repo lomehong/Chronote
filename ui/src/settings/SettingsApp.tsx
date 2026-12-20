@@ -5,11 +5,14 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AgentProvider,
+  AgentSettings,
   BackupCounts,
   SettingsInfo,
   SettingsOpenRequest,
   ThemePref,
   TrashNoteRow,
+  UpdateStatus,
   TrashTaskRow,
   TrashView,
 } from "../shared/contract.ts";
@@ -20,17 +23,22 @@ import * as ipc from "../shared/ipc.ts";
 import { toIpcError } from "../shared/ipc.ts";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
+import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
+import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
 import { WindowControls } from "../app/WindowControls.tsx";
 import { pickBackupOpenPath, pickBackupSavePath } from "./dialogs.ts";
+import { isUpdateBusy, updateProgressPct, updateStatusText } from "./updates.ts";
 
-type SettingsView = "data" | "trash" | "appearance" | "about";
+type SettingsView = "data" | "trash" | "appearance" | "agent" | "updates" | "about";
 type TrashKind = "task" | "note";
 
 const NAV: { id: SettingsView; label: string; glyph: string }[] = [
   { id: "data", label: "数据管理", glyph: "data" },
   { id: "trash", label: "回收站", glyph: "trash" },
   { id: "appearance", label: "外观", glyph: "palette" },
+  { id: "agent", label: "助手", glyph: "agent" },
+  { id: "updates", label: "更新", glyph: "update" },
   { id: "about", label: "关于", glyph: "info" },
 ];
 
@@ -45,8 +53,16 @@ const TRASH_KINDS: { value: TrashKind; label: string }[] = [
   { value: "note", label: "笔记" },
 ];
 
+const PROVIDERS: { value: AgentProvider; label: string }[] = [
+  { value: "openai", label: "OpenAI 兼容" },
+  { value: "anthropic", label: "Anthropic" },
+];
+
+const providerLabel = (provider: string): string =>
+  provider === "anthropic" ? "Anthropic" : "OpenAI 兼容";
+
 function isView(v: unknown): v is SettingsView {
-  return v === "data" || v === "trash" || v === "appearance" || v === "about";
+  return v === "data" || v === "trash" || v === "appearance" || v === "agent" || v === "updates" || v === "about";
 }
 
 function isKind(v: unknown): v is TrashKind {
@@ -70,6 +86,17 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [sheet, setSheet] = useState<SheetModel | null>(null);
   const [sheetOut, setSheetOut] = useState<SheetModel | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [agentCfg, setAgentCfg] = useState<AgentSettings | null>(null);
+  const [agentProvider, setAgentProvider] = useState<AgentProvider>("openai");
+  const [agentBase, setAgentBase] = useState("");
+  const [agentModel, setAgentModel] = useState("");
+  const [agentKey, setAgentKey] = useState("");
+  const [agentPort, setAgentPort] = useState(String(3939));
+  const [agentBusy, setAgentBusy] = useState("");
+  const agentOpRef = useRef(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updatePending, setUpdatePending] = useState(false);
 
   const sheetRef = useRef<SheetModel | null>(null);
   const sheetRestoreRef = useRef<HTMLElement | null>(null);
@@ -77,8 +104,10 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const focusQueue = useRef<Array<{ fn: () => boolean | void; tries: number }>>([]);
   const viewRef = useRef(view);
   const trashKindRef = useRef(trashKind);
+  const shortcutsRef = useRef(shortcutsOpen);
   viewRef.current = view;
   trashKindRef.current = trashKind;
+  shortcutsRef.current = shortcutsOpen;
 
   const focusSoon = (fn: () => boolean | void): void => {
     focusQueue.current.push({ fn, tries: 0 });
@@ -154,6 +183,11 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
         if (viewRef.current === "trash") void refreshTrash();
       }),
     );
+    track(
+      listen<UpdateStatus>("update-status", (event) => {
+        setUpdateStatus(event.payload);
+      }),
+    );
     void ipc
       .settingsTakeOpen()
       .then((req) => {
@@ -173,6 +207,8 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     setNotice(null);
     if (view === "trash") void refreshTrash();
     else if (view === "data" || view === "appearance") void refreshInfo();
+    else if (view === "agent") void refreshAgentSettings(true);
+    else if (view === "updates") void refreshUpdateStatus();
   }, [view]);
 
   // ---------- 面板（永久删除确认 / 备份与恢复向导） ----------
@@ -230,6 +266,12 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (shortcutsRef.current) return;
+      if (isShortcutHelpKey(e) && !isEditableTarget(document.activeElement)) {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
       if (e.key === "Escape" && sheetRef.current) {
         if (sheetRef.current.staticBackdrop) return;
         e.preventDefault();
@@ -567,6 +609,207 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     });
   };
 
+  // ---------- 助手 / 本地 MCP（可选扩展） ----------
+  const applyAgentCfg = (cfg: AgentSettings, resetForm: boolean): void => {
+    setAgentCfg(cfg);
+    if (resetForm) {
+      setAgentProvider(cfg.provider);
+      setAgentBase(cfg.base_url);
+      setAgentModel(cfg.model);
+      setAgentKey("");
+      setAgentPort(String(cfg.mcp_port));
+    } else {
+      setAgentPort(String(cfg.mcp_port));
+    }
+  };
+
+  const refreshAgentSettings = async (resetForm: boolean): Promise<void> => {
+    try {
+      const cfg = await ipc.agentSettingsGet();
+      applyAgentCfg(cfg, resetForm);
+    } catch (e) {
+      setNotice({ kind: "error", title: "读取助手设置失败", body: toIpcError(e).message });
+    }
+  };
+
+  const copyValue = async (text: string, title: string): Promise<void> => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice({ kind: "info", title });
+    } catch {
+      setNotice({ kind: "error", title: "无法访问剪贴板", body: "请手动选择文本复制。" });
+    }
+  };
+
+  const saveAgent = async (): Promise<void> => {
+    if (agentOpRef.current) return;
+    setNotice(null);
+    agentOpRef.current = true;
+    setAgentBusy("save");
+    try {
+      const key = agentKey.trim() === "" ? null : agentKey;
+      const cfg = await ipc.agentSettingsSet(agentProvider, agentBase, agentModel, key, false);
+      applyAgentCfg(cfg, true);
+      setNotice({
+        kind: "info",
+        title: "已保存模型配置",
+        body: cfg.configured
+          ? `当前使用 ${providerLabel(cfg.provider)} · ${cfg.model}`
+          : "还需要保存 API Key 才能使用助手。",
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "保存失败", body: toIpcError(e).message });
+    } finally {
+      agentOpRef.current = false;
+      setAgentBusy("");
+    }
+  };
+
+  const clearAgentKey = async (): Promise<void> => {
+    const cfg = agentCfg;
+    if (!cfg || agentOpRef.current) return;
+    setNotice(null);
+    agentOpRef.current = true;
+    setAgentBusy("save");
+    try {
+      const next = await ipc.agentSettingsSet(cfg.provider, cfg.base_url, cfg.model, null, true);
+      applyAgentCfg(next, true);
+      setNotice({ kind: "info", title: "已清除保存的 API Key", body: "内置助手在重新填写并保存 Key 之前不可用。" });
+    } catch (e) {
+      setNotice({ kind: "error", title: "清除失败", body: toIpcError(e).message });
+    } finally {
+      agentOpRef.current = false;
+      setAgentBusy("");
+    }
+  };
+
+  const testAgent = async (): Promise<void> => {
+    if (agentOpRef.current) return;
+    if (!agentCfg?.configured) {
+      setNotice({ kind: "info", title: "尚未配置", body: "请先保存模型配置与 API Key，再测试连接。" });
+      return;
+    }
+    setNotice(null);
+    agentOpRef.current = true;
+    setAgentBusy("test");
+    try {
+      const result = await ipc.agentTestConnection();
+      setNotice({ kind: "info", title: "连接测试通过", body: result });
+    } catch (e) {
+      setNotice({ kind: "error", title: "连接测试失败", body: toIpcError(e).message });
+    } finally {
+      agentOpRef.current = false;
+      setAgentBusy("");
+    }
+  };
+
+  const applyMcp = async (enabled: boolean): Promise<void> => {
+    if (agentOpRef.current) return;
+    const port = Number(agentPort);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      setNotice({ kind: "error", title: "端口不合法", body: "MCP 端口需为 1024-65535 之间的整数。" });
+      return;
+    }
+    setNotice(null);
+    agentOpRef.current = true;
+    setAgentBusy("mcp");
+    try {
+      const cfg = await ipc.mcpConfigSet(enabled, port);
+      applyAgentCfg(cfg, false);
+      setNotice({
+        kind: "info",
+        title: enabled ? "已启用本地 MCP 接入" : "已停用本地 MCP 接入",
+        body: enabled
+          ? `仅监听 127.0.0.1:${cfg.mcp_port}，请让客户端携带下方 Bearer Token。`
+          : "本地端口已关闭，旧连接不可再调用。",
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "MCP 操作失败", body: toIpcError(e).message });
+      await refreshAgentSettings(false);
+    } finally {
+      agentOpRef.current = false;
+      setAgentBusy("");
+    }
+  };
+
+  const regenerateMcpToken = async (): Promise<void> => {
+    if (agentOpRef.current) return;
+    setNotice(null);
+    agentOpRef.current = true;
+    setAgentBusy("mcp");
+    try {
+      const cfg = await ipc.mcpRegenerateToken();
+      applyAgentCfg(cfg, false);
+      setNotice({ kind: "info", title: "已重置 MCP Token", body: "旧 Token 立即失效，请更新客户端配置。" });
+    } catch (e) {
+      setNotice({ kind: "error", title: "重置 Token 失败", body: toIpcError(e).message });
+      await refreshAgentSettings(false);
+    } finally {
+      agentOpRef.current = false;
+      setAgentBusy("");
+    }
+  };
+
+  const copyBridgeConfig = async (): Promise<void> => {
+    const cfg = agentCfg;
+    if (!cfg) return;
+    const text = JSON.stringify(
+      { mcpServers: { chronote: { command: cfg.bridge_exe, args: ["--mcp-bridge"] } } },
+      null,
+      2,
+    );
+    await copyValue(text, "已复制 MCP 客户端配置（stdio）");
+  };
+
+  // ---------- 在线升级 ----------
+  const refreshUpdateStatus = async (): Promise<void> => {
+    try {
+      setUpdateStatus(await ipc.updatesGetStatus());
+    } catch (e) {
+      setNotice({ kind: "error", title: "读取更新状态失败", body: toIpcError(e).message });
+    }
+  };
+
+  const toggleAutoUpdate = async (next: boolean): Promise<void> => {
+    setNotice(null);
+    try {
+      const status = await ipc.updatesSetAuto(next);
+      setUpdateStatus(status);
+      setNotice({
+        kind: "info",
+        title: next ? "已开启自动更新" : "已关闭自动更新",
+        body: next ? "应用启动后会自动检查并安装新版本。" : "仍可随时在本页手动检查更新。",
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "保存自动更新设置失败", body: toIpcError(e).message });
+      await refreshUpdateStatus();
+    }
+  };
+
+  const checkUpdates = async (): Promise<void> => {
+    if (updatePending) return;
+    setNotice(null);
+    setUpdatePending(true);
+    try {
+      const status = await ipc.updatesCheck();
+      setUpdateStatus(status);
+      if (status.state === "up_to_date") {
+        setNotice({ kind: "info", title: "当前已是最新版本" });
+      }
+    } catch (e) {
+      const err = toIpcError(e);
+      setNotice({
+        kind: "error",
+        title: err.code === "update_cancelled" ? "更新未安装" : "检查更新失败",
+        body: err.message,
+      });
+      await refreshUpdateStatus();
+    } finally {
+      setUpdatePending(false);
+    }
+  };
+
   // ---------- 内容 ----------
   let body: ReactNode = null;
   if (view === "data") {
@@ -704,6 +947,368 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
         <p className="meta settings-note">跟随系统时取 Windows 的应用模式。切换不用重启，所有界面一起换。</p>
       </>
     );
+  } else if (view === "updates") {
+    const st = updateStatus;
+    const busy = updatePending || isUpdateBusy(st);
+    const pct = updateProgressPct(st);
+    body = (
+      <>
+        <h2 className="page-title" id="settings-title">
+          更新
+        </h2>
+        <div className="set-card">
+          <h3>当前版本</h3>
+          <dl className="kv">
+            <dt>版本</dt>
+            <dd data-field="update-current">{st ? `v${st.current_version}` : info ? `v${info.app_version}` : "…"}</dd>
+            <dt>更新来源</dt>
+            <dd>GitHub Releases 官方发布（自动选择最新版本，更新包必须通过内置公钥签名校验）</dd>
+          </dl>
+          <label className="update-auto">
+            <input
+              type="checkbox"
+              className="cb"
+              data-action="update-auto"
+              checked={st?.auto_update ?? true}
+              disabled={!st || updatePending}
+              onChange={(e) => void toggleAutoUpdate(e.target.checked)}
+            />
+            <span className="update-auto-copy">
+              <strong>自动检查并安装更新</strong>
+              <span className="meta settings-note">
+                开启后，应用启动后会自动检查最新版本；发现更新会自动下载、校验签名并安装，随后重启应用。安装前会先请求主窗口完成未保存的编辑。
+              </span>
+            </span>
+          </label>
+        </div>
+        <div className="set-card update-card">
+          <h3>更新状态</h3>
+          <div className="update-status-row" data-field="update-status" data-state={st?.state ?? "idle"}>
+            {busy && st?.state !== "downloading" ? (
+              <span className="spinner" aria-hidden="true" />
+            ) : (
+              <span
+                className={
+                  st?.state === "error"
+                    ? "status-dot is-error"
+                    : st?.state === "up_to_date"
+                      ? "status-dot is-on"
+                      : "status-dot"
+                }
+                aria-hidden="true"
+              />
+            )}
+            <span data-field="update-status-text">{st ? updateStatusText(st) : "正在读取更新状态…"}</span>
+          </div>
+          {pct !== null && (st?.state === "downloading" || st?.state === "installing") ? (
+            <div
+              className="update-bar"
+              role="progressbar"
+              aria-label="更新下载进度"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={pct}
+            >
+              <span style={{ width: `${pct}%` }} />
+            </div>
+          ) : null}
+          {st?.available_version ? (
+            <p className="update-notes" data-field="update-notes">
+              {st.notes && st.notes.trim() !== ""
+                ? `v${st.available_version} 更新说明：${st.notes}`
+                : `新版本：v${st.available_version}`}
+            </p>
+          ) : null}
+          <dl className="kv update-meta">
+            <dt>最近检查</dt>
+            <dd data-field="update-last-checked">
+              {st?.last_checked_at ? fmtStampFull(st.last_checked_at) : "尚未检查"}
+            </dd>
+            {st?.state === "error" && st.last_error ? (
+              <>
+                <dt>错误</dt>
+                <dd className="bad" data-field="update-error">
+                  {st.last_error}
+                </dd>
+              </>
+            ) : null}
+          </dl>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              data-action="check-updates"
+              disabled={!st || busy}
+              onClick={() => void checkUpdates()}
+            >
+              {st?.state === "checking"
+                ? "正在检查…"
+                : st?.state === "downloading"
+                  ? "正在下载…"
+                  : st?.state === "installing"
+                    ? "正在安装…"
+                    : "检查更新"}
+            </button>
+          </div>
+          <p className="meta settings-note">
+            更新包必须通过内置公钥的 minisign 签名校验才会安装；Windows 上安装器以被动模式（仅进度条）运行，无需点击，完成后自动重启应用。若主窗口还有未保存的编辑，会先让你保存或取消本次安装。
+          </p>
+        </div>
+      </>
+    );
+  } else if (view === "agent") {
+    body = (
+      <>
+        <h2 className="page-title" id="settings-title">
+          助手
+        </h2>
+        {agentCfg ? (
+          <>
+            <div className="set-card">
+              <h3>模型配置</h3>
+              <p>
+                内置助手通过你配置的模型端点对话并调用本机工具。应用默认离线；只有在这里保存配置并在助手页发送消息后才会联网，对话内容与工具结果会发送到该端点。
+              </p>
+              <div className="set-form">
+                <div className="set-field">
+                  <span className="set-label">提供方</span>
+                  <div id="agent-provider-seg">
+                    <Segmented
+                      label="模型提供方"
+                      options={PROVIDERS}
+                      value={agentProvider}
+                      onChange={(next) => {
+                        if (next === agentProvider) return;
+                        setAgentProvider(next);
+                        setAgentBase("");
+                        setAgentModel("");
+                        setAgentKey("");
+                      }}
+                    />
+                  </div>
+                </div>
+                <label className="set-field">
+                  <span className="set-label">Base URL</span>
+                  <input
+                    className="field"
+                    id="agent-base-url"
+                    value={agentBase}
+                    onChange={(e) => setAgentBase(e.target.value)}
+                    placeholder={`留空使用默认（${agentCfg.default_base_url}）`}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="set-field">
+                  <span className="set-label">模型</span>
+                  <input
+                    className="field"
+                    id="agent-model"
+                    value={agentModel}
+                    onChange={(e) => setAgentModel(e.target.value)}
+                    placeholder={`留空使用默认（${agentCfg.default_model}）`}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="set-field">
+                  <span className="set-label">API Key</span>
+                  <input
+                    className="field"
+                    id="agent-api-key"
+                    type="password"
+                    value={agentKey}
+                    onChange={(e) => setAgentKey(e.target.value)}
+                    placeholder={
+                      agentCfg.has_api_key
+                        ? `已保存（${agentCfg.api_key_hint ?? "••••"}），留空保持不变`
+                        : "输入 API Key"
+                    }
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <p className="meta set-hint">
+                  API Key 只保存在本机数据库，不写入备份，也不会回显明文。保存后可以点「测试连接」验证端点是否可用。
+                </p>
+              </div>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  data-action="agent-save"
+                  disabled={agentBusy !== ""}
+                  onClick={() => void saveAgent()}
+                >
+                  {agentBusy === "save" ? "保存中…" : "保存配置"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  data-action="agent-test"
+                  disabled={agentBusy !== "" || !agentCfg.configured}
+                  onClick={() => void testAgent()}
+                >
+                  {agentBusy === "test" ? "测试中…" : "测试连接"}
+                </button>
+                {agentCfg.has_api_key ? (
+                  <button
+                    type="button"
+                    className="btn btn--plain btn--danger"
+                    data-action="agent-clear-key"
+                    disabled={agentBusy !== ""}
+                    onClick={() => void clearAgentKey()}
+                  >
+                    清除已保存的 Key
+                  </button>
+                ) : null}
+              </div>
+              <p className="meta settings-note" data-field="agent-status">
+                {agentCfg.configured
+                  ? `当前状态：已配置（${providerLabel(agentCfg.provider)} · ${agentCfg.model}）`
+                  : "当前状态：尚未配置（需要保存模型配置与 API Key）"}
+              </p>
+            </div>
+            <div className="set-card">
+              <h3>本地 MCP 接入</h3>
+              <p>
+                让本机其他 Agent / MCP 客户端通过本机回环地址读写时简。Agent 可直接创建、修改、完成任务与笔记；移入回收站、永久删除等高风险操作会在主窗口弹出确认卡片，拒绝或超时不执行。
+              </p>
+              <div className="set-form">
+                <div className="set-field">
+                  <span className="set-label">服务状态</span>
+                  <div className="row-inline mcp-status" data-field="mcp-status">
+                    <span className={agentCfg.mcp_running ? "status-dot is-on" : "status-dot"} aria-hidden="true" />
+                    <span data-field="mcp-status-text">
+                      {agentCfg.mcp_running
+                        ? `运行中 · 127.0.0.1:${agentCfg.mcp_port}`
+                        : agentCfg.mcp_enabled
+                          ? "已启用但未运行（端口可能被占用）"
+                          : "未启用"}
+                    </span>
+                  </div>
+                </div>
+                <label className="set-field set-field--port">
+                  <span className="set-label">端口（1024-65535）</span>
+                  <input
+                    className="field"
+                    id="mcp-port"
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={agentPort}
+                    onChange={(e) => setAgentPort(e.target.value)}
+                  />
+                </label>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className={agentCfg.mcp_enabled ? "btn" : "btn btn--primary"}
+                    data-action="mcp-toggle"
+                    disabled={agentBusy !== ""}
+                    onClick={() => void applyMcp(!agentCfg.mcp_enabled)}
+                  >
+                    {agentBusy === "mcp" ? "处理中…" : agentCfg.mcp_enabled ? "停用并关闭端口" : "启用本地 MCP"}
+                  </button>
+                  {agentCfg.mcp_enabled ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      data-action="mcp-apply-port"
+                      disabled={agentBusy !== ""}
+                      onClick={() => void applyMcp(true)}
+                    >
+                      应用端口
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn--plain"
+                    data-action="mcp-regen"
+                    disabled={agentBusy !== ""}
+                    onClick={() => void regenerateMcpToken()}
+                  >
+                    重置 Token
+                  </button>
+                </div>
+              </div>
+              <dl className="kv mcp-kv">
+                <dt>本机端点</dt>
+                <dd>
+                  <div className="row-inline">
+                    <span className="path" data-field="mcp-url">
+                      {agentCfg.mcp_url}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      data-action="mcp-copy-url"
+                      onClick={() => void copyValue(agentCfg.mcp_url, "已复制本机端点")}
+                    >
+                      <Icon name="copy" small />
+                      复制
+                    </button>
+                  </div>
+                </dd>
+                <dt>Bearer Token</dt>
+                <dd>
+                  <div className="row-inline">
+                    <span className="path path--token" data-field="mcp-token">
+                      {agentCfg.mcp_token || "（启用后生成）"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      data-action="mcp-copy-token"
+                      disabled={!agentCfg.mcp_token}
+                      onClick={() => void copyValue(agentCfg.mcp_token, "已复制 MCP Token")}
+                    >
+                      <Icon name="copy" small />
+                      复制 Token
+                    </button>
+                  </div>
+                </dd>
+                <dt>stdio 启动命令</dt>
+                <dd>
+                  <div className="row-inline">
+                    <span className="path" data-field="mcp-bridge-command">
+                      {agentCfg.bridge_command}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      data-action="mcp-copy-bridge"
+                      onClick={() => void copyValue(agentCfg.bridge_command, "已复制 stdio 启动命令")}
+                    >
+                      <Icon name="copy" small />
+                      复制
+                    </button>
+                  </div>
+                </dd>
+              </dl>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  data-action="mcp-copy-config"
+                  disabled={!agentCfg.bridge_exe}
+                  onClick={() => void copyBridgeConfig()}
+                >
+                  复制 MCP 客户端配置（stdio）
+                </button>
+              </div>
+              <p className="meta settings-note">
+                仅监听本机 127.0.0.1，请求必须携带 Bearer Token；只把 Token 交给你信任的本机客户端。停用后端口立即关闭；修改设置无需重启应用。
+              </p>
+            </div>
+          </>
+        ) : (
+          <div className="set-card">
+            <p>正在读取助手设置…</p>
+          </div>
+        )}
+      </>
+    );
   } else {
     body = (
       <>
@@ -711,14 +1316,15 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
           关于
         </h2>
         <div className="set-card">
-          <div className="about-name">
-            时简<span>Chronote</span>
+          <div className="about-brand">
+            <img className="about-logo about-logo-light" src="/brand/logo-light.png" alt="时简 Chronote" width={360} height={160} />
+            <img className="about-logo about-logo-dark" src="/brand/logo-dark.png" alt="时简 Chronote" width={360} height={160} />
           </div>
           <dl className="kv about-kv">
             <dt>版本</dt>
             <dd>{info ? `${info.app_version}（首版）` : "…"}</dd>
             <dt>数据</dt>
-            <dd>数据保存在本机。本应用不联网，不上传任务、笔记或任何个人内容。</dd>
+            <dd>数据保存在本机。除你在「助手」里主动配置的模型端点外，应用不联网、不上传任务或笔记；本地 MCP 仅监听 127.0.0.1。</dd>
           </dl>
           <p className="about-motto">记有所归，行有所序</p>
         </div>
@@ -772,6 +1378,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
             />
           </div>
         ) : null}
+        {shortcutsOpen ? <ShortcutsSheet onClose={() => setShortcutsOpen(false)} /> : null}
       </div>
     </>
   );

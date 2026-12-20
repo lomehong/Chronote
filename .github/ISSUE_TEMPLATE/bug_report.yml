@@ -1,0 +1,62 @@
+name: 缺陷报告
+description: 报告使用时简 Chronote 时遇到的问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请**不要**粘贴真实的任务 / 笔记内容、API Key、MCP Token、备份文件或包含本机用户名的完整路径。
+        安全问题请改用仓库 Security 页面的私密漏洞报告（见 SECURITY.md）。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      description: 设置 → 关于 里的版本号
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本
+      placeholder: "Windows 11 23H2 / Windows 10 22H2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 出现……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: 是否涉及可选 Agent 功能？
+      options:
+        - "否"
+        - "内置 AI 助手"
+        - "本地 MCP 接入"
+        - "不确定"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息（可选）
+      description: 脱敏后的截图、主题（浅色 / 深色）、窗口大小等

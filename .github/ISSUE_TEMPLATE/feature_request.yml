@@ -1,0 +1,33 @@
+name: 功能建议
+description: 提及时简 Chronote 的改进想法
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        时简 Chronote 坚持单人、本地优先的边界（不做账号、同步、云协作、提醒、附件、拖拽排序）。
+        提建议前可先看 docs/product-design-v0.1.md 与 docs/reports/。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决的问题
+      description: 你现在的使用场景与遇到的困难
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的做法
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案（可选）
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: 边界确认
+      options:
+        - label: 我理解该建议不应破坏本地优先、默认离线与数据安全约束
+          required: true

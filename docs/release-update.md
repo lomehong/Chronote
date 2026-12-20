@@ -1,0 +1,121 @@
+# 在线升级与发布流程
+
+时简 Chronote 自 S10 起内置在线升级（基于官方 `tauri-plugin-updater 2.10.1`，Windows x64 NSIS）：
+
+- **自动检测**：应用启动后约 4 秒自动检查一次（之后每 6 小时一次），也可在 设置 → 更新 手动「检查更新」。
+- **自动完成升级**：发现更高版本 → 下载并显示进度 → 校验 minisign 签名 → 请求主窗口完成未保存编辑 → 启动 NSIS 安装器（passive，仅进度条、无需点击）→ 安装完成后安装器自动重启新版本。
+- **安全**：更新清单来自固定官方端点 `https://github.com/lomehong/Chronote/releases/latest/download/latest.json`（HTTPS），安装包必须通过内嵌公钥（`src-tauri/tauri.conf.json` → `plugins.updater.pubkey`）的签名校验；前端不直接联网。
+
+> 应用只在启用「自动检查并安装更新」时访问 GitHub Releases 公开端点（只读取公开清单与安装包，不上传任务、笔记或任何本地数据）。可在 设置 → 更新 关闭自动检查；关闭后仍可手动检查。
+
+---
+
+## 1. 签名密钥（重要，仅保存在本机与 GitHub Secrets）
+
+更新签名密钥对已于 2026-12-20 生成在本机：
+
+- 私钥：`%USERPROFILE%\.tauri\chronote.key`（**绝不提交到仓库、不要粘贴到聊天 / Issue**）
+- 公钥：`%USERPROFILE%\.tauri\chronote.key.pub`（内容已写入 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`）
+- 私钥当前**无密码**（生成时 `-p ""`）；对应 GitHub secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 可留空 / 不设置。
+
+**启用 GitHub Release 发布前，所有者需要做一次**：
+
+1. 打开 `%USERPROFILE%\.tauri\chronote.key`，复制完整文件内容；
+2. 在 GitHub 仓库 `Settings → Secrets and variables → Actions` 新增 Repository secret：
+   - `TAURI_SIGNING_PRIVATE_KEY` = 私钥文件完整内容；
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = 留空（可不创建）。
+3. 把私钥文件备份到安全位置（密码管理器 / 离线备份）。
+
+注意：
+- **丢失私钥** → 无法再为已安装的客户端签发可验证的新版本（只能让用户手动重装）。
+- **泄露私钥** → 任何人都能伪造更新包；应立即用 `npx --prefix ui tauri signer generate` 生成新密钥对，把新公钥写入 `tauri.conf.json`，并用**旧私钥**先发布一个包含新公钥的过渡版本，之后的版本用新私钥签名。
+- 如需为私钥加密码：用 `npx --prefix ui tauri signer generate -p "<密码>" ...` 重新生成；同时替换 `tauri.conf.json` 的 `pubkey` 与两个 GitHub secrets。旧客户端不会信任新公钥，因此改钥需要走上述过渡版本或让用户重装。
+
+---
+
+## 2. 发布新版本（GitHub Actions）
+
+工作流：`.github/workflows/release.yml`（tag `v*` 或手动 `workflow_dispatch` + tag 输入）。
+
+### 步骤
+
+1. **同步升级三处版本号（必须一致，否则流程会在版本校验步骤失败）**：
+   - 根 `Cargo.toml` → `[workspace.package].version`
+   - `src-tauri/tauri.conf.json` → `version`
+   - `ui/package.json` → `version`（以及 `ui/package-lock.json` 顶层版本，可用 `npm --prefix ui install --package-lock-only` 同步）
+   - 运行一次 `cargo check -p chronote --jobs 2` 让 `Cargo.lock` 里的 `chronote` 版本同步。
+   - 例如从 `0.1.0` 升到 `0.2.0`。
+2. 提交版本变更并推送 `main`（确保 CI 通过）。
+3. 推送 tag：`git tag v0.2.0 && git push origin v0.2.0`（或在 Actions 页面手动触发 Release workflow 并输入 tag）。
+4. 工作流会：
+   - 运行前端 `npm ci / check / build`；
+   - 运行 `cargo fmt --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2`、结构守卫；
+   - 执行 `npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches`（带上签名 secrets；`CARGO_BUILD_JOBS=2`）；
+   - 产物：`target/release/bundle/nsis/Chronote_<version>_x64-setup.exe` 与同名 `.sig`；
+   - 用 `scripts/make-latest-json.mjs` 生成 `latest.json`（`windows-x86_64`：`signature` + `url` 指向该 tag 的 release 资产）；
+   - 用 `softprops/action-gh-release@v2` 创建/更新**正式发布**的 GitHub Release，上传安装包、`.sig` 与 `latest.json`。
+
+> `--ignore-version-mismatches` 用于跳过 Tauri CLI 对 JS 包与 Rust crate 小版本差的拦截（`@tauri-apps/api` 为最新 2.x，而 Rust `tauri` 与 `tauri-plugin-dialog` 因 rustc 1.93 兼容性固定在当前版本；构建产物不受影响）。
+
+### 发布后
+
+- 确保该 Release 不是 draft / prerelease（`/releases/latest/` 只解析最新正式版）。推送 tag 自动创建的 Release 默认即为正式版。
+- 已安装且开启自动更新的客户端会在下次启动后（或最多 6 小时内 / 手动检查时）发现新版本并自动升级。
+- 验证发布：打开 `https://github.com/lomehong/Chronote/releases/latest/download/latest.json` 应返回 JSON，且 `platforms.windows-x86_64.url` 指向的安装包可下载。
+
+---
+
+## 3. 应用内行为
+
+- **设置 → 更新**（独立设置窗口的新分区）：
+  - 显示当前版本、更新来源、自动更新开关（默认开启，持久化在 `meta.updates_auto`）、当前状态 / 进度条 / 版本说明 / 最近检查时间 / 错误详情；
+  - 「检查更新」手动触发：无论自动更新是否开启都会执行一次「检查 → 自动下载 → 校验 → 协调保存 → 安装 → 重启」；已是最新时提示「当前已是最新版本」。
+  - `meta.updates_last_check_at` 记录最近一次检查时间（不进入备份）。
+- **主窗口右下角进度提示**：发现更新 / 下载中（百分比 + 已下载 / 总大小 + 进度条）/ 安装中 / 手动触发的错误；自动检查失败不会弹主窗口错误提示（错误只记录在 设置 → 更新）。
+- **安装前保存协调**：安装前通过既有 `flush_main_window` 向主窗口发 `flush-request`：
+  - 主窗口没有未保存编辑 → 直接继续安装并退出重启；
+  - 任务详情或笔记有未保存编辑 → 弹出保存 / 取消三选（与备份 / 恢复相同）；保存成功则继续安装；若用户取消或保存失败 → **中止本次安装**，状态变为 error（「更新未安装：主窗口还有未保存的修改未被处理」），不丢草稿、不启动安装器。
+- **安装**：Windows NSIS 安装器以 `passive` 模式运行（`/P /R /UPDATE /ARGS …`，仅显示进度条、完成后自动重启）；`tauri-plugin-updater` 在启动安装器后退出当前进程。
+- **恢复向导期间不自动升级**：数据无法打开进入恢复向导时跳过自动检查，避免在恢复数据前重启。
+- **调试专用环境变量（仅 `debug_assertions` 构建生效，发布构建不读取）**：
+  - `CHRONOTE_UPDATE_ENDPOINT`：覆盖检查端点（调试构建允许本地 `http://127.0.0.1` mock）；
+  - `CHRONOTE_UPDATE_PUBKEY`：覆盖校验公钥；
+  - `CHRONOTE_UPDATE_INITIAL_DELAY_MS`：首次自动检查延迟（上限 60s）；
+  - `CHRONOTE_UPDATE_INTERVAL_MS`：自动检查间隔（≥1s，≤6h）。
+
+---
+
+## 4. 手工构建与签名（可选）
+
+```powershell
+# 1) 构建前端
+npm --prefix ui ci
+npm --prefix ui run build
+# 2) 带 updater 签名构建 NSIS（需要本机私钥；CARGO_BUILD_JOBS=2 控制并发）
+$env:CARGO_BUILD_JOBS = "2"
+$env:TAURI_SIGNING_PRIVATE_KEY = "$env:USERPROFILE\.tauri\chronote.key"
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches
+# 3) 生成 latest.json（按实际 tag / 资产名替换）
+node scripts/make-latest-json.mjs --version 0.1.0 --tag v0.1.0 `
+  --sig "C:\Users\<你>\.cargo\shared-target\release\bundle\nsis\Chronote_0.1.0_x64-setup.exe.sig" `
+  --asset Chronote_0.1.0_x64-setup.exe --notes "时简 Chronote v0.1.0" --out latest.json
+```
+
+- 不带 `TAURI_SIGNING_PRIVATE_KEY` 的 `cargo build -p chronote --features custom-protocol --jobs 2` 仍可用于本地调试（不生成安装包 / 更新签名）；`tauri build` 开启 `createUpdaterArtifacts` 后必须提供签名私钥。
+- `scripts/verify-release-version.mjs <tag>` 校验 tag 与三处版本号一致；`scripts/make-latest-json.mjs` 只依赖 Node 标准库。
+- 生成 `latest.json` 需把其中的 `url` 对应的安装包与 `latest.json` 一起上传到同一 tag 的 GitHub Release（工作流已自动完成）。
+
+---
+
+## 5. 排查
+
+| 现象 | 可能原因 / 处理 |
+| --- | --- |
+| 启动后无更新提示，设置里显示「检查更新失败」 | 尚未发布任何 GitHub Release（`latest.json` 404）、无网络或代理问题；自动检查失败不弹主窗口提示，只看设置 → 更新 |
+| 检查成功但没装 | 远端 `version` 不高于当前版本（semver 比较）；确认三处版本号与 tag 一致 |
+| 「下载或校验更新失败」 | 安装包与 `latest.json` 的 `signature` 不匹配（私钥不一致 / 发布资产被替换 / 上传了旧 `.sig`）；检查 GitHub secret 与 `tauri.conf.json` 公钥 |
+| Release workflow 在版本校验失败 | tag 与 `Cargo.toml` / `tauri.conf.json` / `ui/package.json` 版本不一致 |
+| Release workflow 报缺少签名 | 未设置 GitHub secret `TAURI_SIGNING_PRIVATE_KEY` |
+| 安装前被中止并提示未保存修改 | 主窗口有未保存的任务详情或笔记草稿，保存或放弃后重新检查更新即可 |
+| 想测试自动更新但不想发版 | 使用 debug 构建 + `CHRONOTE_UPDATE_ENDPOINT` 指向本地 mock `latest.json`（可参考 S10 验收记录中的假安装器与签名流程） |

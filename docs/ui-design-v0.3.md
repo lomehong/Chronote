@@ -1,6 +1,6 @@
 ---
 title: 时简 Chronote 界面设计系统（macOS 风格 · v0.3 重新设计）
-status: v0.3（2026-12-20，重新设计 + 图标修订——不照搬 atoll 的紧凑取值：字号 / 间距 / 行高重定；图标按主人反馈定为彩色圆角图标块 + 加粗线性图标；原型已按本版重做；S0 已落地令牌、控件基础、外壳与今日空状态（docs/reports/S0-foundation.md）；S1 已落地今日内联新建与三分组、任务页、任务详情栏与宽窄两态、sheet / 菜单 / 日历（docs/reports/S1-tasks-today.md）；S2 已落地计划页日 / 周视图、日期切换、新建任务表单与安排已有任务选择器（docs/reports/S2-plan.md）；S3 已落地笔记三栏、编辑 / 预览、保存状态机与离开保护、搜索、上限（docs/reports/S3-notes.md）；S4 已落地双向关联：任务详情关联笔记区、笔记来源返回与关联条、关联选择器、新建关联任务弹层、两个方向的新建并关联、解除关联、笔记页独立详情层（docs/reports/S4-links.md）；S5 已落地回顾页：最近七天 / 自然周范围切换、三张统计卡、三节分组卡、待继续计划改期 / 取消安排（docs/reports/S5-review.md）；S6 已落地回收站恢复 / 永久删除、隐藏提示「前往回收站」入口、独立设置窗口四节（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化（docs/reports/S6-trash-settings.md）；S7 已落地数据管理「完整备份… / 从备份恢复…」卡片与向导面板、跨窗口保存协调、恢复后回到今日与提示、数据无法正常打开恢复向导（docs/reports/S7-backup-restore.md）；S8 已落地仅键盘走查、真实 820×560 窄窗口核对、性能实测与预算达标、字体方案确认（docs/reports/S8-polish-acceptance.md）；全部切片已落地、已验）
+status: v0.3（2026-12-20，重新设计 + 图标修订——不照搬 atoll 的紧凑取值：字号 / 间距 / 行高重定；图标按主人反馈定为彩色圆角图标块 + 加粗线性图标；原型已按本版重做；S0 已落地令牌、控件基础、外壳与今日空状态（docs/reports/S0-foundation.md）；S1 已落地今日内联新建与三分组、任务页、任务详情栏与宽窄两态、sheet / 菜单 / 日历（docs/reports/S1-tasks-today.md）；S2 已落地计划页日 / 周视图、日期切换、新建任务表单与安排已有任务选择器（docs/reports/S2-plan.md）；S3 已落地笔记三栏、编辑 / 预览、保存状态机与离开保护、搜索、上限（docs/reports/S3-notes.md）；S4 已落地双向关联：任务详情关联笔记区、笔记来源返回与关联条、关联选择器、新建关联任务弹层、两个方向的新建并关联、解除关联、笔记页独立详情层（docs/reports/S4-links.md）；S5 已落地回顾页：最近七天 / 自然周范围切换、三张统计卡、三节分组卡、待继续计划改期 / 取消安排（docs/reports/S5-review.md）；S6 已落地回收站恢复 / 永久删除、隐藏提示「前往回收站」入口、独立设置窗口四节（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化（docs/reports/S6-trash-settings.md）；S7 已落地数据管理「完整备份… / 从备份恢复…」卡片与向导面板、跨窗口保存协调、恢复后回到今日与提示、数据无法正常打开恢复向导（docs/reports/S7-backup-restore.md）；S8 已落地仅键盘走查、真实 820×560 窄窗口核对、性能实测与预算达标、字体方案确认（docs/reports/S8-polish-acceptance.md）；S9 可选扩展已落地并验（docs/reports/S9-agent-enhancements.md）：助手页、设置·助手、确认卡片、`?` 快捷键面板、快速录入日期高亮 / 胶囊；S10 在线升级已落地并验（docs/reports/S10-online-update.md）：设置·更新分区、主窗口下载 / 安装进度提示；全部切片已落地、已验）
 created: 2026-12-20
 parent: docs/product-design-v0.1.md
 related: docs/technical-design-v0.1.md、docs/ui-design-v0.2.md（已作废）、docs/ui-design-v0.1.md（已作废）、原型/chronote-主界面.html
@@ -38,7 +38,7 @@ related: docs/technical-design-v0.1.md、docs/ui-design-v0.2.md（已作废）�
 
 覆盖时简全部界面：主窗口（今日 / 任务 / 计划 / 笔记 / 回顾五区）、任务详情栏、设置窗口、
 关联选择器与全部弹层。**不动的**：产品文档的功能边界与规则（5.x～8.x）、六个区域的职责划分、
-验收用例的语义。图标与品牌标识仍待定稿（原型使用临时线性图标）。
+验收用例的语义。品牌采用已确认的「02 折页」标识（`assets/brand/`），已接入侧栏、关于页、favicon 与 Windows 打包图标；导航和操作图标继续沿用本版规范。
 
 ## 2. 设计原则
 
@@ -154,7 +154,7 @@ related: docs/technical-design-v0.1.md、docs/ui-design-v0.2.md（已作废）�
 | 筛选胶囊 | 高 **24** 胶囊，字 12/16 字重 500，选中 = 强调色实底 + 白字 |
 | 菜单 | 圆角 12，菜单材质，内边距 5；项 13/18，高 **30**；悬停 / 选中整行填强调色 + 白字；危险项红字排最后；分隔线 1px |
 | 弹出层（日历 / 选择器 / 新建） | 浮层渐变底 + `--sh-pop`，圆角 14；从触发点展开；Esc 收、点外收；日历 288 宽、日格 34 高、今天强调描边、选中蓝底 |
-| 面板（sheet，确认类） | 自顶滑下（工具栏下方），宽 440，下角圆角 16；标题 15/20 半粗，正文 13/20 次要色；按钮右对齐：取消在左、主操作（强调）在右，危险操作用红字 / 红底 |
+| 面板（sheet，确认类） | 自顶滑下（工具栏下方），宽 440，四角圆角 16；标题 15/20 半粗，正文 13/20 次要色；按钮右对齐：取消在左、主操作（强调）在右，危险操作用红字 / 红底 |
 | 提示 | 悬停 1 秒后出现的深色小卡（圆角 7，12/16），替代原生 `title` 黄框 |
 | 窗口按钮 | 右上 44 × 32 命中区，圆角 8，细线图标 12px；悬停亮填充；关闭键悬停变红 |
 
@@ -446,3 +446,78 @@ AC-37 走查路线：仅键盘完成「新建任务 → 编辑笔记 → 打开�
 - v0.2（2026-12-19，作废）：照搬 atoll 008 的紧凑取值（正文 13、控件 12、标题 17、行高 26、彩色图标块）；
   主人不满意，被 v0.3 取代。
 - v0.1（2026-12-19，作废）：「纸墨」方向：暖白纸底 + 衬线页标题 + 竹青强调色。
+
+
+## S9 界面扩展（2026-12-20，所有者批准的 Agent 结合与体验增强）
+
+> 本节追加在 v0.3 之后，不改变既有页面取值。界面截图与验收见 `docs/reports/S9-agent-enhancements.md`；行为与安全边界见 `docs/agent-integration.md`。
+
+### S9.1 侧栏「助手」入口与令牌
+
+- 「资料」组在「笔记 / 回顾」之后新增「助手」（`data-page="agent"`），仍是 22px 彩色圆角图标块 + 白色实心 / 粗字形（`g-agent`：四角星 + 小星）。分区色为新增青绿色令牌：
+  - 深色（默认）与浅色共用：`--tile-agent-hi: #5fe8d6; --tile-agent: #2bc7b7; --tile-agent-ink: #0f9488;`。
+  - 选中态与其它分区一致：整行系统蓝强调色、图标块转白、字形取 `--tile-agent-ink`。
+- 侧栏底部新增「快捷键」入口（`data-action="shortcuts"`，灰色设置系图标块 + `g-keys` 键盘字形，右侧 18px 键帽 `?`），位于「设置」上方；点击或按 `?` 打开快捷键速查面板。
+
+### S9.2 助手页（P-Agent）
+
+- 沿用 v0.3 工具栏 + `.page-scroll` + `.content` 骨架：工具栏左侧页标题「助手」（`#h-agent`，22/600），副标题显示 `OpenAI 兼容 · <model>` / `Anthropic · <model>` 或「未配置模型」；右侧两个小号（24 高）按钮「模型设置」「清空对话」（无消息或处理中禁用）。
+- **未配置态**：内容区一张 `.agent-setup` 卡片（卡片圆角 12 / `--sh-card` / 内边距 24），标题「先连接一个模型」，说明设置路径与默认离线边界，主按钮「打开设置 · 助手」打开设置窗口并直达「助手」分区。
+- **已配置态**：
+  - 空对话：居中 `.agent-empty`（`Icon agent` 30px 强调色、标题 17/600「有什么要安排的？」、说明 13/20、3 个建议 chip，点击填入输入框并聚焦）。
+  - 消息流（`role="log"`）：用户气泡右对齐（强调色底、`--on-accent` 字、右下角 6px 小圆角）；助手气泡左对齐（`--card` 底、`--sh-card`、左下角 6px 小圆角）；消息最大宽度 88%，正文 14/21 `pre-wrap`；每条消息下方 11px 时间（`M 月 D 日 HH:MM`）。
+  - 工具轨迹：左对齐胶囊（`--fill` 底、圆角全、内边距 5×10），`工具名` 600 字重 + 结果摘要单行省略（`title` 悬浮可看完整摘要），失败时整行红色（`is-failed`）。
+  - 错误消息：左对齐气泡（红色 10% 混入卡片底 + 红色警示图标 + 红字，`role="alert"`）。
+  - 进行中：`.agent-thinking` 胶囊 + 12px spinner + 活动文字（`正在思考…` / `调用工具：<name>`），经 `agent-activity` 事件实时更新；期间输入框与发送按钮禁用。
+  - 输入区固定底部（`.agent-composer`，上分隔线、背景 `--bg`）：自动增高 textarea（38 起、最大 160，圆角 12、`--card` 底 + `--sh-card`，聚焦强调环），占位「交给助手一件事…（Enter 发送，Shift+Enter 换行）」；右侧 38 高主按钮「发送」（`i-send`）。Enter 发送、Shift+Enter 换行、输入法组字不提交。
+
+### S9.3 设置窗口 · 助手分区
+
+- 设置侧栏在「外观」与「关于」之间新增第五节「助手」（`data-value="agent"`，青绿图标块 `g-agent`）。内容区沿用 `.set-card`（卡片圆角 12 / 内边距 16×20）：
+  - **模型配置卡**：说明、提供方 Segmented（`OpenAI 兼容` / `Anthropic`）、Base URL / 模型 / API Key 三个标签+输入框（`.field`，28 高；API Key 为密码框，已保存时占位「已保存（••••尾号），留空保持不变」，不回显明文）、说明小字（`meta settings-note`，允许换行）、按钮行「保存配置」（主）/「测试连接」/「清除已保存的 Key」（危险文字按钮）、状态行（`data-field="agent-status"`：已配置 · 提供方 · 模型 / 尚未配置）。
+  - **本地 MCP 接入卡**：说明、服务状态行（8px 圆点 `.status-dot`，运行中 `--green` + 光晕；`data-field="mcp-status-text"`：「运行中 · 127.0.0.1:<port>」/「已启用但未运行（端口可能被占用）」/「未启用」）、端口数字输入（140 宽）、按钮行「启用本地 MCP」或「停用并关闭端口」+「应用端口」（启用时）+「重置 Token」（plain）、键值组（本机端点 / Bearer Token / stdio 启动命令，`.path` 等宽小字允许换行，每项带复制按钮；长 Token 断行显示）、「复制 MCP 客户端配置（stdio）」小按钮、底部安全说明。按钮操作期间统一显示「处理中…」并禁用，结果用顶部提示条（成功 info / 失败 error）反馈。
+  - 「关于」页数据说明同步改为默认离线 + 仅配置助手模型端点时联网 + 本地 MCP 仅回环地址。
+- 助手 / MCP 相关说明中的地址均为后端返回的动态文本；前端源码不写 URL 字面量（结构守卫）。
+
+### S9.4 高风险确认面板
+
+- 复用既有 `SheetView`（自顶滑下、遮罩、焦点陷阱、Esc/遮罩关闭）：标题「助手请求执行操作」或「MCP 客户端请求执行操作」；正文第一行加粗操作说明（如「将任务「X」移入回收站」）、第二行后果与可恢复性、第三行 12px 元信息（来源 · 工具名）；按钮「拒绝」（secondary，默认焦点）与「允许」（primary；`purge_*` 为 danger「允许并永久删除」）。
+- 按 Esc / 点遮罩 / 关闭都按「拒绝」回应后端；确认期间助手页保持「进行中」状态。
+
+### S9.5 `?` 快捷键速查面板（`ShortcutsSheet`）
+
+- 与 sheet 同语言的自顶滑下 dialog：`.shortcuts-host` 绝对定位（z-index 60/61，盖过常规 sheet），遮罩 `--scrim`，面板最大宽 660px、最大高 `calc(100% - 48px)` 可滚动、`--float-a` 底、四角 16px 圆角、`--sh-pop`。
+- 头部标题「快捷键」+ 右上关闭图标键；内容两列分组（≤600px 单列）：全局 / 快速录入 / 任务详情与笔记 / 设置窗口。每条为自适应换行行：左侧一组 `.kbd` 键帽（22 高、圆角 6、`--card` 底 + 内描边）、右侧 13/19 说明；多键用 `/` 分隔。底部 12px 提示「输入文字时，问号会正常输入到文本框里」。
+- 打开时焦点进入面板；Tab / Shift+Tab 在面板内循环；Esc 或再按 `?` 关闭；“输入框 / 文本域 / 可编辑元素内不响应 `?`”。主窗口与设置窗口均支持。
+
+### S9.6 快速录入日期解析与内联高亮（任务页）
+
+- 新建行输入框改为镜像结构：`.qa-input-wrap`（相对定位、flex 1）+ 透明底层 `.qa-mirror`（同字阶行高、`white-space: pre`，横向滚动与输入框同步）+ 输入框（`.has-hl` 时文字透明、`caret-color: var(--label)`，保留真实光标与选择）。识别到的日期词在镜像中以 `.qa-hl` 标记：`--accent-tint` 底、4px 圆角、底部 1.5px 强调色下划线。
+- 日期胶囊：自动识别结果沿用 `.chip` 并加 `.is-auto`（强调色文字 + 1px 38% 强调色内描边）；手动选择或自动识别到日期时，右侧出现 22px 清除按钮（`×`，`data-qrow-clear-date`，`aria-label="清除计划日期"`）。清除后胶囊显示「未安排」，高亮与自动日期同时撤下，日期词留在标题；点胶囊选日历日期即覆盖自动结果；只有任务页启用解析，今日 / 计划页固定日期与标题行为不变。
+- 新增控件样式（`.qa-input-wrap` / `.qa-mirror` / `.qa-hl` / `.qa-date` / `.qa-clear-date` / `.chip.is-auto`）写在 `controls.css`，仅使用既有语义令牌（`--accent-tint`、`--accent`、`--label`）。
+
+### S9.7 验收记录
+
+**S9 验收记录（2026-12-20）**：见 `docs/reports/S9-agent-enhancements.md`——自动化 120 项 Rust 测试（+1 忽略）、54 项前端单测（S9 新增 8 项 + 并发品牌测试 2 项）、结构守卫与 clippy 通过；真机 CDP 走查 **70 项断言通过**（0 console.error、0 页面异常），覆盖快速录入日期解析 / 高亮 / 胶囊覆盖与清除、`?` 快捷键面板（含输入框不拦截、侧栏入口、Esc/按钮关闭）、回收站提示撤销、设置·助手（模型配置、Key 仅尾号、测试连接、MCP 启用 / 重置 Token / 停用）、MCP HTTP 协议与 22 工具、stdio 桥、确认卡片允许 / 拒绝、内置助手 OpenAI 兼容与 Anthropic mock 工具循环、HTTP 500 错误呈现、重启持久化与 MCP 自动恢复。未验：真实模型端点在线调用、第三方 MCP 客户端内接入、GitHub Actions 云端首次运行、S9 后 release 性能复测。截图：[快速录入高亮（深色）](../reports/assets/S9-quickdate.png)、[快捷键面板（深色）](../reports/assets/S9-shortcuts.png)、[助手对话（深色）](../reports/assets/S9-agent-chat.png)、[设置·助手（深色）](../reports/assets/S9-settings-agent.png)。
+
+
+## S10 界面扩展：在线升级（2026-12-20）
+
+> 行为、安全与发布说明见 `docs/release-update.md` 与 `docs/technical-design-v0.1.md` §17；验收见 `docs/reports/S10-online-update.md`。
+
+### S10.1 设置窗口 · 更新分区
+
+- 设置侧栏在「助手」与「关于」之间新增第六节「更新」（`data-value="updates"`），图标块使用绿色系令牌：`--tile-update-hi: #6ee787; --tile-update: #34c759; --tile-update-ink: #1f9d45;`，新字形 `g-update`（24 网格粗线双箭头循环）；选中态与其它分区一致（整行强调色、图标块转白、字形取深绿）。
+- **当前版本卡**：键值行「版本」（`data-field="update-current"`，`v<version>`）与「更新来源」（GitHub Releases 官方发布 + 内置公钥签名校验说明）；下方为自动更新复选行 `.update-auto`：圆形勾选控件 `.cb`（18px）+ 副本 `<strong>自动检查并安装更新</strong>` 与 12px 说明（开启后启动自动检查、自动下载校验安装并重启；安装前先请求主窗口完成未保存编辑）。默认勾选；切换即保存并弹出提示条。
+- **更新状态卡**（`.update-card`）：状态行 `.update-status-row`（`data-field="update-status"`、`data-state`）——进行中显示 15px spinner，完成最新显示绿色 `.status-dot.is-on`，错误显示红色 `.status-dot.is-error`，其余灰色圆点；状态文案（`data-field="update-status-text"`）按阶段显示「正在检查更新… / 当前已是最新版本 / 发现新版本 vX，准备自动更新… / 正在下载更新 vX · 42% · 26.1 KB / 130.5 KB / 正在安装更新… / 错误」。下载 / 安装阶段在状态行下方显示 4px 高圆角进度条 `.update-bar`（`--fill` 底、`--accent` 填充）。有可用版本时显示 `.update-notes`（`--fill` 底、12/19、版本说明）。键值行显示「最近检查」时间（`data-field="update-last-checked"`）；错误时追加红色「错误」详情（`data-field="update-error"`）。底部主按钮「检查更新」（`data-action="check-updates"`，进行中禁用并显示「正在检查… / 正在下载… / 正在安装…」）与 12px 安全说明。
+- 结果提示沿用顶部提示条：保存自动更新开关 →「已开启 / 已关闭自动更新」；手动检查已是最新 →「当前已是最新版本」；取消保存导致安装中止 → 错误提示「更新未安装」+ 原因；其余错误显示「检查更新失败」+ 原始原因。
+
+### S10.2 主窗口更新进度提示（UpdateToast）
+
+- 位置：`.frame` 内右下角 18px 边距的浮层 `.update-toast`（宽 `min(360px, 100% - 36px)`、圆角 14、`--float-a` 底 + `--sh-pop`、220ms 上浮淡入；`prefers-reduced-motion` 下无动画）。
+- 结构：左侧 22px 圆形图标底（`--accent-tint` + spinner；错误为红色 14% 底 + 警示图标）、中间两行文字（标题「应用更新」13/600；状态文案 12/18 `--label-2`，下载中显示「正在下载更新 vX · 42% · 已下载 / 总大小」）、下载 / 安装阶段下方 4px 进度条；错误态 `.is-error` 标题下方文案转红，右侧带 28px 关闭按钮（`data-action="dismiss-update"`）。`role="status"` / 错误 `role="alert"`，带 `data-update-toast` 与 `data-state`。
+- 显示规则：仅展示 `available / downloading / installing` 与**手动触发**的 `error`；自动检查失败只记录在 设置 → 更新，不在主窗口打扰；`up_to_date` 与 `idle` 不显示浮层。
+
+### S10.3 验收记录
+
+**S10 验收记录（2026-12-20）**：见 `docs/reports/S10-online-update.md`——自动化 122 项 Rust 测试（+1 忽略）、59 项前端单测、结构守卫与 clippy 通过；本地签名 NSIS 发布构建成功产出安装包与 `.exe.sig`；真机更新流程走查 **22 / 22 断言通过**（本地 mock 更新源 + 项目私钥签名的假安装器），覆盖自动检查 → 进度提示 → 下载 → 签名校验 → 保存协调 → passive `/P /R /UPDATE` 启动安装器、签名错误拒绝、手动检查最新、自动更新开关持久化、未保存草稿保护。截图：[下载进度提示（深色）](../reports/assets/S10-update-progress.png)、[设置·更新（深色）](../reports/assets/S10-settings-updates.png)。未验：真实 GitHub Release 端到端升级（尚未发版）、真实 NSIS 安装覆盖重启、Release workflow 云端运行、6 小时周期循环。

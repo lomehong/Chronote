@@ -2,6 +2,9 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AgentConfirmation,
+  AgentSettings,
+  AgentUiState,
   BackupCounts,
   BackupCreated,
   BackupRestored,
@@ -25,6 +28,7 @@ import type {
   ThemePref,
   TodayView,
   TrashView,
+  UpdateStatus,
   Workspace,
 } from "./contract.ts";
 
@@ -255,4 +259,75 @@ export function focusMainWindow(): Promise<void> {
 /** 打开预览里的外链（后端校验只允许 http / https，交给系统浏览器）。 */
 export function openExternalLink(url: string): Promise<void> {
   return invoke<void>("open_external_link", { url });
+}
+
+/** 设置窗口 · 助手分区：模型配置与本地 MCP 状态（API Key 不回显明文）。 */
+export function agentSettingsGet(): Promise<AgentSettings> {
+  return invoke<AgentSettings>("agent_settings_get");
+}
+
+/** 保存模型配置；apiKey 为 null 表示不修改已保存的 Key；clearApiKey 为 true 时清除已保存的 Key。 */
+export function agentSettingsSet(
+  provider: string,
+  baseUrl: string,
+  model: string,
+  apiKey: string | null,
+  clearApiKey: boolean,
+): Promise<AgentSettings> {
+  return invoke<AgentSettings>("agent_settings_set", { provider, baseUrl, model, apiKey, clearApiKey });
+}
+
+/** 助手页初始 / 刷新状态（含对话记录与待确认项）。 */
+export function agentGetState(): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_get_state");
+}
+
+/** 清空当前助手的对话与模型上下文。 */
+export function agentClearSession(): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_clear_session");
+}
+
+/** 发送一条用户消息；后端完成模型调用与工具循环后返回最新状态（高危操作会先弹确认卡片）。 */
+export function agentSendMessage(text: string): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_send_message", { text });
+}
+
+/** 回应高风险操作确认：允许 / 拒绝。 */
+export function agentResolveConfirmation(id: string, approved: boolean): Promise<void> {
+  return invoke<void>("agent_resolve_confirmation", { id, approved });
+}
+
+/** 重新读取等待中的确认卡片（窗口启动时补取）。 */
+export function agentPendingConfirmations(): Promise<AgentConfirmation[]> {
+  return invoke<AgentConfirmation[]>("agent_pending_confirmations");
+}
+
+/** 用已保存的模型配置发送一次最小请求，验证连通性。 */
+export function agentTestConnection(): Promise<string> {
+  return invoke<string>("agent_test_connection");
+}
+
+/** 启用 / 停用本地 MCP 接入（仅监听 127.0.0.1；启用时按 port 监听并写入桥配置文件）。 */
+export function mcpConfigSet(enabled: boolean, port: number): Promise<AgentSettings> {
+  return invoke<AgentSettings>("mcp_config_set", { enabled, port });
+}
+
+/** 重新生成本机 MCP Token（已启用时用新 Token 重启服务）。 */
+export function mcpRegenerateToken(): Promise<AgentSettings> {
+  return invoke<AgentSettings>("mcp_regenerate_token");
+}
+
+/** 读取当前在线升级状态。 */
+export function updatesGetStatus(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("updates_get_status");
+}
+
+/** 保存自动更新开关（开启时应用启动后自动检查并安装）。 */
+export function updatesSetAuto(autoUpdate: boolean): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("updates_set_auto", { autoUpdate });
+}
+
+/** 手动检查更新：发现新版本会自动下载、校验签名并安装（安装前协调主窗口保存）。 */
+export function updatesCheck(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("updates_check");
 }

@@ -3,7 +3,7 @@
 
 import { Glyph } from "../shared/icons.tsx";
 
-export type PageId = "today" | "tasks" | "plan" | "notes" | "review";
+export type PageId = "today" | "tasks" | "plan" | "notes" | "review" | "agent";
 
 export interface NavCounts {
   today: number;
@@ -26,6 +26,7 @@ const FOCUS_ITEMS: NavEntry[] = [
 const LIBRARY_ITEMS: NavEntry[] = [
   { id: "notes", label: "笔记", glyph: "notes" },
   { id: "review", label: "回顾", glyph: "review" },
+  { id: "agent", label: "助手", glyph: "agent" },
 ];
 
 export function Sidebar({
@@ -33,11 +34,13 @@ export function Sidebar({
   counts,
   onNavigate,
   onOpenSettings,
+  onOpenShortcuts,
 }: {
   page: PageId;
   counts?: NavCounts;
   onNavigate: (page: PageId) => void;
   onOpenSettings: () => void;
+  onOpenShortcuts: () => void;
 }) {
   const countFor = (id: PageId): number => {
     if (!counts) return 0;
@@ -71,8 +74,11 @@ export function Sidebar({
   return (
     <nav className="sidenav" aria-label="主导航">
       <div className="titlebar" data-tauri-drag-region>
-        <span className="brand-name">时简</span>
-        <span className="brand-en">CHRONOTE</span>
+        <img className="brand-icon" src="/brand/app-icon.svg" alt="" width={32} height={32} draggable={false} />
+        <span className="brand-copy">
+          <span className="brand-name">时简</span>
+          <span className="brand-en">CHRONOTE</span>
+        </span>
       </div>
       <div className="nav-list">
         <div className="nav-group">聚焦</div>
@@ -81,6 +87,13 @@ export function Sidebar({
         {LIBRARY_ITEMS.map(renderItem)}
       </div>
       <div className="nav-foot">
+        <button type="button" className="nav-item" data-action="shortcuts" onClick={onOpenShortcuts}>
+          <span className="nav-tile">
+            <Glyph name="keys" />
+          </span>
+          <span className="nav-label">快捷键</span>
+          <span className="nav-key" aria-hidden="true">?</span>
+        </button>
         {/* 设置是独立窗口（从侧栏底部齿轮打开） */}
         <button type="button" className="nav-item" data-action="open-settings" onClick={onOpenSettings}>
           <span className="nav-tile">

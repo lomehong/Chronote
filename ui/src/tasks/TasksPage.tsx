@@ -14,6 +14,8 @@ export interface TasksQrow {
   open: boolean;
   text: string;
   date: string | null;
+  /** 用户清除了日期胶囊（覆盖自动识别结果） */
+  dateCleared: boolean;
   err: string;
 }
 
@@ -27,6 +29,7 @@ export interface TasksPageProps {
   onQrowText: (value: string) => void;
   onQrowSubmit: () => void;
   onQrowPickDate: (anchor: HTMLElement) => void;
+  onQrowClearDate: () => void;
   onQrowClose: () => void;
   onNewTask: () => void;
   onClearSearch: () => void;
@@ -60,9 +63,11 @@ export function TasksPage(props: TasksPageProps) {
         dateMode="pick"
         date={props.qrow.date}
         today={props.today}
+        dateCleared={props.qrow.dateCleared}
         onTextChange={props.onQrowText}
         onSubmit={props.onQrowSubmit}
         onPickDate={props.onQrowPickDate}
+        onClearDate={props.onQrowClearDate}
         onEscape={props.onQrowClose}
       />
     ) : null;

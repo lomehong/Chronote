@@ -4,7 +4,7 @@
 
 ## 1. 项目速览
 
-- **产品**：`时简 Chronote` —— 单人、本地、离线的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）。
+- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）与 S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）。
 - **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
 - **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。
 - **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
@@ -80,7 +80,7 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 - 不要改 `docs/product-design-v0.1.md`；不要恢复已作废的 `ui-design-v0.1/0.2`（纸墨 / 照搬 atoll 的紧凑数值）。
 - 不要在 `ui/src` 里引入路由库、状态库或网络请求；不引入不必要的依赖（先确认设计文档是否允许）。
 - 不要把界面取值改回 atoll 008 的紧凑数值；侧栏保持 22px 彩色圆角图标块 + 白色实心字形，通用线性图标线宽 2（见 `ui-design-v0.3.md` §12）。
-- 不要做拖拽排序 / 拖拽改期；不要加入提醒、AI、账号、同步、云、协作、附件等首版排除的能力。
+- 不要做拖拽排序 / 拖拽改期；不要加入提醒、账号、同步、云、协作、附件等首版排除的能力。Agent 结合仅限已批准的 S9 可选扩展（内置助手 + 本地 MCP，默认关闭、需用户配置；在线升级仅访问固定 GitHub Releases 端点且必须验签；所有网络只在 Rust 后端，`ui/src` 仍保持零网络），不要扩展成其它 AI 能力。
 - 不要 `git init`、提交、推送或发版，除非所有者明确要求。
 - 不要用 `pnpm`（本机 pnpm shim 不可用），用 `npm`。
 
@@ -97,3 +97,5 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 | S6 回收站与设置窗口 | 移入 / 恢复 / 永久删除、隐藏提示「前往回收站」入口、设置窗口（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化 | 已落地，验收记录见 `docs/reports/S6-trash-settings.md`（完整备份 / 恢复入口随 S7） |
 | S7 备份与恢复 | 备份、检查、恢复前备份、事务替换、恢复向导，含跨窗口 flushOrAsk() 与损坏数据保留 / 恢复向导 | 已落地，验收记录见 `docs/reports/S7-backup-restore.md` |
 | S8 打磨与验收 | 仅键盘、真实 820×560 窄窗口、性能实测（release 全部预算内）、窗口化列表 / 索引等优化、字体方案确认 | 已落地，验收记录见 `docs/reports/S8-polish-acceptance.md` |
+| S9 Agent 结合与体验增强（所有者批准扩展） | 内置 AI 助手（OpenAI 兼容 / Anthropic）、本地 MCP（Streamable HTTP + `--mcp-bridge` stdio 桥）、共享 22 工具与高风险确认卡片；CI / 社区文件；`?` 快捷键速查 + 回收站撤销；快速录入日期解析 / 内联高亮 | 已落地，验收记录见 `docs/reports/S9-agent-enhancements.md`；说明见 `docs/technical-design-v0.1.md` §16、`docs/ui-design-v0.3.md` S9 节、`docs/agent-integration.md` |
+| S10 在线升级 | Tauri Updater（固定 GitHub Releases 端点 + 内置 minisign 公钥）、启动自动检查 / 每 6 小时 + 设置手动检查、自动下载校验、主窗口保存协调、passive NSIS 安装并自动重启；设置·更新分区、主窗口进度提示；签名密钥、Release workflow、`latest.json` 脚本 | 已落地，验收记录见 `docs/reports/S10-online-update.md`；说明见 `docs/technical-design-v0.1.md` §17、`docs/ui-design-v0.3.md` S10 节、`docs/release-update.md` |

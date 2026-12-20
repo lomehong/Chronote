@@ -18,6 +18,8 @@ import "./styles/links.css";
 import "./styles/review.css";
 import "./styles/settings.css";
 import "./styles/recovery.css";
+import "./styles/agent.css";
+import "./styles/updates.css";
 import "./styles/overlays.css";
 import { App } from "./app/App.tsx";
 import { SettingsApp } from "./settings/SettingsApp.tsx";

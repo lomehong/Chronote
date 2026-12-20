@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="192 176 640 640" role="img" aria-labelledby="chronote-fold-title">
+  <title id="chronote-fold-title">时简 Chronote · 折页标识</title>
+  <defs>
+    <linearGradient id="chronote-top" x1="330" y1="222" x2="500" y2="380" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#287dff"/>
+      <stop offset="1" stop-color="#1454e6"/>
+    </linearGradient>
+    <linearGradient id="chronote-middle" x1="330" y1="405" x2="735" y2="680" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0952d9"/>
+      <stop offset=".4" stop-color="#2477ff"/>
+      <stop offset="1" stop-color="#185aec"/>
+    </linearGradient>
+    <linearGradient id="chronote-bottom" x1="340" y1="610" x2="635" y2="770" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#216aea"/>
+      <stop offset="1" stop-color="#1043c0"/>
+    </linearGradient>
+    <linearGradient id="chronote-top-curl" x1="611" y1="231" x2="699" y2="374" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a6cdff"/>
+      <stop offset=".38" stop-color="#83b7ff"/>
+      <stop offset="1" stop-color="#5e9bfa"/>
+    </linearGradient>
+    <linearGradient id="chronote-bottom-curl" x1="267" y1="604" x2="385" y2="767" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#76aeff"/>
+      <stop offset=".55" stop-color="#8abdff"/>
+      <stop offset="1" stop-color="#367af2"/>
+    </linearGradient>
+    <linearGradient id="chronote-fold-shadow" x1="400" y1="372" x2="414" y2="467" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#092c84" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#092c84" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g id="chronote-paper">
+    <path id="chronote-bottom-face" d="M264 603 H579 L752 691 L697 748 Q677 770 648 770 H403 Q382 770 367 751 L260 634 Q246 618 253 608 Q256 603 264 603Z" fill="url(#chronote-bottom)"/>
+    <path id="chronote-middle-face" d="M253 371 H490 L724 512 Q738 520 743 539 L773 628 Q779 649 765 666 L752 691 L321 475 Q304 467 293 452 L264 410 Q252 393 253 371Z" fill="url(#chronote-middle)"/>
+    <path d="M253 371 H490 L624 452 L544 469 L321 475 Q304 467 293 452 L264 410 Q252 393 253 371Z" fill="url(#chronote-fold-shadow)"/>
+    <path id="chronote-top-face" d="M385 222 H582 Q605 222 626 242 L765 355 Q779 371 761 372 H264 Q247 372 252 357 Q254 351 261 344 L372 230 Q378 222 385 222Z" fill="url(#chronote-top)"/>
+    <path id="chronote-top-turn" d="M582 222 Q610 222 629 244 Q643 265 651 304 Q662 357 696 372 H761 Q776 372 765 355 L626 242 Q605 222 582 222Z" fill="url(#chronote-top-curl)"/>
+    <path d="M584 223 Q615 223 631 252 Q643 275 651 306 Q661 352 691 369" fill="none" stroke="#c6e0ff" stroke-opacity=".5" stroke-width="2"/>
+    <path id="chronote-bottom-turn" d="M264 603 H307 Q343 603 357 636 Q372 669 378 711 Q386 753 409 770 H403 Q383 770 367 751 L260 634 Q246 618 253 608 Q256 603 264 603Z" fill="url(#chronote-bottom-curl)"/>
+    <path d="M264 604 H307 Q342 604 356 637 Q371 671 378 711 Q384 747 403 766" fill="none" stroke="#c4e2ff" stroke-opacity=".62" stroke-width="2"/>
+  </g>
+</svg>

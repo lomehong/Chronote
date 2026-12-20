@@ -2,13 +2,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::JoinHandle;
 
 use chronote_core::workspace::Workspace;
 use chronote_storage::Db;
 use serde::{Deserialize, Serialize};
+
+use crate::updater::UpdateStatus;
 
 /// 「打开设置窗口」请求：首次创建窗口时暂存在状态里，由设置窗口启动后取走；
 /// 窗口已存在时改为发 `settings-open` 事件（见 commands::open_settings）。
@@ -22,6 +25,30 @@ pub struct SettingsOpenRequest {
 #[derive(Debug, Clone)]
 pub struct RecoveryInfo {
     pub quarantined_files: Vec<String>,
+}
+
+/// 高风险操作确认请求（移入回收站 / 永久删除等）：后端等待用户在主窗口点「允许」或「拒绝」。
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfirmationInfo {
+    pub id: String,
+    /// 来源："assistant"（内置助手）| "mcp"（本地 MCP 客户端）
+    pub source: String,
+    pub tool: String,
+    pub title: String,
+    pub detail: String,
+    pub created_at: String,
+}
+
+/// 等待中的确认：信息 + 唤醒等待线程的通道。
+pub struct PendingConfirmation {
+    pub info: ConfirmationInfo,
+    pub sender: Sender<bool>,
+}
+
+/// 本地 MCP HTTP 服务运行时句柄（仅监听 127.0.0.1）。
+pub struct McpRuntime {
+    pub shutdown: Arc<AtomicBool>,
+    pub join: Option<JoinHandle<()>>,
 }
 
 pub struct AppState {
@@ -38,6 +65,15 @@ pub struct AppState {
     /// 设置窗口发起备份 / 恢复前的跨窗口保存请求：request_id → 等待主窗口回应的通道。
     pub pending_flush: Mutex<HashMap<u64, Sender<bool>>>,
     pub next_flush_id: AtomicU64,
+    /// 等待用户决定的高风险 Agent 操作（内置助手与 MCP 共用）。
+    pub pending_confirmations: Mutex<HashMap<String, PendingConfirmation>>,
+    pub next_confirm_id: AtomicU64,
+    /// 本地 MCP 服务句柄（未启用 / 未运行为 None）。
+    pub mcp: Mutex<Option<McpRuntime>>,
+    /// 在线升级状态（设置窗口与主窗口经事件 / 命令读取）。
+    pub update: Mutex<UpdateStatus>,
+    /// 是否已有一次更新检查 / 安装流程在进行（防止并发触发）。
+    pub update_running: AtomicBool,
 }
 
 impl AppState {
@@ -55,6 +91,11 @@ impl AppState {
             recovery: Mutex::new(recovery),
             pending_flush: Mutex::new(HashMap::new()),
             next_flush_id: AtomicU64::new(1),
+            pending_confirmations: Mutex::new(HashMap::new()),
+            next_confirm_id: AtomicU64::new(1),
+            mcp: Mutex::new(None),
+            update: Mutex::new(UpdateStatus::default()),
+            update_running: AtomicBool::new(false),
         }
     }
 }

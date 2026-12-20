@@ -574,7 +574,12 @@ pub async fn open_settings(
     trash_kind: Option<String>,
 ) -> Result<(), IpcError> {
     let req = SettingsOpenRequest {
-        view: view.filter(|v| matches!(v.as_str(), "data" | "trash" | "appearance" | "about")),
+        view: view.filter(|v| {
+            matches!(
+                v.as_str(),
+                "data" | "trash" | "appearance" | "agent" | "about"
+            )
+        }),
         trash_kind: trash_kind.filter(|v| matches!(v.as_str(), "task" | "note")),
     };
     if let Some(win) = app.get_webview_window("settings") {
@@ -1027,6 +1032,11 @@ pub fn recovery_info(quarantined_files: Vec<String>) -> RecoveryInfo {
 /// 向主窗口发 `flush-request`（携带 request_id），等待主窗口经 `flush_respond` 回应是否允许继续。
 #[tauri::command]
 pub async fn flush_main(app: AppHandle) -> Result<bool, IpcError> {
+    flush_main_window(&app).await
+}
+
+/// 跨窗口保存协调（备份 / 恢复 / 在线更新共用）：请求主窗口完成待保存编辑并等待回应。
+pub async fn flush_main_window(app: &AppHandle) -> Result<bool, IpcError> {
     if app.get_webview_window("main").is_none() {
         return Ok(true);
     }

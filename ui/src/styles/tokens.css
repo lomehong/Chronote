@@ -62,6 +62,8 @@
   --tile-plan-hi: #ff6f66;   --tile-plan: #ff3b30;   --tile-plan-ink: #d92f24;
   --tile-notes-hi: #ffe14d;  --tile-notes: #ffb800;  --tile-notes-ink: #b37400;
   --tile-review-hi: #c885ff; --tile-review: #af52de; --tile-review-ink: #8f44b8;
+  --tile-agent-hi: #5fe8d6;  --tile-agent: #2bc7b7;  --tile-agent-ink: #0f9488;
+  --tile-update-hi: #6ee787; --tile-update: #34c759; --tile-update-ink: #1f9d45;
   --tile-settings-hi: #a4a4a9; --tile-settings: #77777c; --tile-settings-ink: #636366;
 
   /* ---------- 字体 §4 ---------- */

@@ -13,7 +13,7 @@ const symbolIds = new Set([...icons.matchAll(/<symbol id="([^"]+)"/g)].map((m) =
 test("精灵包含侧栏六个分区字形与设置窗口四节字形", () => {
   for (const id of [
     "g-today", "g-tasks", "g-plan", "g-notes", "g-review", "g-settings",
-    "g-data", "g-trash", "g-palette", "g-info",
+    "g-data", "g-trash", "g-palette", "g-info", "g-update",
   ]) {
     assert.ok(symbolIds.has(id), `缺少字形 ${id}`);
   }

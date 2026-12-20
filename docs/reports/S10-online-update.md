@@ -1,0 +1,107 @@
+# S10 在线升级 · 验收记录
+
+- 日期：2026-12-20
+- 范围：所有者要求「增加在线升级功能，实现自动检测升级和自动完成升级」（`docs/product-design-v0.1.md` 未修改；扩展说明见 `docs/technical-design-v0.1.md` §17、`docs/release-update.md`、`docs/ui-design-v0.3.md` S10 节）
+- 结论：**自动检查 → 下载 → 签名校验 → 保存协调 → 安装器启动 → 自动重启流程落地并真机验证通过（22 / 22 断言）；签名发布构建成功；未验项已列明**
+
+> 本文件只追加，不改写历史结论。未验的写「未验」。
+
+## 1. 本轮落地
+
+| 范围 | 落点 | 说明 |
+| --- | --- | --- |
+| 更新插件与配置 | `Cargo.toml`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` | `tauri-plugin-updater = "=2.10.1"`（`default-features = false, features = ["native-tls", "zip"]`，复用 reqwest 0.13 native-tls / schannel），`url = "2"`、`tokio = { version = "1", features = ["time"] }`；`bundle.createUpdaterArtifacts = true`；`plugins.updater`：内嵌公钥、官方端点 `https://github.com/lomehong/Chronote/releases/latest/download/latest.json`、`windows.installMode = "passive"`；未开启 `dangerousInsecureTransportProtocol`（release 拒绝非 HTTPS）；无新增 capabilities（前端不直接调用插件命令） |
+| 更新流程（后端） | `src-tauri/src/updater.rs`、`src-tauri/src/state.rs`、`src-tauri/src/lib.rs`、`src-tauri/src/commands.rs` | `AppState` 新增 `update: Mutex<UpdateStatus>` 与 `update_running: AtomicBool`；状态机 `idle / checking / up_to_date / available / downloading / installing / error`，每次变化 `emit("update-status")`；命令 `updates_get_status` / `updates_set_auto` / `updates_check`；`updater::init` 读取 `meta.updates_auto`（默认开启）与 `meta.updates_last_check_at`，启动 4 秒后首次自动检查、之后每 6 小时一次（进入恢复向导时跳过）；流程：`check()` → 有更新则 `download()`（插件内校验 minisign 签名、120ms / 百分比节流进度事件）→ 安装前调用共享 `flush_main_window(app)`（从原 `flush_main` 命令提取）完成主窗口未保存编辑协调 → 用户取消 / 保存失败则中止安装（`update_cancelled`，状态 error，不退出不丢草稿）→ `install()` 启动 passive NSIS 安装器（`/P /R /UPDATE`）并由插件退出当前进程（非 Windows / 测试桩返回后 `app.restart()`）；自动检查失败只记录状态（`manual = false`），手动检查 / 安装失败才以 `IpcError` 返回；仅调试构建读取 `CHRONOTE_UPDATE_ENDPOINT / PUBKEY / INITIAL_DELAY_MS / INTERVAL_MS` 供自动化验证 |
+| 设置窗口 · 更新 | `ui/src/settings/SettingsApp.tsx`、`ui/src/settings/updates.ts`、`ui/src/styles/updates.css`、`ui/src/styles/tokens.css`、`ui/src/styles/shell.css`、`ui/src/shared/icons.tsx` | 侧栏新增第六节「更新」（绿色图标块 `--tile-update-*` + 新字形 `g-update`）；「当前版本」卡（版本、来源、自动更新复选框 `.cb` 持久化）；「更新状态」卡（状态点 / spinner、状态文案、4px 进度条、更新说明、最近检查时间、错误详情、「检查更新」按钮进行中禁用）；订阅 `update-status` 事件；关于页版本一致 |
+| 主窗口进度提示 | `ui/src/shared/UpdateToast.tsx`、`ui/src/app/App.tsx`、`ui/src/styles/updates.css` | 右下角 `.update-toast`（18px 边距、圆角 14、上浮淡入、reduced-motion 降级）：`available / downloading / installing` 显示 spinner + 版本 + 百分比 + 已下载 / 总大小 + 进度条；`error` 仅在手动触发时显示并可关闭；自动检查失败不弹主窗口（只显示在设置·更新）；启动读取状态并订阅事件 |
+| 前端契约与单测 | `ui/src/shared/contract.ts`、`ui/src/shared/ipc.ts`、`ui/tests/unit/updates.test.mjs`、`ui/tests/unit/contract.test.mjs`、`ui/tests/unit/icons.test.mjs` | `UpdateStatus` 契约镜像（12 字段）、3 个 IPC 封装；`updates.test.mjs` 4 项；contract 新增 `UpdateStatus` 字段集合 1 项；图标测试加入 `g-update` |
+| 签名密钥 | `%USERPROFILE%\.tauri\chronote.key` / `.key.pub`（**仓库外，不入库**） | 2026-12-20 用 `tauri signer generate --ci` 生成（无密码）；公钥写入 `src-tauri/tauri.conf.json`；**所有者需将私钥内容加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`**（`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 可空）后 Release workflow 才能签名发布；丢失 / 泄露处置见 `docs/release-update.md` |
+| 发布流水线与脚本 | `.github/workflows/release.yml`、`scripts/verify-release-version.mjs`、`scripts/make-latest-json.mjs` | tag `v*` / workflow_dispatch：校验 tag 与 `Cargo.toml` / `tauri.conf.json` / `ui/package.json` 版本一致 → 前端 check / build、Rust fmt / clippy / test / 结构守卫 → `npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches`（`CARGO_BUILD_JOBS=2` + 签名 secrets）→ 用真实 `.sig` 生成 `latest.json`（`windows-x86_64`：signature + 指向该 tag release 资产的 url）→ `softprops/action-gh-release@v2` 发布正式 Release（安装包 + `.sig` + `latest.json`） |
+| 文档 | `docs/release-update.md`（新）、`docs/technical-design-v0.1.md` §17（追加）、`docs/ui-design-v0.3.md` S10 节（追加）、`README.md`、`AGENTS.md`、`SECURITY.md` | 发布 / 密钥 / 排查步骤；技术方案、界面设计追加；README 功能、隐私说明（默认自动检查 GitHub Releases 公开端点，仅读公开清单 / 安装包、不上传本地数据；可在设置关闭）、测试数与文档索引；AGENTS 切片状态与网络边界更新 |
+
+### 1.1 升级前置条件与所有者操作
+
+1. 将 `%USERPROFILE%\.tauri\chronote.key` 的完整内容保存为 GitHub 仓库 Secret `TAURI_SIGNING_PRIVATE_KEY`（`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 留空 / 不创建）；备份私钥到安全位置。
+2. 发布新版本：同步修改根 `Cargo.toml` `[workspace.package].version`、`src-tauri/tauri.conf.json` `version`、`ui/package.json` `version`（并运行 `cargo check -p chronote --jobs 2` 同步 `Cargo.lock`），提交并推送 `main`，再推送 tag（如 `v0.2.0`）。
+3. Release workflow 发布正式 GitHub Release 后，已安装的客户端（默认开启自动更新）会在启动后 / 手动检查时自动完成升级。
+4. 当前仓库版本仍为 `0.1.0`，尚未发布任何 GitHub Release；因此在真实发布前，应用自动检查会因 `latest.json` 404 记录错误（不弹主窗口，仅设置·更新可见），属预期。
+
+## 2. 自动化门（2026-12-20，最终代码）
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo fmt --all --check` | 通过 |
+| `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings` | 通过（0 警告） |
+| `cargo test --workspace --jobs 2` | **122 通过 / 0 失败 / 1 忽略**：`chronote`（src-tauri）**8**（agent 2、mcp 2、tools 2、updater 2）；chronote-core 53；chronote-markdown 14；chronote-storage **47 + 1 忽略**（release 性能探针） |
+| `bash scripts/structure-guards.sh` | 通过（unsafe / 纯 crate 不依赖 Tauri / `ui/src` 零网络 / capabilities / 依赖声明 / 字体） |
+| `npm --prefix ui run check` | 通过：`tsc --noEmit`、`eslint .`、`node --test` **59 项**（S10 新增 5 项：updates 4 + contract 1；当前工作树含 S9 新增 8 项与并发品牌测试 2 项） |
+| `npm --prefix ui run build` | 通过：`ui/dist`（JS 399.7 KB、CSS 129.1 KB） |
+| 签名 NSIS 发布构建 | `CARGO_BUILD_JOBS=2 TAURI_SIGNING_PRIVATE_KEY=%USERPROFILE%\.tauri\chronote.key npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches` 成功：`Chronote_0.1.0_x64-setup.exe`（7.10 MiB）+ `Chronote_0.1.0_x64-setup.exe.sig`（436 字节，含 `version:0.1.0` 受信注释） |
+| 发布脚本 | `verify-release-version.mjs v0.1.0` 通过、`v0.2.0` 按预期失败（三处版本不匹配）；`make-latest-json.mjs` 用真实 `.sig` 生成合法 `latest.json`（`platforms.windows-x86_64.url` 指向 `releases/download/v0.1.0/Chronote_0.1.0_x64-setup.exe`） |
+
+### 2.1 Rust 单测补充（`updater::tests` 2 项）
+
+- 默认 `UpdateStatus`：`current_version = env!("CARGO_PKG_VERSION")`、`state = "idle"`、`auto_update = true`、无错误。
+- 延迟配置边界：默认 / 调试覆盖后的检查间隔 ≥ 1s、首次检查延迟 ≤ 60s。
+
+### 2.2 前端单测补充（`updates.test.mjs` 4 项 + contract 1 项）
+
+- `fmtBytes`：0 / 负数 / NaN → `0 B`；B / KB / MB 保留一位小数。
+- `updateProgressPct`：优先 `progress`，夹在 0..100；无 `progress` 时退回 `downloaded_bytes / total_bytes`；`total_bytes = 0` 或空状态返回 `null`。
+- `isUpdateBusy`：仅 `checking / downloading / installing` 为真。
+- `updateStatusText`：各状态文案；下载中拼出版本、百分比与 `已下载 / 总大小`；错误优先显示 `last_error`。
+- contract：`UpdateStatus` 12 个字段集合（含 `manual`）。
+
+## 3. 真机更新流程走查（22 项断言通过）
+
+环境：Windows 11 x64，debug 应用壳 `chronote.exe`；独立 `CHRONOTE_DATA_DIR` 临时数据目录（不触碰真实 `%LOCALAPPDATA%\com.chronote.app\` SQLite 数据）；本地 mock 更新源（Node HTTP）提供 `latest.json` 与安装包；安装包使用**临时编译的假安装器 exe**（运行后把收到的参数写入 marker 文件）并用**项目更新私钥**签名；调试环境变量 `CHRONOTE_UPDATE_ENDPOINT` 指向 mock 源、`CHRONOTE_UPDATE_INITIAL_DELAY_MS` 缩短首次自动检查延迟。结果：**22 PASS / 0 FAIL**。
+
+### 3.1 自动检测 → 自动下载 → 校验 → 安装器启动（7 项）
+
+- 全新数据目录启动应用（自动更新默认开启，未做任何点击）：约 0.9 秒后自动请求 mock `latest.json`（宣告 `0.2.0`），主窗口右下角出现更新提示条（`data-state` 为 available / downloading / installing），文案包含 `0.2.0`。
+- 捕获下载中状态：文案含「正在下载更新 v0.2.0」与百分比，显示 `.update-bar` 进度条；截图见 §4（20% · 26.1 KB / 130.5 KB）。
+- 下载完成且签名校验通过后，插件启动假安装器并退出应用：进程自动退出（脚本等待 `exitCode` 非空）；假安装器写入的参数包含 `/P`（passive）、`/R`（重启）、`/UPDATE`（更新模式）与 `/ARGS`。
+- mock 源收到 1 次清单请求与 1 次安装包下载请求；主窗口 0 console.error、0 页面异常。
+
+### 3.2 签名不匹配被拒绝（5 项）
+
+- mock 源宣告 `0.2.0`，但 `signature` 使用另一份文件的有效签名（与下载的安装包不匹配）。
+- 应用完成清单与安装包下载后校验失败：应用继续运行、不退出；安装器 marker 不存在（未执行安装）。
+- 自动检查失败不弹主窗口错误提示（`UpdateToast` 不显示）；打开设置窗口 → 更新 → 状态为 `error`，错误详情显示「下载或校验更新失败 …」（含签名校验失败原始信息）。
+
+### 3.3 手动检查已是最新 + 自动更新开关持久化（6 项）
+
+- mock 源宣告与当前相同的 `0.1.0`：设置 → 更新 显示当前版本 `v0.1.0`，自动更新复选框默认勾选；点击「检查更新」→ 状态行「当前已是最新版本」、顶部提示「当前已是最新版本」、mock 源收到请求；截图见 §4。
+- 取消勾选自动更新 → 提示「已关闭自动更新」，开关为未勾选；关闭设置、退出应用，用同一数据目录重启 → 设置 → 更新 中自动更新复选框仍为未勾选（`meta.updates_auto = "0"` 持久化）。
+
+### 3.4 未保存修改保护（4 项）
+
+- 在今日页新建任务「更新保护测试」，打开详情把标题改为「更新保护测试（未保存）」但不保存（存在未提交草稿）。
+- 设置 → 更新 点击「检查更新」（mock 源提供已签名的 `0.2.0`）：下载完成后后端 `flush_main_window` 向主窗口发 `flush-request`，主窗口弹出「保存修改？」三选面板，面板显示未保存标题「更新保护测试（未保存）」。
+- 点击「取消」：设置窗口提示「更新未安装」并显示原因；应用未退出、安装器 marker 不存在；主窗口详情草稿仍为「更新保护测试（未保存）」；设置·更新状态为 `error`。数据保护路径验证通过。
+
+## 4. 证据
+
+- [主窗口更新进度提示：正在下载更新 v0.2.0 · 20% · 26.1 KB / 130.5 KB（深色）](assets/S10-update-progress.png)
+- [设置 · 更新：当前版本 / 自动更新开关 / 当前已是最新版本（深色）](assets/S10-settings-updates.png)
+- 本地签名发布构建产物（仓库外）：`%USERPROFILE%\.cargo\shared-target\release\bundle\nsis\Chronote_0.1.0_x64-setup.exe`（本机 Cargo target 目录配置） 与 `.exe.sig`（未安装到本机，仅验证构建与签名）。
+
+## 5. 偏差、边界与未验
+
+| 项 | 现状 | 说明 |
+| --- | --- | --- |
+| 真实 GitHub Release 在线升级 | **未验** | 尚未发布任何 GitHub Release，也未把私钥加入 GitHub Secrets；自动化用本地 mock 更新源 + 项目私钥签名的假安装器验证完整「检测 → 下载 → 验签 → 保存协调 → 启动安装器 → 退出」链路。首次真实发版后需再做一次在线升级实测（安装旧版 → 发布新版 → 启动自动升级 / 重启后版本变化） |
+| 真实 NSIS 安装覆盖并重启 | **未验**（安装器已构建，参数已验） | 本地构建出带签名的 NSIS 安装包（7.10 MiB）与 `.exe.sig`，但未在本机实际执行安装以免改动系统；更新流程用假安装器验证了 `/P /R /UPDATE` 参数与应用退出；真实安装器覆盖安装与 `/R` 自动重启留待首次发版 |
+| GitHub Actions Release workflow | **未验**（本地等价步骤通过） | `.github/workflows/release.yml` 已落地，本地执行了版本校验脚本、签名 `tauri build` 与 `make-latest-json.mjs`；云端首次运行及 `softprops/action-gh-release@v2` 上传、GitHub `/releases/latest/download/latest.json` 解析未验；需先配置 secret |
+| 自动更新默认开启与「默认离线」表述 | 行为变化，已更新文档 | S9 之前文档写「默认离线」；S10 起默认开启自动更新，启动后会访问 GitHub Releases 公开端点读取 `latest.json`（发现更新才下载安装包），不发送任何本地数据；可在 设置 → 更新 关闭。README / AGENTS / SECURITY / 技术方案 §17 已更新说明，S9 历史报告不改写 |
+| 6 小时周期自动检查 | **未验**（首次启动检查已验） | 自动循环逻辑为首次延迟 4 秒后执行、随后 `sleep(6h)`；未做 6 小时等待测试（调试可用 `CHRONOTE_UPDATE_INTERVAL_MS` 覆盖，但自动化只验证了首次自动检查） |
+| 自动检查失败的表现 | 已验（签名错误场景） | 自动检查 / 下载失败仅在状态与 设置 → 更新 中记录，不弹主窗口错误提示；无网络 / 404（尚未发版）同为该路径，未单独真机断言网络不可达 |
+| 非 Windows / 其它安装包 | 未实现 / 未验 | 产品为 Windows 10 / 11 x64（NSIS）；未生成 MSI 或其它平台包，`latest.json` 只含 `windows-x86_64` |
+| 现有品牌/并发改动 | 工作树同时有另一会话的品牌改造（`ui/public/brand/`、图标等）；S10 未回滚 | 最终门禁基于当前工作树；S10 截图包含已就位的品牌图标与侧栏 |
+| 既有 S9 真机 E2E | 未在 S10 后复跑 | S9 的 70 项真机脚本在 S9 阶段通过；S10 后运行了全部 Rust（122 + 1 忽略）与前端 59 项单测、结构守卫、clippy、debug / release 构建与更新 e2e 22 项；S9 e2e 脚本未重跑 |
+
+## 6. 验收结论
+
+- 在线升级已实现：默认启动 4 秒后自动检查 GitHub Releases 最新版本（之后每 6 小时），发现更新自动下载、校验 minisign 签名、协调主窗口保存未保存编辑、启动 passive NSIS 安装器并自动重启；设置 → 更新 提供自动更新开关、手动检查与状态 / 进度 / 错误详情；主窗口右下角显示下载 / 安装进度。
+- 安全与数据保护：固定 HTTPS 官方端点 + 内置公钥签名校验；前端保持零网络；安装前复用跨窗口保存握手，用户取消不安装、不退出、不丢草稿；自动检查失败不打扰主窗口。
+- 验证：Rust **122 通过 + 1 忽略**、前端 **59 项**、clippy / fmt / 结构守卫 / 前端构建通过；签名 NSIS 发布构建与 `latest.json` 脚本通过；真机更新流程走查 **22 / 22 断言通过**。未验项（真实 GitHub Release 在线升级、真实 NSIS 覆盖安装重启、Release workflow 云端运行、6 小时周期、非 Windows）已在 §5 列明；启用发布前需所有者把本机私钥 `%USERPROFILE%\.tauri\chronote.key` 加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`。

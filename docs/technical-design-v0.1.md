@@ -1,6 +1,6 @@
 ---
 title: 时简 Chronote 技术方案
-status: v0.1（2026-12-19，首版评审稿；选型已由所有者确认“Tauri 2 + React 19 + TS”；界面设计已改为 macOS 风格，见 docs/ui-design-v0.3.md；S0 已落地，验收见 docs/reports/S0-foundation.md；S1 已落地，验收见 docs/reports/S1-tasks-today.md；S2 已落地，验收见 docs/reports/S2-plan.md；S3 已落地，验收见 docs/reports/S3-notes.md；S4 已落地，验收见 docs/reports/S4-links.md；S5 已落地，验收见 docs/reports/S5-review.md；S6 已落地，验收见 docs/reports/S6-trash-settings.md；S7 已落地，验收见 docs/reports/S7-backup-restore.md；S8 已落地，验收见 docs/reports/S8-polish-acceptance.md；S0～S8 全部切片已落地）
+status: v0.1（2026-12-19，首版评审稿；选型已由所有者确认“Tauri 2 + React 19 + TS”；界面设计已改为 macOS 风格，见 docs/ui-design-v0.3.md；S0 已落地，验收见 docs/reports/S0-foundation.md；S1 已落地，验收见 docs/reports/S1-tasks-today.md；S2 已落地，验收见 docs/reports/S2-plan.md；S3 已落地，验收见 docs/reports/S3-notes.md；S4 已落地，验收见 docs/reports/S4-links.md；S5 已落地，验收见 docs/reports/S5-review.md；S6 已落地，验收见 docs/reports/S6-trash-settings.md；S7 已落地，验收见 docs/reports/S7-backup-restore.md；S8 已落地，验收见 docs/reports/S8-polish-acceptance.md；S0～S8 全部切片已落地；S9 Agent 结合与体验增强已落地（2026-12-20，所有者批准的可选扩展，验收见 docs/reports/S9-agent-enhancements.md）；S10 在线升级已落地（2026-12-20，验收见 docs/reports/S10-online-update.md））
 created: 2026-12-19
 parent: docs/product-design-v0.1.md
 related: docs/ui-design-v0.3.md、原型/chronote-主界面.html
@@ -811,3 +811,125 @@ npm --prefix ui run build
 | U-12 | 界面方向与呈现差异 | **方向已确认（2026-12-19）**：macOS 风格（系统蓝强调色；布局与交互按 macOS 应用习惯重排：源列表三段式、任务详情栏、内联新建行、sheet 确认、弹出层、独立设置窗口）；设计取值于 2026-12-20 重做为 v0.3——不照搬 atoll 008 的紧凑数值，字号 / 间距 / 行高 / 图标重新设计（正文 14、控件 13、页标题 22、笔记正文 16/27、4px 间距节奏、16px 线性图标、圆形完成控件） | 与产品文档的呈现差异清单见 ui-design v0.3 §13（设置独立窗口、外观分区、详情栏、内联新建、sheet、日历弹出层、主题、字体、窗口尺寸），逐项待评审确认 |
 
 评审已通过（2026-12-20 所有者确认继续）；S0、S1、S2、S3、S4、S5、S6、S7、S8 已落地，§13 全部切片完成（验收记录追加在 docs/reports/）。
+
+
+## 16. S9 扩展：Agent 结合与体验增强（2026-12-20，所有者批准）
+
+> 来源：所有者评审 yoji 借鉴项后确认三项改进（CI / 社区文件、`?` 快捷键速查 + 回收站提示撤销、快速录入日期解析）并追加「Agent 结合」。Agreement：**内置 AI 助手 + 本地 MCP 两者都要**，共享一套工具层与权限；写入权限为**完全读写**——普通创建 / 编辑 / 完成 / 改期 / 关联 / 恢复直接执行，**仅移入回收站、永久删除等高风险操作经确认卡片**。`docs/product-design-v0.1.md` 未修改；本文档与 `docs/agent-integration.md`、`docs/reports/S9-agent-enhancements.md` 记录该扩展。默认离线边界保留：未配置模型且未启用 MCP 时不联网；`ui/src` 零网络约束不变。
+
+### 16.1 模块与依赖方向
+
+```text
+ui（助手页 / 设置·助手 / 全局确认 sheet / `?` 面板 / 快速录入高亮）
+   │ IPC（invoke / events）              ← 前端不发网络请求、不出现 URL 字面量
+   ▼
+src-tauri
+   ├─ agent.rs  模型配置、OpenAI 兼容 / Anthropic 调用、工具回合循环、会话持久化、测试连接
+   ├─ mcp.rs    127.0.0.1 Streamable HTTP JSON-RPC 服务、Token 生命周期、stdio 桥（--mcp-bridge）
+   └─ tools.rs  22 个共享工具定义 / 参数校验 / 执行、确认队列与确认命令
+   ▼
+chronote-storage（Db 事务 + 快照） → chronote-core（投影 / 校验 / 时钟）
+```
+
+- 新依赖仅在根 `Cargo.toml` 的 `[workspace.dependencies]` 声明一次：`reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }`（Windows 走 schannel，不引入 CMake / C 工具链；`Cargo.lock` 已锁定）。前端未新增依赖。
+- 无 `unsafe`、非测试无 `unwrap` / `expect`；三个纯逻辑 / 存储 crate 仍不依赖 Tauri；capabilities 未新增权限（MCP 服务与模型调用在 Rust 侧，前端只用既有 `invoke` 与事件监听）。
+- CSP 保持不变（`connect-src ipc: http://ipc.localhost`）；模型与本地 MCP 的网络出入口都在 Rust 后端。
+
+### 16.2 共享工具层（`src-tauri/src/tools.rs`）
+
+- 22 个工具：7 只读（`get_today`、`list_tasks`、`get_task`、`list_notes`、`get_note`、`get_plan`、`get_review`）、11 直接写入（`create_task`、`update_task`、`set_task_status`、`set_task_date`、`create_note`、`update_note`、`link_task_note`、`unlink_task_note`、`create_task_linked`、`restore_task`、`restore_note`）、4 高风险（`trash_task`、`trash_note`、`purge_task`、`purge_note`）。完整参数与说明见 `docs/agent-integration.md` §3。
+- 写工具复用与 IPC 命令一致的写路径：锁 `Db` → storage 方法（`BEGIN IMMEDIATE` 事务）→ 成功后 `load_workspace()` 整体替换快照 → 广播 `workspace-changed`。事务失败不改快照、不广播；参数与不变量校验沿用 core / storage。
+- `purge_*` 先校验对象必须在回收站（否则直接报错，不弹确认）；`trash_*` 已删除对象直接报错。确认前不持任何数据库 / 快照锁。
+- 高风险确认队列 `AppState.pending_confirmations: Mutex<HashMap<String, PendingConfirmation>>`（`ConfirmationInfo { id, source, tool, title, detail, created_at }` + `Sender<bool>`）；`confirm_action` 写入队列、把主窗口带到前台、`emit("agent-confirmation", info)`，在 `recv_timeout(180s)` 上阻塞等待；决定后移除条目并 `emit("agent-confirmation-closed", id)`。`agent_resolve_confirmation(id, approved)` 命令从队列移除并发送决定；超时 / 拒绝均返回 `ToolError("用户拒绝了该操作（或确认超时），未执行")`。
+- 主窗口 `App.tsx` 监听 `agent-confirmation` / `agent-confirmation-closed`，在既有 `SheetView` 上渲染确认面板（标题区分「助手请求执行操作」/「MCP 客户端请求执行操作」，默认焦点「拒绝」，Esc / 遮罩 = 拒绝，Tab 循环沿用 SheetView）；启动时经 `agent_pending_confirmations` 补取可能错过的待确认项。
+- 助手展示用的工具轨迹摘要是 `agent::tool_preview`（任务 / 笔记标题、关联数、计划视图等），不替代发给模型的完整结果。
+
+### 16.3 内置 AI 助手（`src-tauri/src/agent.rs` + `ui/src/agent/AgentPage.tsx`）
+
+- 设置存 `meta`：`agent_provider`（openai / anthropic；未知按 openai）、`agent_base_url`、`agent_model`、`agent_api_key`、`agent_session`。`agent_settings_get` 只返回 `has_api_key` 与 `••••` + 末 4 位提示；`agent_settings_set` 校验提供方、Base URL（仅 http / https、无空白）与模型长度，空 Base URL / 模型回退默认值；修改提供方 / Base URL / 模型会清空会话；`clear_api_key` 将 Key 置空。API Key 只在内存与数据库出现，不返回前端明文、不进备份。
+- 请求在 `spawn_blocking` 线程中以 `reqwest::blocking::Client`（连接超时 15s、总超时 120s、User-Agent `Chronote/<version>`）发起：
+  - OpenAI 兼容：`POST <base>/chat/completions`（已是 `/chat/completions` 不重复拼接），消息前置 system；工具映射为 `tools[{type:"function", function:{name, description, parameters}}]`，`tool_choice: "auto"`；响应取 `choices[0].message` 原样存回会话（保留 `tool_calls`），工具结果以 `role:"tool", tool_call_id` 追加。
+  - Anthropic：`POST <base>/messages`（已是 `/messages` 不重复拼接），请求头 `x-api-key`、`anthropic-version: 2023-06-01`；`system` 单独字段、`max_tokens: 4096`、工具映射为 `{name, description, input_schema}`；响应 `content` 块原样存回助手消息；每个 `tool_use` 的执行结果合并为一条 `user` 消息中的 `tool_result` 块（`tool_use_id`、`content`、`is_error`）。
+- 系统提示注入本地今天 `YYYY-MM-DD`，要求必须调用工具、不编造 ID / 结果、相对日期按今天换算、高危操作被拒绝时如实说明、纯文本简洁回复。
+- 单次用户消息最多 8 轮工具调用；工具结果 > 16,000 字符截断并注明；单条用户消息上限 8,000 字；展示消息最多保留 200 条（`agent_session` 内 provider 对话与显示消息一起持久化，单会话 v1）。循环在每轮后保存会话；活动状态经 `agent-activity` / `agent-activity-done` 事件推送到助手页；HTTP / JSON 错误转成 `role:"error"` 展示消息返回（不抛出为假成功），配置缺失 / 空消息 / 超长作为结构化 `IpcError` 返回。
+- `agent_test_connection` 用当前已保存配置发送一次最小对话（OpenAI 或 Anthropic 同一调用路径），返回成功摘要或原始错误；不伪造成功。
+- 助手页（`AgentPage.tsx`）：未配置时显示「先连接一个模型」设置引导；已配置时显示消息流（用户 / 助手气泡、工具轨迹、错误气泡 / 进行中状态）、建议 chip、输入框（Enter 发送、Shift+Enter 换行、输入法组字不触发）与发送按钮；提供「模型设置」「清空对话」。监听 `agent-settings-changed` 与窗口 focus，设置窗口保存后即时更新配置状态；切换提供方清空上下文后回到空态。
+
+### 16.4 本地 MCP（`src-tauri/src/mcp.rs`）
+
+- `meta.mcp_enabled` 默认 `"0"`、`meta.mcp_port` 默认 `3939`、`meta.mcp_token` 首次启用时生成 64 位十六进制（两个 UUID v7 去连字符）。端口校验 1024–65535。
+- `start_server`：先停旧实例并等待监听线程退出（`shutdown: Arc<AtomicBool>` + join）→ `TcpListener::bind(("127.0.0.1", port))`（失败直接返回错误，不改启用状态）→ 非阻塞 accept 循环，每连接一个线程；启动成功后写 `<data_dir>/mcp.json`（`{url, token, port}`），并把 `McpRuntime` 存入 `AppState.mcp`。`stop_server` 置停止标志、join、移除 `mcp.json`。
+- 应用启动 `setup` 中 `mcp::auto_start`：若 `meta.mcp_enabled == "1"` 按保存的端口与 Token 重启；失败只忽略（不影响启动，设置页显示未运行）。
+- HTTP：仅接受 `POST /mcp`；无 / 错 `Authorization: Bearer` → 401；`OPTIONS` 204；其它方法 405；路径不符 404；JSON 解析失败返回 JSON-RPC -32700；请求体上限 4 MiB、请求头上限 128 KiB。响应 `Content-Type: application/json`；初始化响应带 `Mcp-Session-Id: chronote-local`（无状态，不校验会话）；通知返回 202 空体。
+- JSON-RPC：`initialize`（协商 `2024-11-05` / `2025-03-26` / `2025-06-18`，否则回落 `2025-03-26`；`capabilities.tools`；`serverInfo.name = chronote`）、`ping`、`tools/list`（22 工具，`inputSchema` 为 object）、`tools/call`（`content[0].text` 为 JSON 文本，错误 `isError: true`）、未知方法 -32601、缺工具名 -32602。
+- stdio 桥：`chronote --mcp-bridge`（`main.rs` 在初始化 Tauri 前判断并调用 `run_mcp_bridge`）从 `<data_dir>/mcp.json`（`CHRONOTE_DATA_DIR` 优先，其次 `LOCALAPPDATA%\com.chronote.app`）读取配置，逐行读 stdin JSON-RPC，用本机 HTTP/1.1 连接转发到 `127.0.0.1:<port>`，把非空响应体逐行写回 stdout；连接失败 / 401 / HTTP 错误对带 `id` 的请求返回 JSON-RPC `-32000` 错误；通知（无 `id`）不输出内容。不初始化窗口，不触发单实例逻辑。
+- 数据目录覆盖：`setup` 读取 `CHRONOTE_DATA_DIR`（非空时替代 `app_local_data_dir`），供自动化 / 便携场景使用；真实默认仍是 `%LOCALAPPDATA%\com.chronote.app\`。
+
+### 16.5 体验增强（yoji 借鉴三项 + 社区工程文件）
+
+1. **CI / 社区文件**：`.github/workflows/ci.yml`（`windows-latest`、Node 24、Rust 1.93.0、只读 `contents: read`、并发取消、npm not pnpm、`cargo fmt --check` / `clippy --jobs 2 -D warnings` / `cargo test --jobs 2` / structure guards / 前端 check + build / `cargo build -p chronote --features custom-protocol --jobs 2`）；`SECURITY.md`（威胁模型与私密报告）、`CONTRIBUTING.md`（门禁与红线）、`THIRD_PARTY_NOTICES.md`、issue 模板（缺陷 / 功能 / 安全私密链接）、PR 模板、`.github/dependabot.yml`、`.github/CODEOWNERS`。仓库代码许可证尚未声明，由所有者决定（第三方组件许可见 notices）。
+2. **快捷键速查与撤销**：`ui/src/shared/keymap.ts` 集中维护四组快捷键（全局 / 快速录入 / 任务详情与笔记 / 设置）与 `isEditableTarget` / `isShortcutHelpKey`；`ui/src/shared/ShortcutsSheet.tsx` 为自顶滑下 dialog（焦点进入面板、Tab 循环、Esc 或再按 `?` 关闭、遮罩关闭、捕获阶段监听避免穿透）；主窗口和设置窗口在非输入控件中按 `?` 打开；侧栏底部「快捷键」入口同效。移入回收站成功的提示条新增「撤销」（任务经 `taskRestore`、笔记经 `noteRestore` 恢复并刷新列表 / 快照）。
+3. **快速录入轻量日期解析**：`ui/src/tasks/quickDate.ts` 纯函数 `parseQuickDate(text, today)` / `effectiveQuickDate(parsed, explicitDate, cleared)`：识别今天 / 明天 / 后天、周X / 星期X / 礼拜X（含 本 / 这 / 下 / 下下 前缀）、M 月 D 日 / YYYY 年 M 月 D 日；日期词要求位于开头或空白之后且以结尾 / 空白 / 标点结束，避免「明天会更好」误判；M 月 D 日已过则顺延明年；非法日期不解析。仅任务页新建行启用；`QuickAddRow` 用镜像层对日期词做内联高亮（输入文字透明、caret 使用文字色），日期胶囊显示自动结果（`data-auto`）；清除胶囊（×）把 `dateCleared=true`（不使用解析日期且日期词留在标题里），点日历选择显式日期则覆盖解析结果并让日期词从标题移除（`submitQuickAdd` 用解析后标题与 `explicitDate ?? parsed.date`）；今日 / 计划页固定日期行为不变。
+
+### 16.6 测试与验收落点
+
+| 层 | 内容 |
+| --- | --- |
+| Rust 单测（src-tauri 6 项） | `tools`：22 工具名唯一 / schema object / 参数解析校验；`mcp`：回环 URL 解析、Token 长度与随机性；`agent`：端点拼接规则、预览与截断预算 |
+| Rust 既有测试 | core 53、markdown 14、storage 47 + 1 忽略（release 性能探针）全部保持通过（共 120 通过 + 1 忽略） |
+| 前端单测（S9 新增 8 项；当前工作树共 54 项） | 既有 44 项 + `quickDate.test.mjs` 5 项（相对日 / 工作日 / 跨年 / 非法日期 / 胶囊覆盖清除）+ `keymap.test.mjs` 2 项（分组完整性、`?` 修饰键判定）+ contract 1 项（AgentSettings / AgentDisplayMessage / AgentConfirmation / AgentUiState 字段集合镜像）；另当前工作树含品牌会话新增 `brand.test.mjs` 2 项 |
+| 结构守卫 | 通过：unsafe、纯 crate 不依赖 Tauri、`ui/src` 零网络 / 无 URL 字面量、capabilities、依赖声明、字体 |
+| 真机 E2E（`S9-agent-enhancements.md`） | 独立 `CHRONOTE_DATA_DIR`、CDP 自动化 70 项断言通过（68 项主路径 + 2 项 console / 页面异常检查；0 console.error、0 页面异常）；含 mock OpenAI / Anthropic HTTP 服务、MCP HTTP 原始协议、stdio 桥子进程、确认卡片允许 / 拒绝、重启持久化与 MCP 自动恢复、停用端口关闭 |
+| 未验 | 真实 OpenAI / Anthropic 端点的在线调用（无可用 Key）；第三方 MCP 客户端（如桌面 Agent 客户端）内的实际接入；GitHub Actions 首次云端运行；S9 改动后的 release 构建 / 性能复测 |
+
+验收结论与未验项详见 `docs/reports/S9-agent-enhancements.md`。
+
+
+## 17. S10 扩展：在线升级（2026-12-20，所有者要求）
+
+> 来源：所有者要求「增加在线升级功能，实现自动检测升级和自动完成升级」。产品文档 `docs/product-design-v0.1.md` 仍未修改；本节、`docs/release-update.md` 与 `docs/reports/S10-online-update.md` 记录该扩展。默认行为变化：应用默认开启自动更新，启动后访问 GitHub Releases 公开端点 `latest.json`（只读取公开清单与安装包，不上传本地数据）；可在 设置 → 更新 关闭自动检查，仍可手动检查。`ui/src` 零网络约束保持不变（升级检查、下载、校验、安装全部在 Rust 后端）。
+
+### 17.1 选型与依赖
+
+- 使用官方 `tauri-plugin-updater = "=2.10.1"`（`default-features = false, features = ["native-tls", "zip"]`，复用既有 reqwest 0.13 + native-tls/schannel，避免 rustls/ring 额外编译；已缓存的 2.10.1 兼容 rustc 1.93）。新增 `url = "2"`、`tokio = { version = "1", features = ["time"] }`（仅自动检查循环定时）到根 `[workspace.dependencies]`，成员 crate `workspace = true`。
+- `src-tauri/tauri.conf.json`：`bundle.createUpdaterArtifacts = true`；`plugins.updater` 配置 `pubkey`（项目更新公钥，minisign）、`endpoints = ["https://github.com/lomehong/Chronote/releases/latest/download/latest.json"]`、`windows.installMode = "passive"`。不开启 `dangerousInsecureTransportProtocol`；release 构建拒绝非 HTTPS 端点；仅调试构建允许 `http://127.0.0.1` 覆盖端点用于测试。
+- 不引入进程插件：Tauri 2 `AppHandle::restart()` 为内置能力；Windows 上 `install()` 启动 NSIS 安装器后由插件 `std::process::exit(0)` 退出（安装器参数 `/P /R /UPDATE /ARGS …`，`/R` 自动重启新版本），非 Windows 或测试桩返回后调用 `app.restart()`。
+- 插件在 `setup` 中注册（`app.handle().plugin(tauri_plugin_updater::Builder::new().build())?`），随后 `updater::init(app.handle())`；未新增 capabilities（前端不直接调用 updater 插件命令）。
+
+### 17.2 状态机与命令（`src-tauri/src/updater.rs`）
+
+- `AppState` 新增 `update: Mutex<UpdateStatus>` 与 `update_running: AtomicBool`（同一时间只允许一个检查 / 安装流程；手动触发遇忙返回 `update_busy`，自动触发直接跳过）。
+- `UpdateStatus`（序列化给前端）：`current_version`、`auto_update`、`state`（`idle | checking | up_to_date | available | downloading | installing | error`）、`available_version`、`notes`、`downloaded_bytes`、`total_bytes`、`progress`（0..1，可空）、`message`、`last_checked_at`、`last_error`、`manual`（本次是否手动触发）。每次变化写入状态并 `emit("update-status", status)`。
+- 命令：`updates_get_status()`、`updates_set_auto(auto_update: bool)`（写 `meta.updates_auto` = `"1"`/`"0"`，默认开）、`updates_check()`（手动触发完整流程，错误以 `IpcError` 返回，状态同步记录）。`open_settings` 允许视图新增 `"updates"`。
+- `updater::init(app)`：读取 `meta.updates_auto`（缺省开启）与 `meta.updates_last_check_at`；若处于恢复向导（`recovery` 为 Some）自动循环跳过检查；否则启动异步任务：延迟 4 秒（调试可用 `CHRONOTE_UPDATE_INITIAL_DELAY_MS` 覆盖，上限 60s）后执行首次 `run_cycle(app, false)`，之后每 6 小时（调试可用 `CHRONOTE_UPDATE_INTERVAL_MS` 覆盖）循环一次。关闭自动更新后循环仍睡眠但跳过检查。
+- `run_cycle(app, manual)` 流程：
+  1. `checking`：`app.updater_builder().timeout(300s).build()?.check().await`；记录 `meta.updates_last_check_at` 与 `last_checked_at`。
+  2. 无更新（远端 semver 不高于当前）：`up_to_date`，消息「当前已是最新版本」，清空错误 / 进度。
+  3. 有更新：`available`（版本、说明）→ `downloading`：`update.download(on_chunk, on_finish)` 下载并**由插件校验 minisign 签名**；进度回调按 120ms 或百分比变化节流发布（`progress` = downloaded / content-length，总大小未知时为空）。下载 / 校验失败 → `error`（「下载或校验更新失败：…」）。
+  4. 下载完成：`installing`（准备安装）；调用共享 `commands::flush_main_window(app)`（由原 `flush_main` 命令提取）请求主窗口完成未保存编辑：无脏数据立即允许；有未保存任务详情 / 笔记时主窗口弹既有保存 / 取消三选。用户取消或保存失败返回 `false` → 返回 `IpcError { code: "update_cancelled", message: "更新未安装：主窗口还有未保存的修改未被处理" }` 并把状态置 `error`，**不调用 `install`、不退出应用、不丢草稿**。
+  5. 允许安装：`installing`（「正在安装更新 vX，应用即将重启…」）→ `update.install(bytes)`（Windows：启动 passive NSIS 安装器并退出；非 Windows / 测试桩返回后 `app.restart()`）。
+- 错误处理：`run_cycle` 对错误统一发布 `error` 状态（清空 `progress`，写 `last_error` / `message`）；`manual = true` 时同时返回 `Err` 供设置窗口提示；自动检查错误仅记录状态（不弹主窗口 toast）。`last_error` 在主窗口只在 `manual = true` 或主动检查出错时显示。
+- 调试专用覆盖（仅 `#[cfg(debug_assertions)]` 读取环境变量，发布构建中该代码不存在）：`CHRONOTE_UPDATE_ENDPOINT`、`CHRONOTE_UPDATE_PUBKEY`、`CHRONOTE_UPDATE_INITIAL_DELAY_MS`、`CHRONOTE_UPDATE_INTERVAL_MS`。
+
+### 17.3 前端
+
+- `ui/src/shared/contract.ts`：新增 `UpdateStatus`；`ui/src/shared/ipc.ts`：`updatesGetStatus` / `updatesSetAuto` / `updatesCheck`。
+- `ui/src/settings/updates.ts`：纯函数 `isUpdateBusy`、`updateProgressPct`、`fmtBytes`、`updateStatusText`（单测覆盖）。
+- 设置窗口新增第六节「更新」（`ui/src/settings/SettingsApp.tsx`、`ui/src/styles/updates.css`、`ui/src/styles/tokens.css`、`shell.css`、`icons.tsx`）：
+  - 侧栏 `data-value="updates"`，绿色图标块（`--tile-update-hi: #6ee787; --tile-update: #34c759; --tile-update-ink: #1f9d45`，新字形 `g-update` 双箭头循环）；位于「助手」与「关于」之间。
+  - 卡片「当前版本」：版本、来源说明、自动更新复选框（`.cb`，`data-action="update-auto"`，持久化并提示）；卡片「更新状态」：状态行（`data-field="update-status"` + `data-state`）、下载 / 安装进度条（`role="progressbar"`）、版本说明、最近检查时间、错误详情、`data-action="check-updates"`「检查更新」按钮（检查 / 下载 / 安装期间禁用并显示对应文案）。订阅 `update-status` 事件实时更新。
+- 主窗口 `UpdateToast`（`ui/src/shared/UpdateToast.tsx`、`App.tsx`）：右下角浮层，展示 `available / downloading / installing` 状态（spinner、版本、百分比、已下载 / 总大小、进度条）；`error` 仅当 `manual = true` 时显示（可关闭）；自动检查失败不打扰主窗口。启动时读取 `updates_get_status` 并订阅 `update-status`。
+
+### 17.4 签名、发布流水线与文档
+
+- 更新密钥对生成于 `%USERPROFILE%\.tauri\chronote.key`（私钥，无密码，不入库）与 `.pub`（公钥内容写入 `tauri.conf.json`）。仓库所有者需把私钥内容加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`（密码 secret 可空）；密钥丢失 / 泄露处置与轮换步骤见 `docs/release-update.md`。
+- `.github/workflows/release.yml`：tag `v*`（或 workflow_dispatch 输入 tag）→ 校验三处版本一致（`scripts/verify-release-version.mjs`）→ 前端 check / build、Rust fmt / clippy / test / structure guards → `npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches`（`CARGO_BUILD_JOBS=2`，签名 secrets）→ 用 `scripts/make-latest-json.mjs` 从 `.sig` 生成 `latest.json`（`windows-x86_64`，`url` 指向该 tag 的 release 资产）→ `softprops/action-gh-release@v2` 发布正式 GitHub Release（安装包、`.sig`、`latest.json`）。`--ignore-version-mismatches` 因 @tauri-apps JS 包与 Rust tauri/dialog 受 rustc 1.93 约束存在小版本差。
+- 本地发布构建已验证：`CARGO_BUILD_JOBS=2 … npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches` 生成 `Chronote_0.1.0_x64-setup.exe`（7.10 MiB）与 `.exe.sig`；`scripts/make-latest-json.mjs` 用真实 `.sig` 生成合法清单。
+- 文档：`docs/release-update.md`（密钥、发布步骤、行为、排查）、README 更新、`docs/ui-design-v0.3.md` S10 节、`docs/reports/S10-online-update.md`。
+
+### 17.5 测试与未验
+
+- Rust：`updater::tests` 2 项（默认状态、调试延迟边界）；总计 122 通过 + 1 忽略。
+- 前端：`updates.test.mjs` 4 项（字节格式化、进度夹取、忙碌状态、各阶段文案）+ contract 新增 `UpdateStatus` 字段集合 1 项；总计 59 项通过。
+- 真机 E2E：22 / 22 断言通过（本地 mock 更新源 + 用项目私钥签名的假安装器 exe + `CHRONOTE_DATA_DIR` 隔离）：自动检查 → 进度提示（截图）→ 下载 → 签名通过 → 保存协调 → passive `/P /R /UPDATE` 启动安装器 → 应用退出、安装器写入参数；错误签名被拒绝、应用继续运行、自动错误不弹主窗口、设置显示错误；手动检查最新版、自动更新开关关闭重启持久化；有未保存任务详情时安装前弹保存三选，取消后不安装、不丢草稿。
+- 未验：真实 GitHub Release 的端到端在线升级（尚未发布任何 Release；需所有者配置 secret 并打新版本 tag）；真实 NSIS 安装器覆盖安装并重启新版本（本地仅验证批量产物与参数，不把安装器实际安装到测试机）；GitHub Actions Release workflow 云端首次运行；6 小时周期循环的长期运行；非 Windows 平台（产品仅 Windows 10 / 11 x64）。

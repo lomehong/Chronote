@@ -1,12 +1,20 @@
 # 时简 Chronote
 
-**单人、本地、离线的桌面任务与笔记应用。** 任务与笔记多对多关联，围绕「今日 / 任务 / 计划 / 笔记 / 回顾」组织一天的工作；数据只保存在本机 SQLite，不联网、不需要账号。
+**单人、本地优先的桌面任务与笔记应用。** 任务与笔记多对多关联，围绕「今日 / 任务 / 计划 / 笔记 / 回顾」组织一天的工作；数据只保存在本机 SQLite，不需要账号。默认不主动联网，仅两类功能会访问网络：**在线升级**（默认开启，只访问 GitHub Releases 公开端点读取更新清单与安装包，可关闭）与可选的 **Agent 结合**（内置 AI 助手 / 本地 MCP，仅在用户主动配置后联网或开放本机回环端口）。
 
 基于 Tauri 2 + Rust + React 19 + TypeScript 构建，面向 Windows 10 / 11 x64，界面为 macOS 风格（系统蓝强调色、深浅两套主题）。
 
 | 回顾 | 设置 · 回收站 | 备份与恢复 |
 | --- | --- | --- |
 | ![回顾页](docs/reports/assets/S5-review-light.png) | ![设置窗口回收站](docs/reports/assets/S6-settings-trash-light.png) | ![备份完成](docs/reports/assets/S7-backup-done-dark.png) |
+
+| 助手（可选 Agent 结合） | 快捷键速查 |
+| --- | --- |
+| ![助手页](docs/reports/assets/S9-agent-chat.png) | ![快捷键面板](docs/reports/assets/S9-shortcuts.png) |
+
+| 在线升级进度提示 | 设置 · 更新 |
+| --- | --- |
+| ![下载更新进度提示](docs/reports/assets/S10-update-progress.png) | ![设置窗口更新分区](docs/reports/assets/S10-settings-updates.png) |
 
 ## 功能
 
@@ -18,7 +26,13 @@
 - **回顾**：最近七天 / 自然周、三张统计卡（完成任务 / 新建笔记 / 待继续计划）、三节列表，按当前记录统计；待继续计划可就地改期或取消安排。
 - **回收站与设置**：独立设置窗口（数据管理 / 回收站 / 外观 / 关于）；恢复、永久删除（二次确认，只删所选对象及其关联）；浅色 / 深色 / 跟随系统三选并跨窗口即时生效；回收站不会自动清空。
 - **备份与恢复**：完整备份为版本化 JSON + 规范化 SHA-256 校验和；恢复前六步检查（格式 / 版本 / 校验和 / 字段 / 关联完整性 / 数量）；恢复前自动生成恢复前备份，单事务整体替换、不合并；跨窗口保存协调（备份 / 恢复前先完成主窗口未保存编辑）；数据无法打开时不删除原文件，改名保留并进入恢复向导（从备份恢复 / 退出）。
-- **体验**：仅键盘可完成主流程（Tab / Shift+Tab / Enter / Esc / 方向键）；窄窗口（最小 820×560）图标侧栏、周视图纵向堆叠、整宽详情层；`prefers-reduced-motion` 支持；无外部网络请求。
+- **Agent 结合（可选，默认关闭 / 默认离线）**：
+  - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份）；工具调用循环（最多 8 轮）与「测试连接」；接口 / 网络错误如实显示，不伪造成功。
+  - **本地 MCP 接入**：默认关闭；开启后只监听 `127.0.0.1:<port>`，Bearer Token 认证，无状态 Streamable HTTP JSON-RPC（initialize / ping / tools/list / tools/call）；提供 `chronote --mcp-bridge` stdio 桥与可复制的客户端配置；可改端口、重置 Token、停用并立即关闭端口，重启自动恢复上次启用状态。
+  - **共享 22 个工具**：7 只读、11 直接写入（任务 / 笔记 / 关联 / 恢复）、4 高风险（任务 / 笔记移入回收站、永久删除）。普通读写直接执行；移入回收站与永久删除（及永久删除校验）在主窗口弹确认卡片，拒绝 / Esc / 遮罩 / 180 秒超时都不执行。详见 [Agent 接入指南](docs/agent-integration.md)。
+- **在线升级（默认开启）**：启动后约 4 秒自动检查（之后每 6 小时）GitHub Releases 最新版本；发现新版本自动下载、用内置公钥校验 minisign 签名、通过既有保存握手协调主窗口未保存编辑，然后以 passive 模式启动 NSIS 安装器（仅进度条、无需点击，`/R` 自动重启新版本）；主窗口右下角显示下载 / 安装进度，自动检查失败不打扰主窗口；设置 → 更新 可关闭自动更新、查看状态 / 版本说明 / 最近检查 / 错误，或手动「检查更新」（同样自动完成下载安装）。签名发布与密钥说明见 [在线升级与发布流程](docs/release-update.md)。
+- **快捷键与快速录入**：集中维护的快捷键清单，按 `?`（或侧栏「快捷键」入口）打开速查面板（主窗口与设置窗口均支持，输入框内不拦截）；把任务 / 笔记移入回收站后的提示条提供「撤销」；任务页新建行支持轻量日期解析（今天 / 明天 / 后天、周X / 下周X / 本周X、M 月 D 日 / YYYY 年 M 月 D 日）并内联高亮日期词，自动日期胶囊可点击日历覆盖或一键清除（清除后日期词保留在标题里）。
+- **体验**：仅键盘可完成主流程（Tab / Shift+Tab / Enter / Esc / 方向键）；窄窗口（最小 820×560）图标侧栏、周视图纵向堆叠、整宽详情层；`prefers-reduced-motion` 支持；界面零网络请求（CSP 仅允许 IPC；`ui/src` 无网络调用或 URL 字面量）。
 
 ## 技术栈与架构
 
@@ -27,7 +41,7 @@
 | 领域核心（纯逻辑，不依赖 Tauri） | Rust、chrono、serde | `crates/chronote-core` |
 | 存储（SQLite WAL，`BEGIN IMMEDIATE` 事务） | Rust、rusqlite（bundled）、sha2 | `crates/chronote-storage` |
 | 受限 Markdown 渲染 | Rust、pulldown-cmark | `crates/chronote-markdown` |
-| 桌面应用壳（IPC 命令、状态、窗口、对话框） | Tauri 2、tauri-plugin-single-instance / opener / dialog | `src-tauri` |
+| 桌面应用壳（IPC 命令、状态、窗口、对话框、Agent / MCP / 在线升级） | Tauri 2、tauri-plugin-single-instance / opener / dialog、tauri-plugin-updater 2.10.1、reqwest 0.13（blocking + native-tls） | `src-tauri` |
 | 界面 | React 19、TypeScript、Vite（npm） | `ui` |
 
 依赖方向只能自上而下：
@@ -62,9 +76,13 @@ npm --prefix ui run build
 cargo build -p chronote --features custom-protocol --jobs 2
 ```
 
+> 以上命令构建本地可运行的应用壳，不需要更新签名密钥。构建带更新签名的 NSIS 安装包 / 发布新版本请见 [在线升级与发布流程](docs/release-update.md)。
+
 构建产物为 `chronote.exe`（路径取决于 Cargo target 目录配置），直接运行即可。首次启动为空数据目录，不预置示例数据或欢迎笔记。
 
 > 编译资源提示：所有会编译的 Cargo 命令请显式加 `--jobs 2`，不要并行运行多个 Cargo 构建；开发机曾因 Cargo 高并发导致整机卡死。
+>
+> 可选 Agent：启动后到「设置 → 助手」配置模型提供方 / Base URL / 模型 / API Key 即可使用内置助手；本地 MCP 默认关闭，启用后仅监听本机回环地址。详见 [Agent 接入指南](docs/agent-integration.md)。在线升级：到「设置 → 更新」可开关自动更新、手动检查或查看错误；发布新版本见 [在线升级与发布流程](docs/release-update.md)。自动化 / 便携可用 `CHRONOTE_DATA_DIR` 指定独立数据目录。
 
 ## 测试与质量门
 
@@ -77,15 +95,19 @@ npm --prefix ui run check      # tsc --noEmit + eslint + node --test
 npm --prefix ui run build
 ```
 
-- Rust 工作区测试：**114 通过 / 1 忽略**（`chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`；`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
-- 前端单测：**44 项**（契约镜像、日期格式、备份命名、分组、图标、关联、笔记自动保存、回顾范围、主题）。
+- Rust 工作区测试：**122 通过 / 1 忽略**（含 src-tauri 的 Agent / MCP / 工具 / 更新单测 8 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
+- 前端单测：**59 项**（当前工作树；S10 新增更新状态辅助 4 项与契约 1 项；S9 新增 8 项；既有 44 项；当前品牌改造 2 项）。
 - 结构守卫：禁止 `unsafe`、纯逻辑 crate 不依赖 Tauri、前端零网络、能力逐项授权、依赖版本只在根 `Cargo.toml` 声明、字体分片与许可证齐全。
 - 真机走查（WebView2 调试端口 + CDP）覆盖全部验收场景，记录与截图见 [`docs/reports/`](docs/reports/)。性能实测（release，10,000 任务 / 1,000 篇平均 5,000 字符笔记）全部预算内，详见 [`docs/reports/S8-polish-acceptance.md`](docs/reports/S8-polish-acceptance.md)。
 
 ## 数据与隐私
 
-- 数据目录：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，SQLite WAL，独占锁 + 单实例）。
-- 全部功能离线可用；界面不发起网络请求，不包含账号、同步、云、AI、提醒、协作、附件等功能。
+- 数据目录：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，SQLite WAL，独占锁 + 单实例）；开发 / 测试或便携场景可用环境变量 `CHRONOTE_DATA_DIR` 指定独立目录。
+- **默认联网范围**：界面层始终不直接联网（结构守卫强制 `ui/src` 不含网络调用与 URL 字面量）。网络只发生在 Rust 后端：
+  - **在线升级（默认开启）**：启动后约 4 秒检查一次（之后每 6 小时）GitHub Releases 公开端点 `latest.json`，发现新版本才下载安装包；只读取公开清单与安装包，不上传任何任务、笔记或本机信息。可在 设置 → 更新 关闭自动检查；关闭后仍可手动检查。
+  - **可选 Agent**：仅在配置模型端点并发送消息，或启用本地 MCP 时发生；本地 MCP 只监听回环地址。
+- **可选的 Agent 结合**：只有用户在设置 → 助手主动保存模型配置并发送消息后，Rust 后端才会把会话、工具定义与工具结果发送到该模型端点；API Key 仅存本机 `meta.agent_api_key`，界面只显示尾号提示，不写入完整备份。本地 MCP 默认关闭，启用后仅监听本机回环地址并要求 Bearer Token；移入回收站 / 永久删除必须经主窗口确认卡片。没有账号、同步、云协作、附件、提醒等功能。详见 [SECURITY.md](SECURITY.md) 与 [Agent 接入指南](docs/agent-integration.md)。
+- **在线升级**：更新包来自固定 GitHub Releases 端点并必须通过内置公钥的 minisign 签名校验才会安装；签名私钥不入库（本机 `%USERPROFILE%\.tauri\chronote.key` 与 GitHub Secret 管理）；安装前通过跨窗口保存握手处理未保存编辑，取消则中止安装。详见 [在线升级与发布流程](docs/release-update.md)。
 - 笔记 Markdown 预览仅输出白名单元素：原始 HTML 丢弃、图片只保留替代文字、链接仅放行 `http` / `https` 且由系统浏览器打开。
 - 备份文件为 UTF-8（无 BOM）JSON，包含全部任务、笔记、关联、时间信息与回收站对象；不含窗口状态、搜索条件与 `meta`。校验与恢复规则见技术方案 §7。
 
@@ -97,10 +119,12 @@ chronote/
 │  ├─ chronote-core/      领域实体、校验、状态流转、排序、搜索与全部页面投影
 │  ├─ chronote-storage/   SQLite 建表 / 迁移、CRUD、事务、快照、备份恢复
 │  └─ chronote-markdown/  受限 Markdown → 白名单安全 HTML
-├─ src-tauri/             Tauri 2 应用壳：IPC 命令、状态、窗口、能力配置
-├─ ui/                    React 19 + TypeScript + Vite 前端（src、tests、public/fonts）
+├─ src-tauri/             Tauri 2 应用壳：IPC 命令、状态、窗口、能力配置、Agent / MCP / 工具层
+├─ ui/                    React 19 + TypeScript + Vite 前端（src、tests、public/fonts、public/brand）
+├─ .github/               CI（Windows 门禁）、issue / PR 模板、dependabot
+├─ SECURITY.md / CONTRIBUTING.md / THIRD_PARTY_NOTICES.md
 ├─ fixtures/contract/     契约夹具（Rust serde 类型 ↔ 前端 TS 镜像）
-├─ scripts/               结构守卫、字体 / 图标资源脚本
+├─ scripts/               结构守卫、字体 / 图标资源脚本、发布版本校验与 latest.json 生成
 ├─ docs/                  产品、技术、界面设计文档与各切片验收记录
 ├─ 原型/                  单文件视觉原型（评审用）
 ├─ AGENTS.md              仓库开发约定与红线
@@ -111,7 +135,10 @@ chronote/
 
 - [产品设计 v0.1](docs/product-design-v0.1.md) —— 需求权威（规则 5.x～8.x、验收 AC-01～AC-38）
 - [技术方案 v0.1](docs/technical-design-v0.1.md) —— 分层、数据模型、事务边界、IPC、备份格式、测试矩阵、实施切片
-- [界面设计 v0.3](docs/ui-design-v0.3.md) —— 令牌、字阶、布局、控件、主题、动效与状态表（当前界面权威）
+- [界面设计 v0.3](docs/ui-design-v0.3.md) —— 令牌、字阶、布局、控件、主题、动效与状态表（当前界面权威；含 S9 扩展节）
+- [Agent 接入指南](docs/agent-integration.md) —— 内置助手配置、22 个共享工具、本地 MCP / stdio 桥配置与确认语义
+- [在线升级与发布流程](docs/release-update.md) —— 更新签名密钥、GitHub Release 发布、自动升级行为与排查
+- [安全策略](SECURITY.md) / [贡献指南](CONTRIBUTING.md) / [第三方许可说明](THIRD_PARTY_NOTICES.md)
 - [单文件原型](原型/chronote-主界面.html) —— 视觉与交互原型
 - [验收记录](docs/reports/)：
   - S0 地基：`S0-foundation.md`
@@ -122,13 +149,15 @@ chronote/
   - S5 回顾：`S5-review.md`
   - S6 回收站与设置窗口：`S6-trash-settings.md`
   - S7 备份与恢复：`S7-backup-restore.md`
-  - S8 打磨与验收（最终）：`S8-polish-acceptance.md`
+  - S8 打磨与验收：`S8-polish-acceptance.md`
+  - S9 Agent 结合与体验增强：`S9-agent-enhancements.md`
+  - S10 在线升级：`S10-online-update.md`
 - [AGENTS.md](AGENTS.md) —— 开发约定、红线、常用命令与切片状态
 
 ## 当前状态
 
-版本 `0.1.0`（首版）。实施切片 **S0～S8 全部落地并验收**：Rust 114 项测试（+1 手动性能探针）、前端 44 项单测、结构守卫与真机自动化走查全部通过；产品文档 AC-01～AC-38 逐条核对完成。
+版本 `0.1.0`（尚未发布 GitHub Release）。实施切片 **S0～S8 全部落地并验收**；其后所有者批准了 **S9 扩展**（Agent 结合：内置助手 + 本地 MCP；`?` 快捷键速查 + 回收站撤销；快速录入日期解析；CI / 社区文件）与 **S10 在线升级**（自动检查 / 自动下载校验 / 保存协调 / 自动安装重启；签名 NSIS 发布流水线），验收记录见 `docs/reports/S9-agent-enhancements.md` 与 `docs/reports/S10-online-update.md`。当前工作树自动化：Rust **122 项测试通过**（+1 手动性能探针忽略项）、前端 **59 项单测**、结构守卫、签名 NSIS 发布构建与真机自动化走查全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实 GitHub Release 在线升级、真实 NSIS 覆盖重启、Release workflow 云端运行、真实模型端点 / 第三方 MCP 客户端在线验证等）已在 S9 / S10 报告中列明。启用在线发布前需将本机私钥加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`（见 `docs/release-update.md`）。
 
 ## 字体与许可
 
-界面捆绑 **Inter Variable**（拉丁）与 **Noto Sans SC Variable**（中文子集），均采用 SIL Open Font License 1.1；许可证原文随字体位于 `ui/public/fonts/`（`LICENSE-Inter.txt`、`LICENSE-NotoSansSC.txt`）。其余依赖的许可信息见各自包元数据。
+界面捆绑 **Inter Variable**（拉丁）与 **Noto Sans SC Variable**（中文子集），均采用 SIL Open Font License 1.1；许可证原文随字体位于 `ui/public/fonts/`（`LICENSE-Inter.txt`、`LICENSE-NotoSansSC.txt`）。其余第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；仓库项目代码的许可证尚未声明。

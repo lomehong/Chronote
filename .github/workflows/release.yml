@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（如 v0.2.0，必须与版本号一致）"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  windows-release:
+    name: Build signed NSIS release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Frontend checks
+        working-directory: ui
+        run: npm run check
+
+      - name: Build frontend
+        working-directory: ui
+        run: npm run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.93.0"
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Resolve tag and verify version
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          node scripts/verify-release-version.mjs "$TAG"
+
+      - name: Rust format, clippy and tests
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --jobs 2 -- -D warnings
+          cargo test --workspace --jobs 2
+
+      - name: Structure guards
+        shell: bash
+        run: bash scripts/structure-guards.sh
+
+      - name: Build bundled NSIS installer and updater signature
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "缺少 GitHub Secret：TAURI_SIGNING_PRIVATE_KEY（更新签名私钥；见 docs/release-update.md）" >&2
+            exit 1
+          fi
+          # JS/Rust Tauri 包为兼容已固定的 rustc 1.93 / dialog 2.6 存在小版本差，跳过 CLI 的版本一致性拦截。
+          npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches
+
+      - name: Prepare latest.json
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          ASSET=$(find target -type f -path '*bundle/nsis/*_x64-setup.exe' | head -1)
+          if [ -z "$ASSET" ]; then
+            echo "未找到 NSIS 安装包（target/**/bundle/nsis/*_x64-setup.exe）" >&2
+            exit 1
+          fi
+          SIG="${ASSET}.sig"
+          if [ ! -f "$SIG" ]; then
+            echo "未找到更新签名文件：${SIG}（确认已配置 TAURI_SIGNING_PRIVATE_KEY）" >&2
+            ls -la "$(dirname "$ASSET")" >&2 || true
+            exit 1
+          fi
+          ASSET_NAME=$(basename "$ASSET")
+          node scripts/make-latest-json.mjs \
+            --version "$VERSION" \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --sig "$SIG" \
+            --asset "$ASSET_NAME" \
+            --notes "时简 Chronote ${{ steps.meta.outputs.tag }}" \
+            --out latest.json
+          echo "ASSET_PATH=$ASSET" >> "$GITHUB_ENV"
+          echo "SIG_PATH=$SIG" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: 时简 Chronote ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          prerelease: false
+          files: |
+            ${{ env.ASSET_PATH }}
+            ${{ env.SIG_PATH }}
+            latest.json
