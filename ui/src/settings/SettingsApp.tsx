@@ -815,9 +815,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   if (view === "data") {
     body = (
       <>
-        <h2 className="page-title" id="settings-title">
-          数据管理
-        </h2>
         <div className="set-card">
           <dl className="kv">
             <dt>数据位置</dt>
@@ -864,9 +861,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     const what = trashKind === "task" ? "任务" : "笔记";
     body = (
       <>
-        <h2 className="page-title" id="settings-title">
-          回收站
-        </h2>
         <div id="trash-kind-seg">
           <Segmented label="回收站对象类型" options={TRASH_KINDS} value={trashKind} onChange={setTrashKind} />
         </div>
@@ -918,9 +912,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   } else if (view === "appearance") {
     body = (
       <>
-        <h2 className="page-title" id="settings-title">
-          外观
-        </h2>
         <div className="group-title settings-sub">主题</div>
         <div className="theme-cards" role="radiogroup" aria-label="主题" onKeyDown={onThemeKeyDown}>
           {THEMES.map((t) => (
@@ -953,9 +944,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     const pct = updateProgressPct(st);
     body = (
       <>
-        <h2 className="page-title" id="settings-title">
-          更新
-        </h2>
         <div className="set-card">
           <h3>当前版本</h3>
           <dl className="kv">
@@ -1059,9 +1047,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   } else if (view === "agent") {
     body = (
       <>
-        <h2 className="page-title" id="settings-title">
-          助手
-        </h2>
         {agentCfg ? (
           <>
             <div className="set-card">
@@ -1312,9 +1297,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   } else {
     body = (
       <>
-        <h2 className="page-title" id="settings-title">
-          关于
-        </h2>
         <div className="set-card">
           <div className="about-brand">
             <img className="about-logo about-logo-light" src="/brand/logo-light.png" alt="时简 Chronote" width={360} height={160} />
@@ -1335,11 +1317,11 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   return (
     <>
       <Sprite />
-      <div className="settings-shell" data-tauri-drag-region>
+      <div className="settings-shell">
         <WindowControls />
       <div className="settings-layout">
         <aside className="settings-side">
-          <div className="titlebar" data-tauri-drag-region>
+          <div className="titlebar" data-tauri-drag-region="deep">
             <span className="brand-name">设置</span>
           </div>
           <nav className="nav-list settings-nav" aria-label="设置分区">
@@ -1363,10 +1345,15 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
             })}
           </nav>
         </aside>
-        <main className="settings-body" id="settings-body">
-          <NoticeBar notice={notice} onClose={() => setNotice(null)} />
-          {body}
-        </main>
+        <div className="settings-main">
+          <header className="settings-toolbar" data-tauri-drag-region="deep">
+            <h2 className="page-title" id="settings-title">{NAV.find((entry) => entry.id === view)?.label}</h2>
+          </header>
+          <main className="settings-body" id="settings-body" aria-labelledby="settings-title">
+            <NoticeBar notice={notice} onClose={() => setNotice(null)} />
+            {body}
+          </main>
+        </div>
       </div>
         {sheet || sheetOut ? (
           <div className="sheet-host">

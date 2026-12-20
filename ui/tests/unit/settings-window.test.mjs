@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { createServer as createHttpServer } from "node:http";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+
+const UI = join(import.meta.dirname, "..", "..");
+
+test("设置窗口为分区标题提供独立拖动栏，正文与按钮不进入拖动区域", async () => {
+  const server = await createServer({
+    root: UI,
+    configFile: join(UI, "vite.config.ts"),
+    server: { middlewareMode: true, watch: null, hmr: { server: createHttpServer() } },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: "custom",
+  });
+  try {
+    const { SettingsApp } = await server.ssrLoadModule("/src/settings/SettingsApp.tsx");
+    const html = renderToStaticMarkup(createElement(SettingsApp, { initialInfo: null }));
+    const header = html.match(/<header\b([^>]*)>([\s\S]*?)<\/header>/);
+    assert.ok(header, "设置窗口缺少独立标题拖动栏");
+    assert.match(header[1], /data-tauri-drag-region="deep"/, "标题子元素应使用 Tauri 子树拖动契约");
+    assert.match(header[2], /<h2\b[^>]*id="settings-title"[^>]*>数据管理<\/h2>/);
+    assert.equal((html.match(/id="settings-title"/g) ?? []).length, 1);
+    const titlebar = html.match(/<div\b([^>]*class="titlebar"[^>]*)>/);
+    assert.ok(titlebar);
+    assert.match(titlebar[1], /data-tauri-drag-region="deep"/, "左侧设置文字也应可拖动");
+    const shell = html.match(/<div\b([^>]*class="settings-shell"[^>]*)>/);
+    assert.ok(shell);
+    assert.doesNotMatch(shell[1], /data-tauri-drag-region/, "整个设置窗口不能成为拖动区域");
+    assert.doesNotMatch(header[2], /<(?:button|input|select|textarea)\b/);
+    assert.match(html, /<main\b[^>]*aria-labelledby="settings-title"/);
+    assert.match(html, /<button\b[^>]*aria-label="关闭窗口"/);
+  } finally {
+    await server.close();
+  }
+});
