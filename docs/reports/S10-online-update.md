@@ -172,3 +172,22 @@
 
 - 修复尚未提交、未发布；v0.1.0 / v0.2.0 已安装客户端的更新器不会读取系统代理，需手动下载安装一次修复版本（或改用代理工具的 TUN / 增强模式）后，后续更新才会跟随系统代理。
 - 修复后的「真实下载 → 验签通过 → 安装 → 重启」在线升级全链路**未验**（本轮为不改动本机安装环境，止步于验签）；需在修复版本发布后由已安装旧版的机器实测。
+
+## 9. 追加：v0.2.1 发布记录（2026-12-20）
+
+本节追加于 §8 之后，不改写上文历史结论。
+
+- **提交与 tag**：`main` 提交 `a636365`（`fix(updater): 跟随系统代理并提升下载健壮性（v0.2.1）`，18 个文件：§8.3 的修复、三处版本号与 lockfile 升到 `0.2.1`、文档与守卫）已推送；附注 tag `v0.2.1` 指向 `a636365`。
+- **流水线**：
+  - `main` CI run `50630481925`：**success**（Windows checks；含新增的第 7 条结构守卫与 133 项 Rust 测试）。
+  - Release workflow run `50631256551`：**success**（全部步骤 success：前端检查 / 构建、版本校验、fmt / clippy / 全量测试、结构守卫、签名 NSIS 构建、`Prepare latest.json`、`Publish GitHub Release`）。
+- **发布结果**：GitHub Release [v0.2.1](https://github.com/lomehong/Chronote/releases/tag/v0.2.1) 已发布，正式版（非 draft / prerelease），发布时间 `2026-12-20T14:01:09Z`。资产 3 个：
+  - `Chronote_0.2.1_x64-setup.exe` — 14,915,306 字节（SHA-256 `03edf793369a1004b4e53f8f5f71c798eca2bedbe6c6ed9f8a92c21813b950df`）；
+  - `Chronote_0.2.1_x64-setup.exe.sig` — 436 字节（SHA-256 `01f1da4cf9f4ed9f2e96c9f111636378b7992ef4a701c5e4cb1d910150afd920`）；
+  - `latest.json` — 717 字节。
+- **清单与签名核对**（经 GitHub API 资产端点取回内容）：
+  - `latest.json`：`version = "0.2.1"`，`platforms.windows-x86_64.url` 指向 `https://github.com/lomehong/Chronote/releases/download/v0.2.1/Chronote_0.2.1_x64-setup.exe`，`signature` 与 `.sig` 内容逐字符一致；
+  - 经系统代理取回安装包与 `.sig`（`curl -L -x http://127.0.0.1:7897`）：SHA-256 与 GitHub API 资产摘要一致；用 `tauri.conf.json` 内置公钥做 minisign 验签 `verified = true`，密钥 ID 一致，受信注释含 `file:Chronote_0.2.1_x64-setup.exe`、`version:0.2.1`；
+  - `7z l` 确认安装包含 `chronote.exe`（20,227,584 字节）与 `chronote-agent.exe`。
+- **升级路径提示**：`v0.1.0` / `v0.2.0` 的更新器不读取 Windows 系统代理（§8.2），已安装旧版的机器需手动安装一次 `v0.2.1` 安装包（或使用代理工具的 TUN 模式）才能升级；装上 `v0.2.1` 后，后续版本的更新请求会跟随系统代理，并在慢速网络下自动重试、展开根因。
+- **仍未验**：`v0.2.1 → 后续版本` 的「真实下载 → 验签通过 → 安装 → 重启」全链路在线升级（本轮为不改动本机安装环境而止步于验签，应用内实测见 §8.4）；实际 NSIS 安装向导与 passive 覆盖安装重启仍记为「未验」。
