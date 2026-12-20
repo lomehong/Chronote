@@ -96,3 +96,20 @@
 - **安装包内容检查**：`7z l` 列出 `chronote.exe`（20,179,456 字节）与 `chronote-agent.exe`；用 `7z x` 解包到临时目录后，解包出的 `chronote-agent.exe` 为 33,899,520 字节，SHA-256 与 release 构建产物完全一致。`src-tauri/tauri.bundle.conf.json` 的资源映射生效，sidecar 位于安装目录根（与 `chronote.exe` 同目录）。
 - **安装包解包版真机 E2E**：直接运行从安装包解包出的 release `chronote.exe` + `chronote-agent.exe`（临时 `CHRONOTE_DATA_DIR`、本地 mock OpenAI SSE、WebView2 CDP），原 21 项走查脚本针对 release 双 exe 复跑：**21 PASS / 0 FAIL**（配置保存、流式气泡、`create_task` 落库并刷新快照、22 工具、`trash_task` 确认卡片、rig `DirStore` 会话落盘、重启恢复上下文、清空会话并停止助手进程）。
 - **仍未验**：未实际双击运行 NSIS 安装向导把文件写入系统（避免改动本机安装环境）；安装包内的 `chronote.exe` 与 `chronote-agent.exe` 已在解包目录以同目录布局实际运行验证，但安装向导流程、开始菜单/卸载项与在线升级对新版 sidecar 的覆盖更新仍记为「未验」。
+
+## 7. 追加记录：v0.2.0 正式发布验证（2026-12-20）
+
+本节追加于第 6 节之后，不改写历史结论。
+
+- **发布提交**：`fcb649a`（`fix: 设置窗口顶部工具栏与拖动区域`，来自同一工作树中已验证的并发改动）+ `57633f0`（`feat: S11 rig-harness 助手运行时并升级至 v0.2.0`）；附注 tag `v0.2.0` 指向 `57633f0`。三处版本号（根 `Cargo.toml`、`src-tauri/tauri.conf.json`、`ui/package.json`，并同步 `ui/package-lock.json` 与 `Cargo.lock`）均为 `0.2.0`。
+- **流水线**：
+  - `main` CI run `50620098972`：**success**（Windows checks，含 S11 新 crate 的 fmt / clippy / 测试、构建 sidecar 与桌面壳）。
+  - Release workflow run `50621354957`：**success**（步骤全部 success：前端检查 / 构建、版本校验、fmt / clippy / 全量测试、结构守卫、签名 NSIS 构建、`Prepare latest.json`、`Publish GitHub Release`）。
+- **发布结果**：GitHub Release [v0.2.0](https://github.com/lomehong/Chronote/releases/tag/v0.2.0) 已发布，正式版（非 draft / prerelease），发布时间 `2026-12-20T12:10:05Z`。资产 3 个：
+  - `Chronote_0.2.0_x64-setup.exe` — 14,906,009 字节；
+  - `Chronote_0.2.0_x64-setup.exe.sig` — 436 字节；
+  - `latest.json` — 717 字节。
+- **清单与签名核对**（经 GitHub API 下载 Release 资产内容）：
+  - `latest.json`：`version = "0.2.0"`、`notes = "时简 Chronote v0.2.0"`；`platforms.windows-x86_64.url` 指向 `https://github.com/lomehong/Chronote/releases/download/v0.2.0/Chronote_0.2.0_x64-setup.exe`；
+  - `latest.json` 中 `signature` 与 `Chronote_0.2.0_x64-setup.exe.sig` 文件内容逐字符一致（base64 内容为 Tauri 签名注释 + 签名 + 时间戳）。旧版 `v0.1.0` 客户端在 `latest.json` 读取到 `0.2.0` 后即可走既有自动更新流程。
+- **本机网络说明**：本轮本机 `curl` / WebFetch 直连 `github.com` 公开下载地址超时或被重置，因此未在公开 `/releases/latest/download/latest.json` 跳转 URL 上直接取回，也未把远端安装包完整下载后重新 `7z` 解包；同一 Release 的 `latest.json` 与 `.sig` 已通过 GitHub API 资产端点取回完成比对。安装包内 sidecar 的本地构建 / 解包 / 真机 E2E 验证见第 6 节；实际安装向导流程与在线升级覆盖更新仍记为「未验」。

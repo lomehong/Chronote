@@ -4,7 +4,7 @@
 
 ## 1. 项目速览
 
-- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）。`v0.1.0` 已发布（2026-12-20）。
+- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）。`v0.2.0` 已发布（2026-12-20）。
 - **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
 - **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown / `chronote-agent` rig-harness headless 助手进程）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。Rust 工具链 1.98.1（`rust-toolchain.toml`；rig-harness 0.47.1 要求 ≥ 1.97.1）。
 - **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL；`agent/` 下是助手进程日志与 rig 会话）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
