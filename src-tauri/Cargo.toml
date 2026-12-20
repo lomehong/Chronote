@@ -36,6 +36,7 @@ reqwest = { workspace = true }
 tauri-plugin-updater = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }
+tiny_http = { workspace = true }
 
 [lints]
 workspace = true

@@ -4,10 +4,10 @@
 
 ## 1. 项目速览
 
-- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）与 S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）。
+- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）。`v0.1.0` 已发布（2026-12-20）。
 - **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
-- **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。
-- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
+- **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown / `chronote-agent` rig-harness headless 助手进程）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。Rust 工具链 1.98.1（`rust-toolchain.toml`；rig-harness 0.47.1 要求 ≥ 1.97.1）。
+- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL；`agent/` 下是助手进程日志与 rig 会话）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
 - **界面**：macOS 风格、系统蓝强调色、深浅两套主题；取值以 `docs/ui-design-v0.3.md` 为准。
 
 ## 2. 权威文档
@@ -35,9 +35,9 @@ npm --prefix ui run build
 node scripts/gen-fonts.mjs     # → ui/public/fonts/* + ui/src/styles/fonts.css
 node scripts/gen-app-icon.mjs  # → src-tauri/icons/app-icon.png，再 npx tauri icon 生成各尺寸
 
-# 构建应用壳（内嵌 ui/dist；本机 cargo target 目录由 ~/.cargo/config.toml 指向 ~/.cargo/shared-target）
+# 构建助手进程与应用壳（内嵌 ui/dist；本机 cargo target 目录由 ~/.cargo/config.toml 指向 ~/.cargo/shared-target）
 npm --prefix ui run build
-cargo build -p chronote --features custom-protocol --jobs 2
+cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --jobs 2
 ```
 
 ### Cargo 资源红线（必须遵守）
@@ -54,7 +54,10 @@ cargo build -p chronote --features custom-protocol --jobs 2
 ```text
 ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-core
                 │                                   ▲
-                └────▶ chronote-markdown            └─（core 不依赖任何本仓 crate）
+                ├────▶ chronote-markdown            └─（core 不依赖任何本仓 crate）
+                │  本机回环（127.0.0.1 + Bearer Token）：工具网关 / 事件
+                ▼
+        chronote-agent.exe（rig-harness headless，不依赖 Tauri / 不直接访问 SQLite）
 ```
 
 - 只能自上而下依赖，不得反向或跨层。
@@ -67,20 +70,21 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 
 1. **全仓不写 `unsafe`**（`[workspace.lints.rust] unsafe_code = "forbid"`，无例外目录）。
 2. 非测试代码不得出现 `unwrap` / `expect`（clippy deny；`clippy.toml` 只对测试放行）。错误用 `?` 与结构化错误类型传播。
-3. 三个 crate（`chronote-core` / `chronote-storage` / `chronote-markdown`）不得依赖 Tauri；它们是被 `cargo tree` 守卫的纯逻辑 / 存储层。
+3. 三个 crate（`chronote-core` / `chronote-storage` / `chronote-markdown`）不得依赖 Tauri；它们是被 `cargo tree` 守卫的纯逻辑 / 存储层。`chronote-agent` 也不得依赖 Tauri 或直接访问 SQLite——工具调用必须经本机回环网关回到 `src-tauri/tools.rs`，写路径与确认卡片只有一套。
 4. 前端不得直接读写数据库或文件系统，不发网络请求：`ui/src` 不出现 `fetch(`、`XMLHttpRequest`、`http://` / `https://` 字面量（允许名单为空）。
 5. 依赖版本只在根 `Cargo.toml` 的 `[workspace.dependencies]` 声明一次；成员 crate 的依赖只写 `{ workspace = true }`（可带 `features`）。
 6. `src-tauri/capabilities/` 权限逐项列出：不用 `core:default`、不用 `*:default` 默认集合、不用 `:deny-`、不用通配、窗口标签逐个列出。
 7. 数据不变量（`chronote-core` + 数据库 CHECK）：`status = 'done'` 当且仅当 `completed_at` 非空；同一对 `(task_id, note_id)` 至多一条；关联两端必须存在；回收站只改 `deleted_at` 不删行不删关系；时间戳一律 UTC RFC 3339 毫秒精度 `Z` 结尾。
 8. Markdown 渲染只输出白名单元素（`chronote-markdown`）：受限 HTML、图片只留替代文字、链接仅 `http` / `https`、原始 HTML 整体丢弃。
 9. 不自动创建示例数据或欢迎笔记；界面不显示虚假的成功（保存成功前不显示“已保存”）。
+10. Rig / Bevy 版本只在根 `Cargo.toml` 精确锁版（`=0.47.1` / `=0.20.1`）；升级是显式动作，必须跑全量测试。助手进程回环接口与工具网关只监听 `127.0.0.1` 且校验 Bearer Token；模型 API Key 只经子进程环境变量传递，不写日志。
 
 ## 6. 不要做
 
 - 不要改 `docs/product-design-v0.1.md`；不要恢复已作废的 `ui-design-v0.1/0.2`（纸墨 / 照搬 atoll 的紧凑数值）。
 - 不要在 `ui/src` 里引入路由库、状态库或网络请求；不引入不必要的依赖（先确认设计文档是否允许）。
 - 不要把界面取值改回 atoll 008 的紧凑数值；侧栏保持 22px 彩色圆角图标块 + 白色实心字形，通用线性图标线宽 2（见 `ui-design-v0.3.md` §12）。
-- 不要做拖拽排序 / 拖拽改期；不要加入提醒、账号、同步、云、协作、附件等首版排除的能力。Agent 结合仅限已批准的 S9 可选扩展（内置助手 + 本地 MCP，默认关闭、需用户配置；在线升级仅访问固定 GitHub Releases 端点且必须验签；所有网络只在 Rust 后端，`ui/src` 仍保持零网络），不要扩展成其它 AI 能力。
+- 不要做拖拽排序 / 拖拽改期；不要加入提醒、账号、同步、云、协作、附件等首版排除的能力。Agent 结合仅限已批准的 S9 可选扩展及其 S11 rig-harness 运行时（内置助手 + 本地 MCP，默认关闭、需用户配置；在线升级仅访问固定 GitHub Releases 端点且必须验签；所有网络只在 Rust 侧，`ui/src` 仍保持零网络），不要扩展成其它 AI 能力。
 - 不要 `git init`、提交、推送或发版，除非所有者明确要求。
 - 不要用 `pnpm`（本机 pnpm shim 不可用），用 `npm`。
 
@@ -99,3 +103,4 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 | S8 打磨与验收 | 仅键盘、真实 820×560 窄窗口、性能实测（release 全部预算内）、窗口化列表 / 索引等优化、字体方案确认 | 已落地，验收记录见 `docs/reports/S8-polish-acceptance.md` |
 | S9 Agent 结合与体验增强（所有者批准扩展） | 内置 AI 助手（OpenAI 兼容 / Anthropic）、本地 MCP（Streamable HTTP + `--mcp-bridge` stdio 桥）、共享 22 工具与高风险确认卡片；CI / 社区文件；`?` 快捷键速查 + 回收站撤销；快速录入日期解析 / 内联高亮 | 已落地，验收记录见 `docs/reports/S9-agent-enhancements.md`；说明见 `docs/technical-design-v0.1.md` §16、`docs/ui-design-v0.3.md` S9 节、`docs/agent-integration.md` |
 | S10 在线升级 | Tauri Updater（固定 GitHub Releases 端点 + 内置 minisign 公钥）、启动自动检查 / 每 6 小时 + 设置手动检查、自动下载校验、主窗口保存协调、passive NSIS 安装并自动重启；设置·更新分区、主窗口进度提示；签名密钥、Release workflow、`latest.json` 脚本 | 已落地，验收记录见 `docs/reports/S10-online-update.md`；说明见 `docs/technical-design-v0.1.md` §17、`docs/ui-design-v0.3.md` S10 节、`docs/release-update.md` |
+| S11 rig-harness 助手运行时 | 独立 headless `chronote-agent.exe`（rig-harness 0.47.1 / rig-ecs / rig-basics 压缩与效果日志 / rig-memory `DirStore` 会话恢复）；本机回环工具网关复用 22 工具与确认卡片；流式文字与活动事件；Rust 1.98.1；sidecar 打包与 CI / Release 接入 | 已落地，验收记录见 `docs/reports/S11-harness-runtime.md`；说明见 `docs/technical-design-v0.1.md` §18、`docs/ui-design-v0.3.md` S11 节、`docs/agent-integration.md` |

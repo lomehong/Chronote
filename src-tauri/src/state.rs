@@ -11,6 +11,7 @@ use chronote_core::workspace::Workspace;
 use chronote_storage::Db;
 use serde::{Deserialize, Serialize};
 
+use crate::agent_process::AgentRuntime;
 use crate::updater::UpdateStatus;
 
 /// 「打开设置窗口」请求：首次创建窗口时暂存在状态里，由设置窗口启动后取走；
@@ -74,6 +75,8 @@ pub struct AppState {
     pub update: Mutex<UpdateStatus>,
     /// 是否已有一次更新检查 / 安装流程在进行（防止并发触发）。
     pub update_running: AtomicBool,
+    /// 内置助手的工具网关与 rig-harness 助手进程运行态。
+    pub agent: Mutex<AgentRuntime>,
 }
 
 impl AppState {
@@ -96,6 +99,7 @@ impl AppState {
             mcp: Mutex::new(None),
             update: Mutex::new(UpdateStatus::default()),
             update_running: AtomicBool::new(false),
+            agent: Mutex::new(AgentRuntime::default()),
         }
     }
 }

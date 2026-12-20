@@ -1,0 +1,29 @@
+[package]
+name = "chronote-agent"
+version.workspace = true
+edition.workspace = true
+description = "时简 Chronote 助手运行时（rig-harness headless 进程）"
+default-run = "chronote-agent"
+
+[[bin]]
+name = "chronote-agent"
+path = "src/main.rs"
+
+[dependencies]
+# 纯助手进程：不依赖 Tauri，不直接访问 SQLite；工具经回环 HTTP 交给应用壳执行。
+rig-ecs = { workspace = true }
+rig-harness = { workspace = true }
+rig-basics = { workspace = true }
+rig-memory = { workspace = true, features = ["fs"] }
+rig-core = { workspace = true, features = ["reqwest", "native-tls"] }
+bevy_app = { workspace = true }
+bevy_ecs = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny_http = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[lints]
+workspace = true

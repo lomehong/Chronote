@@ -2,6 +2,7 @@
 //! 只做装配，不写业务规则——规则在 chronote-core，持久化在 chronote-storage。
 
 mod agent;
+mod agent_process;
 mod commands;
 mod error;
 mod mcp;
@@ -38,6 +39,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
+                    agent_process::stop(window.app_handle());
                     window.app_handle().exit(0);
                 }
             }
@@ -76,6 +78,8 @@ pub fn run() {
                 .load_workspace()
                 .map_err(|e| format!("无法读取数据：{e}"))?;
             app.manage(AppState::new(data_dir, db, snapshot, recovery));
+            // 助手工具网关（本机回环；助手进程按需再拉起，未配置模型时不启动进程）。
+            agent_process::init(app.handle());
             // 在线升级插件：配置来自 tauri.conf.json 的 plugins.updater（GitHub Releases + 内置公钥）。
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;

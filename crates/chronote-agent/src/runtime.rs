@@ -1,0 +1,516 @@
+//! rig-harness 运行时装配：模型、根助手、会话存储、压缩、远端工具、回合与流式事件。
+
+use std::io::Read;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+use bevy_app::prelude::*;
+use bevy_ecs::prelude::*;
+use rig_core::completion::{AssistantContent, Message};
+use rig_core::message::AssistantMessage;
+use rig_ecs::model::ModelRefused;
+use rig_ecs::session_log::SessionStore;
+use rig_harness::prelude::*;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::bridge::{EventSink, HttpShared};
+use crate::config::{build_models, AgentConfig};
+use crate::prompt;
+use crate::remote_tools;
+
+pub const ROOT_AGENT_ID: &str = "chronote-assistant";
+
+#[derive(Resource, Clone)]
+struct ConfigRes(AgentConfig);
+
+#[derive(Resource, Clone)]
+struct SharedHttp(HttpShared);
+
+#[derive(Resource, Clone)]
+struct Events(EventSink);
+
+#[derive(Resource, Default)]
+struct RootAgent(Option<Entity>);
+
+#[derive(Resource, Default)]
+struct CurrentDate(String);
+
+#[derive(Resource, Default)]
+struct TurnState(Option<PendingTurn>);
+
+struct PendingTurn {
+    reply: Sender<Value>,
+    entries: Vec<DisplayEntry>,
+    next_message_index: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DisplayEntry {
+    role: String,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_name: Option<String>,
+}
+
+enum TurnEnd {
+    Answered(String),
+    Failed(String),
+    Stopped,
+}
+
+pub struct ChronoteAgentPlugin {
+    config: AgentConfig,
+    shared: HttpShared,
+}
+
+impl ChronoteAgentPlugin {
+    pub fn new(config: AgentConfig, shared: HttpShared) -> Self {
+        Self { config, shared }
+    }
+}
+
+impl Plugin for ChronoteAgentPlugin {
+    fn build(&self, app: &mut App) {
+        let events = EventSink::start(&self.config);
+        app.insert_resource(ConfigRes(self.config.clone()));
+        app.insert_resource(SharedHttp(self.shared.clone()));
+        app.insert_resource(Events(events));
+        app.init_resource::<RootAgent>();
+        app.init_resource::<CurrentDate>();
+        app.init_resource::<TurnState>();
+        if let Some(wake) = app.world().get_resource::<Wake>() {
+            self.shared.set_wake(wake.clone());
+        }
+        // RigHarnessPlugins 已放入默认空 Models；在恢复会话前原地注入当前提供方配置。
+        match build_models(&self.config) {
+            Ok((models, _reference)) => {
+                if let Some(mut existing) = app.world_mut().get_resource_mut::<Models>() {
+                    existing.0 = models.0;
+                } else {
+                    app.world_mut().insert_resource(models);
+                }
+            }
+            Err(error) => eprintln!("[chronote-agent] 模型连接配置失败：{error}"),
+        }
+        // 固定目录会话日志（rig-memory DirStore）：跨进程重启恢复对话；清空对话由应用壳停进程并删目录。
+        let sessions_dir = self.config.data_dir.join("agent").join("sessions");
+        if let Err(error) = std::fs::create_dir_all(&sessions_dir) {
+            eprintln!("[chronote-agent] 无法创建会话目录：{error}");
+        }
+        let store: Arc<dyn rig_memory::Store> = match rig_memory::DirStore::open(&sessions_dir) {
+            Ok(store) => Arc::new(store),
+            Err(error) => {
+                eprintln!("[chronote-agent] 打开会话存储失败，退回内存存储：{error}");
+                Arc::new(rig_memory::MemoryStore::default())
+            }
+        };
+        app.insert_resource(SessionStore(store));
+        // harness 原生能力：上下文压缩 + 效果日志。
+        app.add_plugins(rig_basics::compaction::CompactionPlugin);
+        app.add_plugins(rig_basics::telemetry::effect_log::EffectLogPlugin);
+        if self.config.parent_pipe {
+            spawn_parent_pipe_watchdog();
+        }
+        app.add_systems(Startup, (capture_wake, register_tools, setup_agent).chain());
+        app.add_systems(Update, (drain_say, refresh_prompt_date).before(AgentLoop));
+        app.add_systems(
+            Update,
+            (collect_stream_deltas, tool_activity)
+                .chain()
+                .after(AgentLoop),
+        );
+        app.add_systems(
+            PostUpdate,
+            (collect_tool_results, scan_conversation, finalize_turn).chain(),
+        );
+    }
+}
+
+fn spawn_parent_pipe_watchdog() {
+    let spawned = std::thread::Builder::new()
+        .name("chronote-agent-parent-pipe".to_string())
+        .spawn(|| {
+            let mut stdin = std::io::stdin();
+            let mut buffer = [0u8; 64];
+            loop {
+                match stdin.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            // 父进程退出（stdin 管道关闭）后自行退出，避免留下孤儿进程。
+            std::process::exit(0);
+        });
+    if spawned.is_err() {
+        eprintln!("[chronote-agent] 无法启动父进程看护线程");
+    }
+}
+
+fn capture_wake(wake: Res<Wake>, shared: Res<SharedHttp>) {
+    shared.0.set_wake(wake.clone());
+}
+
+fn register_tools(world: &mut World) {
+    let config = world.resource::<ConfigRes>().0.clone();
+    match remote_tools::register_remote_tools(world, &config) {
+        Ok(count) => eprintln!("[chronote-agent] 已注册 {count} 个工具"),
+        Err(error) => eprintln!("[chronote-agent] 读取工具清单失败：{error}"),
+    }
+}
+
+fn setup_agent(world: &mut World) {
+    let config = world.resource::<ConfigRes>().0.clone();
+    let reference = config.model_reference();
+    let existing = {
+        let mut query = world.query_filtered::<(Entity, &AgentId), With<Agent>>();
+        query
+            .iter(world)
+            .find(|(_, id)| id.0 == ROOT_AGENT_ID)
+            .map(|(entity, _)| entity)
+    };
+    let agent = match existing {
+        Some(entity) => entity,
+        None => spawn_root(world, AgentId(ROOT_AGENT_ID.to_string()))
+            .insert(Name::new(ROOT_AGENT_ID))
+            .id(),
+    };
+    let today = prompt::today_local();
+    world.entity_mut(agent).insert((
+        Name::new(ROOT_AGENT_ID),
+        SystemPrompt(prompt::build_system_prompt(&today)),
+        ToolAccess::all(),
+    ));
+    connect_agent(world, agent, &reference);
+    world.resource_mut::<RootAgent>().0 = Some(agent);
+    world.resource_mut::<CurrentDate>().0 = today;
+    eprintln!("[chronote-agent] 主助手已装配：{reference}");
+}
+
+fn connect_agent(world: &mut World, agent: Entity, reference: &str) {
+    let connected = world
+        .get_resource::<Models>()
+        .map(|models| models.connect(reference));
+    match connected {
+        Some(Ok(connection)) => {
+            world
+                .entity_mut(agent)
+                .insert((ModelChoice(reference.to_string()), connection))
+                .remove::<ModelRefused>();
+        }
+        Some(Err(error)) => {
+            let why = Models::cannot_use(reference, &error);
+            eprintln!("[chronote-agent] 模型连接失败：{why}");
+            world
+                .entity_mut(agent)
+                .insert((ModelChoice(reference.to_string()), ModelRefused(why)));
+        }
+        None => {
+            world
+                .entity_mut(agent)
+                .insert(ModelChoice(reference.to_string()));
+        }
+    }
+}
+
+fn refresh_prompt_date(
+    root: Res<RootAgent>,
+    mut current: ResMut<CurrentDate>,
+    mut prompts: Query<&mut SystemPrompt>,
+) {
+    let today = prompt::today_local();
+    if today == current.0 {
+        return;
+    }
+    if let Some(agent) = root.0 {
+        if let Ok(mut system_prompt) = prompts.get_mut(agent) {
+            system_prompt.0 = prompt::build_system_prompt(&today);
+        }
+    }
+    current.0 = today;
+}
+
+/// 把 HTTP 线程排队的用户消息投给根助手（一次只允许一条在途）。
+fn drain_say(world: &mut World) {
+    let requests = world.resource::<SharedHttp>().0.drain();
+    if requests.is_empty() {
+        return;
+    }
+    let root = world.resource::<RootAgent>().0;
+    let events = world.resource::<Events>().0.clone();
+    for request in requests {
+        let Some(agent) = root else {
+            let _ = request.reply.send(json!({
+                "ok": false,
+                "error": "助手尚未就绪，请稍后重试"
+            }));
+            continue;
+        };
+        if world.resource::<TurnState>().0.is_some() {
+            let _ = request.reply.send(json!({
+                "ok": false,
+                "error": "助手正在处理上一条消息"
+            }));
+            continue;
+        }
+        if let Some(refused) = world.get::<ModelRefused>(agent) {
+            let _ = request.reply.send(json!({
+                "ok": false,
+                "error": refused.0.clone()
+            }));
+            continue;
+        }
+        let start_index = world
+            .get::<Conversation>(agent)
+            .map(|conversation| conversation.messages().len())
+            .unwrap_or(0);
+        world.resource_mut::<TurnState>().0 = Some(PendingTurn {
+            reply: request.reply,
+            entries: Vec::new(),
+            next_message_index: start_index,
+        });
+        events.activity("正在思考…");
+        let text = request.text.trim().to_string();
+        // literal：用户文本以 `/` 开头也原样发给模型，不当作 harness 斜杠命令吞掉。
+        world.commands().trigger(Deliver {
+            entity: agent,
+            message: Incoming::new(text, DeliveryMode::Steer)
+                .with_author(Author::user())
+                .literal(),
+        });
+    }
+}
+
+fn tool_activity(
+    calls: Query<(&ToolRequest, &ForAgent), Added<ToolRequest>>,
+    root: Res<RootAgent>,
+    events: Res<Events>,
+) {
+    let Some(agent) = root.0 else {
+        return;
+    };
+    for (request, for_agent) in &calls {
+        if for_agent.0 == agent {
+            events
+                .0
+                .activity(format!("调用工具：{}", request.call.function.name.as_str()));
+        }
+    }
+}
+
+fn collect_stream_deltas(
+    mut deltas: MessageReader<StreamDelta>,
+    root: Res<RootAgent>,
+    events: Res<Events>,
+) {
+    let Some(agent) = root.0 else {
+        return;
+    };
+    for delta in deltas.read() {
+        if delta.agent != Some(agent) {
+            continue;
+        }
+        if let StreamEvent::Text { text, .. } = &delta.event {
+            events.0.delta(text);
+        }
+    }
+}
+
+fn collect_tool_results(
+    results: Query<(&ToolRequest, &ForAgent, &Outcome), Added<Outcome>>,
+    root: Res<RootAgent>,
+    mut state: ResMut<TurnState>,
+) {
+    let Some(agent) = root.0 else {
+        return;
+    };
+    let Some(pending) = state.0.as_mut() else {
+        return;
+    };
+    for (request, for_agent, outcome) in &results {
+        if for_agent.0 != agent {
+            continue;
+        }
+        let name = request.call.function.name.as_str().to_string();
+        let result = outcome.tool_result();
+        let text = if !result.is_success() {
+            let detail = result
+                .output()
+                .as_text()
+                .map(str::to_string)
+                .or_else(|| result.output().as_json().map(|value| value.to_string()))
+                .unwrap_or_else(|| "工具执行失败".to_string());
+            format!("失败：{}", truncate_chars(&detail, 400))
+        } else if let Some(value) = result.output().as_json() {
+            remote_tools::tool_preview(value)
+        } else if let Some(text) = result.output().as_text() {
+            truncate_chars(text, 240)
+        } else {
+            "已完成".to_string()
+        };
+        pending.entries.push(DisplayEntry {
+            role: "tool".to_string(),
+            text,
+            tool_name: Some(name),
+        });
+    }
+}
+
+fn assistant_text(assistant: &AssistantMessage) -> String {
+    assistant
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            AssistantContent::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// 把会话里新出现的 assistant 文字收进本回合展示条目（工具调用/结果另行收集）。
+fn scan_conversation(world: &mut World) {
+    let Some(agent) = world.resource::<RootAgent>().0 else {
+        return;
+    };
+    let Some(pending) = world.resource::<TurnState>().0.as_ref() else {
+        return;
+    };
+    let start = pending.next_message_index;
+    let Some(conversation) = world.get::<Conversation>(agent) else {
+        return;
+    };
+    let messages = conversation.messages();
+    let total = messages.len();
+    if total <= start {
+        return;
+    }
+    let mut texts = Vec::new();
+    for message in messages.iter().skip(start) {
+        if let Message::Assistant(assistant) = &**message {
+            let text = assistant_text(assistant);
+            if !text.trim().is_empty() {
+                texts.push(text);
+            }
+        }
+    }
+    if let Some(pending) = world.resource_mut::<TurnState>().0.as_mut() {
+        for text in texts {
+            pending.entries.push(DisplayEntry {
+                role: "assistant".to_string(),
+                text,
+                tool_name: None,
+            });
+        }
+        pending.next_message_index = total;
+    }
+}
+
+fn finalize_turn(world: &mut World) {
+    scan_conversation(world);
+    let Some(agent) = world.resource::<RootAgent>().0 else {
+        return;
+    };
+    let finished: Vec<TurnEnd> = {
+        let mut query = world.query_filtered::<(&TurnOutcome, &ForAgent), Added<Settled>>();
+        query
+            .iter(world)
+            .filter(|(_, for_agent)| for_agent.0 == agent)
+            .map(|(outcome, _)| match outcome {
+                TurnOutcome::Answered(message) => {
+                    let text = match message {
+                        Message::Assistant(assistant) => assistant_text(assistant),
+                        _ => String::new(),
+                    };
+                    TurnEnd::Answered(text)
+                }
+                TurnOutcome::Failed(why) => TurnEnd::Failed(why.clone()),
+                TurnOutcome::Stopped(_) => TurnEnd::Stopped,
+            })
+            .collect()
+    };
+    if finished.is_empty() {
+        return;
+    }
+    let Some(mut pending) = world.resource_mut::<TurnState>().0.take() else {
+        return;
+    };
+    for end in finished {
+        match end {
+            TurnEnd::Answered(text) => {
+                let trimmed = text.trim();
+                let already = pending
+                    .entries
+                    .last()
+                    .is_some_and(|entry| entry.role == "assistant" && entry.text.trim() == trimmed);
+                if !trimmed.is_empty() && !already {
+                    pending.entries.push(DisplayEntry {
+                        role: "assistant".to_string(),
+                        text: trimmed.to_string(),
+                        tool_name: None,
+                    });
+                } else if trimmed.is_empty()
+                    && !pending
+                        .entries
+                        .iter()
+                        .any(|entry| entry.role == "assistant")
+                {
+                    pending.entries.push(DisplayEntry {
+                        role: "assistant".to_string(),
+                        text: "（模型没有返回文字）".to_string(),
+                        tool_name: None,
+                    });
+                }
+            }
+            TurnEnd::Failed(why) => pending.entries.push(DisplayEntry {
+                role: "error".to_string(),
+                text: why,
+                tool_name: None,
+            }),
+            TurnEnd::Stopped => pending.entries.push(DisplayEntry {
+                role: "error".to_string(),
+                text: "本次回复已停止。".to_string(),
+                tool_name: None,
+            }),
+        }
+    }
+    let _ = pending.reply.send(json!({
+        "ok": true,
+        "entries": pending.entries
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_text_joins_text_blocks_only() {
+        let message = AssistantMessage::new(vec![
+            AssistantContent::text("第一段"),
+            AssistantContent::text("第二段"),
+        ]);
+        assert_eq!(assistant_text(&message), "第一段\n第二段");
+        let empty = AssistantMessage::default();
+        assert_eq!(assistant_text(&empty), "");
+    }
+
+    #[test]
+    fn truncate_chars_keeps_within_limit() {
+        let long = "字".repeat(20);
+        let cut = truncate_chars(&long, 10);
+        assert_eq!(cut.chars().count(), 11);
+        assert!(cut.ends_with('…'));
+        assert_eq!(truncate_chars("短", 10), "短");
+    }
+}

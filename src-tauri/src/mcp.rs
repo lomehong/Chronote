@@ -359,10 +359,8 @@ fn handle_connection(mut stream: TcpStream, app: AppHandle, token: String) {
 }
 
 fn handle_jsonrpc(app: &AppHandle, request: &Value) -> Option<Value> {
-    let id = match request.get("id") {
-        Some(value) => value.clone(),
-        None => return None, // 通知（notifications/initialized 等）不需要响应
-    };
+    // 通知（notifications/initialized 等）没有 id，不需要响应
+    let id = request.get("id")?.clone();
     let method = match request.get("method").and_then(Value::as_str) {
         Some(method) => method,
         None => {

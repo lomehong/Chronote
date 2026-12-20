@@ -24,6 +24,9 @@
 | rusqlite（bundled SQLite） | 本地存储；SQLite 本身为公有领域 | MIT |
 | sha2 | 备份校验和 | MIT OR Apache-2.0 |
 | reqwest | 内置 AI 助手按用户配置访问模型端点 | MIT OR Apache-2.0 |
+| rig-core / rig-harness / rig-harness-protocol / rig-ecs / rig-basics / rig-memory / rig-tools / rig-cassette | 内置 AI 助手运行时（模型连接、agent 内核、会话存储、上下文压缩、效果日志） | MIT |
+| bevy_app / bevy_ecs（经 rig-harness 引入，无渲染） | rig-harness / rig-ecs 的 ECS 与调度底座 | MIT OR Apache-2.0 |
+| tiny_http | 应用壳工具网关与助手进程本机回环 HTTP 接口 | MIT OR Apache-2.0 |
 
 传递依赖（tokio、hyper、tower、windows-sys、rustls / native-tls 等）的许可证以 `Cargo.lock` 对应版本为准，通常为 MIT / Apache-2.0 / BSD-3-Clause / ISC / Zlib 等宽松许可证。
 

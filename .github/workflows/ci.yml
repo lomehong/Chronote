@@ -46,7 +46,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.93.0"
+          toolchain: "1.98.1"
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -67,5 +67,7 @@ jobs:
         shell: bash
         run: bash scripts/structure-guards.sh
 
-      - name: Build desktop shell (custom-protocol, jobs 2)
-        run: cargo build -p chronote --features custom-protocol --jobs 2
+      - name: Build agent sidecar and desktop shell (custom-protocol, jobs 2)
+        run: |
+          cargo build -p chronote-agent --jobs 2
+          cargo build -p chronote --features custom-protocol --jobs 2

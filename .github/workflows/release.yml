@@ -50,7 +50,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.93.0"
+          toolchain: "1.98.1"
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -86,8 +86,14 @@ jobs:
             echo "缺少 GitHub Secret：TAURI_SIGNING_PRIVATE_KEY（更新签名私钥；见 docs/release-update.md）" >&2
             exit 1
           fi
-          # JS/Rust Tauri 包为兼容已固定的 rustc 1.93 / dialog 2.6 存在小版本差，跳过 CLI 的版本一致性拦截。
-          npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches
+          # 先构建 rig-harness 助手进程（chronote-agent.exe），供 NSIS 资源打包进安装目录根。
+          cargo build --release -p chronote-agent --jobs 2
+          mkdir -p src-tauri/binaries
+          TARGET_DIR=$(cargo metadata --format-version 1 --no-deps | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).target_directory))")
+          TARGET_DIR=$(cygpath -u "$TARGET_DIR")
+          cp "$TARGET_DIR/release/chronote-agent.exe" src-tauri/binaries/chronote-agent.exe
+          # JS/Rust Tauri 包存在小版本差（tauri.conf 的 Rust 依赖与 JS 2.x），跳过 CLI 的版本一致性拦截。
+          npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches --config src-tauri/tauri.bundle.conf.json
 
       - name: Prepare latest.json
         shell: bash

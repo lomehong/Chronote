@@ -999,6 +999,20 @@ fn purge_note(app: &AppHandle, args: &Value, source: &str) -> Result<Value, Tool
 
 // ---------- 入口 ----------
 
+/// 只读工具（供助手进程动态工具注册时标注 read-only；不改变确认与写入语义）。
+pub fn is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "get_today"
+            | "list_tasks"
+            | "get_task"
+            | "list_notes"
+            | "get_note"
+            | "get_plan"
+            | "get_review"
+    )
+}
+
 /// 执行一个工具。`source` 是 `"assistant"` 或 `"mcp"`，仅用于确认卡片上显示来源。
 pub fn execute_tool(
     app: &AppHandle,

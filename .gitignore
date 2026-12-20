@@ -6,3 +6,6 @@ ui/dist/
 src-tauri/gen/
 *.log
 Cargo.lock.bak
+
+# 打包时临时放进去的 rig-harness 助手进程（由构建脚本 / workflow 拷入，不进仓库）
+src-tauri/binaries/

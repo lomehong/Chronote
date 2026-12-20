@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "binaries/chronote-agent.exe": "chronote-agent.exe"
+    }
+  }
+}

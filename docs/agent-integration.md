@@ -2,10 +2,10 @@
 
 时简 Chronote 自 S9 起提供可选扩展 **Agent 结合**（所有者批准的扩展，不修改 `docs/product-design-v0.1.md` 的需求权威）。它有两种形态，共用同一套 Rust 工具层与同一套高风险确认机制：
 
-1. **内置 AI 助手**：主窗口侧栏的「助手」页，配置模型端点后可直接对话并管理任务 / 笔记。
+1. **内置 AI 助手**：主窗口侧栏的「助手」页，配置模型端点后可直接对话并管理任务 / 笔记；模型循环运行在独立的 `chronote-agent.exe`（rig-harness headless 进程）里。
 2. **本地 MCP 接入**：默认关闭；开启后仅监听 `127.0.0.1`，让本机其他 Agent / MCP 客户端读写时简；也提供 `chronote --mcp-bridge` stdio 桥给只支持命令的客户端。
 
-> 应用**默认离线**：没有配置模型端点且没有启用 MCP 时，应用不发起任何网络请求。前端 `ui/src` 仍保持零网络访问（结构守卫强制）；联网只发生在 Rust 后端且由用户配置触发。
+> Agent 能力**默认不联网**：没有配置模型端点且没有启用 MCP 时，助手不发起任何网络请求（在线升级的默认检查见 `docs/release-update.md`）。前端 `ui/src` 仍保持零网络访问（结构守卫强制）；联网只发生在 Rust 侧且由用户配置触发。
 
 ---
 
@@ -26,10 +26,35 @@
 
 ### 使用
 
-- 进入「助手」页，输入消息后按 `Enter` 发送（`Shift+Enter` 换行）；「清空对话」清除界面记录与模型上下文。
-- 助手回复为纯文本气泡；每次工具调用在对话中以一行工具轨迹显示（工具名 + 结果摘要）；失败以错误样式显示；接口错误（HTTP 状态 / 网络失败）以错误消息出现在对话里，不会显示虚假的成功。
-- 对话记录与模型上下文保存在本机数据库 `meta.agent_session`（版本 v1、单会话，不含备份）；应用重启后保留。切换提供方 / 模型 / Base URL 会清空。
-- 一次用户消息内最多执行 8 轮工具调用；单条用户消息最多 8,000 字；发给模型的单个工具结果超过 16,000 字会截断并注明；对话展示最多保留最近 200 条。
+- 进入「助手」页，输入消息后按 `Enter` 发送（`Shift+Enter` 换行）；「清空对话」清除界面记录、rig 会话日志与模型上下文。
+- 助手回复为纯文本气泡；回复生成期间**流式显示文字增量**（`agent-stream` 事件），同时显示「正在思考… / 调用工具：<工具名>」活动状态；工具调用完成后在对话中以一行工具轨迹显示（工具名 + 结果摘要）；失败以错误样式显示；接口错误（HTTP 状态 / 网络失败）以错误消息出现在对话里，不会显示虚假的成功。
+- 对话展示记录保存在本机数据库 `meta.agent_session`（版本 v1、单会话，不含备份）；模型上下文由 `chronote-agent` 通过 rig-memory `DirStore` 保存在数据目录 `agent/sessions/`；应用重启后两者都会保留（rig-harness 会话恢复）。切换提供方 / 模型 / Base URL 会重新开始新会话；只更换 API Key 会重启助手进程但保留会话。
+- 工具调用循环由 rig-harness 内核管理（不再有旧的 8 轮硬上限）；启用 rig-basics 压缩插件（模型上下文窗口已知时接近上限自动摘要，超长请求后恢复）与效果日志；单条用户消息最多 8,000 字；对话展示最多保留最近 200 条。
+
+### 运行架构（S11，rig-harness）
+
+```text
+助手页 AgentPage ──IPC──▶ src-tauri（agent.rs / agent_process.rs）
+                              │  启动 / 监督 chronote-agent.exe；本机回环工具网关（127.0.0.1 随机端口，Bearer Token）
+                              ▼
+                       chronote-agent.exe（独立 headless 进程，不依赖 Tauri / 不直接访问 SQLite）
+                         rig-harness 0.47.1：HeadlessPlugins + RigHarnessPlugins
+                         rig-ecs 内核（回合 / 工具调用 / 会话日志恢复 / 重试）
+                         rig-basics CompactionPlugin + EffectLogPlugin
+                         rig-memory DirStore（数据目录 agent/sessions）
+                              │  模型请求（OpenAI 兼容 Chat Completions / Anthropic Messages，流式）
+                              ▼
+                         用户配置的模型端点
+                              │
+                              ▼  工具调用经回环 POST /tool 交回应用壳
+                       src-tauri tools.rs（同一套 22 工具、事务写路径、确认卡片）
+```
+
+- `chronote-agent.exe` 与 `chronote.exe` 同目录（NSIS 安装包打到安装目录根）；按需拉起（未配置模型时不启动进程），退出 / 清空会话时回收；父进程退出后 stdin 管道关闭，助手进程自行退出。
+- 模型配置（提供方 / Base URL / 模型 / API Key）由应用壳通过子进程环境变量传入；OpenAI 兼容提供方固定走 `/chat/completions`（不默认切 Responses API），Anthropic 走 `/messages` 并在自定义模型上设置 `max_tokens = 4096`。
+- 工具清单由应用壳 `GET /tools` 提供，助手进程动态注册成 rig 工具；每次工具执行 `POST /tool` 回到应用壳 `tools::execute_tool(..., "assistant")`，因此 22 个工具的校验、SQLite 事务、快照刷新与高风险确认卡片语义与 S9 完全一致。
+- 流式文字与活动事件由助手进程 `POST /event` 回应用壳网关，再转为 Tauri 事件 `agent-activity` / `agent-stream` 给前端；前端仍然零网络。
+- 助手进程日志：`<数据目录>/agent/agent.log`；rig 会话与 scratch：`<数据目录>/agent/sessions/`、`<数据目录>/agent/rig/`；清空对话会停进程并删除整个 `agent/` 目录。
 
 ### 与模型共享的数据
 
@@ -82,7 +107,7 @@
 
 ## 3. 共享工具层（22 个工具）
 
-工具定义在 `src-tauri/src/tools.rs`，内置助手与 MCP 的 `tools/list` 使用同一份清单；写操作复用与 IPC 命令相同的写路径（`Db` 锁 → `BEGIN IMMEDIATE` 事务 → 成功后才替换快照 → 广播 `workspace-changed` 让主窗口即时刷新；失败时快照不动）。
+工具定义在 `src-tauri/src/tools.rs`，内置助手（经工具网关）与 MCP 的 `tools/list` 使用同一份清单；写操作复用与 IPC 命令相同的写路径（`Db` 锁 → `BEGIN IMMEDIATE` 事务 → 成功后才替换快照 → 广播 `workspace-changed` 让主窗口即时刷新；失败时快照不动）。
 
 ### 只读（7）
 
@@ -141,9 +166,9 @@ Agent 相关设置全部在既有 `meta` 表中，**不进入完整备份**（�
 | `agent_base_url` | 模型端点基础地址（默认不落库，按提供方回退默认值） |
 | `agent_model` | 模型名 |
 | `agent_api_key` | API Key 明文（仅本机库；界面只回显尾号提示） |
-| `agent_session` | 助手对话与提供方上下文 JSON（v1 单会话） |
+| `agent_session` | 助手界面展示记录 JSON（v1 单会话；模型原始上下文由 rig-memory `DirStore` 保存于数据目录 `agent/sessions/`） |
 | `mcp_enabled` / `mcp_port` / `mcp_token` | 本地 MCP 开关、端口与 Bearer Token |
 
-数据目录下的 `mcp.json` 含本机端点与 Token，供 stdio 桥读取；停用 MCP 时删除。不要把它或 Token 分享给不可信程序。测试或便携场景可用环境变量 `CHRONOTE_DATA_DIR` 指定独立数据目录（同时影响 `mcp.json` 位置），自动化测试一律使用独立临时目录，不触碰 `%LOCALAPPDATA%\com.chronote.app\`。
+数据目录下的 `mcp.json` 含本机端点与 Token，供 stdio 桥读取；停用 MCP 时删除。不要把它或 Token 分享给不可信程序。`agent/` 子目录含助手进程日志、rig 会话日志与 scratch（不含模型 API Key）；`chronote-agent` 与工具网关每次启动使用新的 64 位十六进制 Bearer Token，只监听 `127.0.0.1` 随机端口。测试或便携场景可用环境变量 `CHRONOTE_DATA_DIR` 指定独立数据目录（同时影响 `mcp.json` 与 `agent/` 位置），自动化测试一律使用独立临时目录，不触碰 `%LOCALAPPDATA%\com.chronote.app\`。
 
 更完整的威胁模型见 [SECURITY.md](../SECURITY.md)。

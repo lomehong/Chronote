@@ -1,0 +1,5 @@
+# rig-harness 0.47.1 要求 Rust 1.97.1+；本机与 atoll 同用 1.98.1，CI 的 dtolnay/rust-toolchain 与此保持一致。
+[toolchain]
+channel = "1.98.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

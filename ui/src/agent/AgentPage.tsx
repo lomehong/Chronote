@@ -53,6 +53,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [activity, setActivity] = useState<string | null>(null);
+  const [streamText, setStreamText] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -88,7 +89,21 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     track(
       listen<string>("agent-activity", (event) => {
         if (typeof event.payload === "string" && event.payload.trim() !== "") {
+          if (event.payload.startsWith("调用工具：")) setStreamText("");
           setActivity(event.payload);
+        }
+      }),
+    );
+    track(
+      listen<{ kind?: unknown; text?: unknown }>("agent-stream", (event) => {
+        const payload = event.payload;
+        if (
+          payload &&
+          payload.kind === "delta" &&
+          typeof payload.text === "string" &&
+          payload.text !== ""
+        ) {
+          setStreamText((cur) => cur + payload.text);
         }
       }),
     );
@@ -117,7 +132,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messageCount, busy, activity]);
+  }, [messageCount, busy, activity, streamText]);
 
   const send = async (): Promise<void> => {
     if (busy || !state?.configured) return;
@@ -126,6 +141,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     setBusy(true);
     setNotice(null);
     setActivity("正在思考…");
+    setStreamText("");
     setDraft("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     try {
@@ -139,6 +155,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     } finally {
       setBusy(false);
       setActivity(null);
+      setStreamText("");
     }
   };
 
@@ -253,6 +270,15 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
               ) : (
                 state.messages.map((message) => <MessageRow key={message.id} message={message} />)
               )}
+              {busy && streamText !== "" ? (
+                <div
+                  className="agent-msg agent-msg--assistant"
+                  data-role="assistant-stream"
+                  aria-live="polite"
+                >
+                  <div className="agent-bubble">{streamText}</div>
+                </div>
+              ) : null}
               {busy ? (
                 <div className="agent-thinking" role="status" aria-live="polite" data-agent-activity>
                   <span className="spinner" aria-hidden="true" />

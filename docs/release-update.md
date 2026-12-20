@@ -50,12 +50,13 @@
 4. 工作流会：
    - 运行前端 `npm ci / check / build`；
    - 运行 `cargo fmt --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2`、结构守卫；
-   - 执行 `npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches`（带上签名 secrets；`CARGO_BUILD_JOBS=2`）；
+   - 先 `cargo build --release -p chronote-agent --jobs 2`（构建 rig-harness 助手进程），用 `cargo metadata` 取 target 目录并把 `chronote-agent.exe` 拷到 `src-tauri/binaries/`；
+   - 执行 `npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches --config src-tauri/tauri.bundle.conf.json`（带上签名 secrets；`CARGO_BUILD_JOBS=2`；`tauri.bundle.conf.json` 把 `chronote-agent.exe` 作为资源装到安装目录根）；
    - 产物：`target/release/bundle/nsis/Chronote_<version>_x64-setup.exe` 与同名 `.sig`；
    - 用 `scripts/make-latest-json.mjs` 生成 `latest.json`（`windows-x86_64`：`signature` + `url` 指向该 tag 的 release 资产）；
    - 用 `softprops/action-gh-release@v2` 创建/更新**正式发布**的 GitHub Release，上传安装包、`.sig` 与 `latest.json`。
 
-> `--ignore-version-mismatches` 用于跳过 Tauri CLI 对 JS 包与 Rust crate 小版本差的拦截（`@tauri-apps/api` 为最新 2.x，而 Rust `tauri` 与 `tauri-plugin-dialog` 因 rustc 1.93 兼容性固定在当前版本；构建产物不受影响）。
+> `--ignore-version-mismatches` 用于跳过 Tauri CLI 对 JS 包与 Rust crate 小版本差的拦截（Rust `tauri` / `tauri-plugin-dialog` 固定在当前验证过的版本；构建产物不受影响）。Rust 工具链为 `1.98.1`（见 `rust-toolchain.toml`）。
 
 ### 发布后
 
@@ -91,18 +92,23 @@
 # 1) 构建前端
 npm --prefix ui ci
 npm --prefix ui run build
-# 2) 带 updater 签名构建 NSIS（需要本机私钥；CARGO_BUILD_JOBS=2 控制并发）
+# 2) 构建助手进程（rig-harness）并放到打包资源目录（CARGO_BUILD_JOBS=2 控制并发）
 $env:CARGO_BUILD_JOBS = "2"
+cargo build --release -p chronote-agent --jobs 2
+$targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+New-Item -ItemType Directory -Force -Path src-tauri\binaries | Out-Null
+Copy-Item -LiteralPath (Join-Path $targetDir "release\chronote-agent.exe") -Destination src-tauri\binaries\chronote-agent.exe -Force
+# 3) 带 updater 签名构建 NSIS（需要本机私钥）
 $env:TAURI_SIGNING_PRIVATE_KEY = "$env:USERPROFILE\.tauri\chronote.key"
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches
-# 3) 生成 latest.json（按实际 tag / 资产名替换）
+npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches --config src-tauri/tauri.bundle.conf.json
+# 4) 生成 latest.json（按实际 tag / 资产名替换）
 node scripts/make-latest-json.mjs --version 0.1.0 --tag v0.1.0 `
   --sig "C:\Users\<你>\.cargo\shared-target\release\bundle\nsis\Chronote_0.1.0_x64-setup.exe.sig" `
   --asset Chronote_0.1.0_x64-setup.exe --notes "时简 Chronote v0.1.0" --out latest.json
 ```
 
-- 不带 `TAURI_SIGNING_PRIVATE_KEY` 的 `cargo build -p chronote --features custom-protocol --jobs 2` 仍可用于本地调试（不生成安装包 / 更新签名）；`tauri build` 开启 `createUpdaterArtifacts` 后必须提供签名私钥。
+- 不带 `TAURI_SIGNING_PRIVATE_KEY` 的 `cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --jobs 2` 仍可用于本地调试（不生成安装包 / 更新签名；两个 exe 同目录即可运行）；`tauri build` 开启 `createUpdaterArtifacts` 后必须提供签名私钥，且安装包打包需要 `src-tauri/binaries/chronote-agent.exe`（`src-tauri/build.rs` 会尝试从 target 自动补一份，缺失时仅 warning；正式发布前由上面步骤保证）。
 - `scripts/verify-release-version.mjs <tag>` 校验 tag 与三处版本号一致；`scripts/make-latest-json.mjs` 只依赖 Node 标准库。
 - 生成 `latest.json` 需把其中的 `url` 对应的安装包与 `latest.json` 一起上传到同一 tag 的 GitHub Release（工作流已自动完成）。
 
@@ -119,3 +125,4 @@ node scripts/make-latest-json.mjs --version 0.1.0 --tag v0.1.0 `
 | Release workflow 报缺少签名 | 未设置 GitHub secret `TAURI_SIGNING_PRIVATE_KEY` |
 | 安装前被中止并提示未保存修改 | 主窗口有未保存的任务详情或笔记草稿，保存或放弃后重新检查更新即可 |
 | 想测试自动更新但不想发版 | 使用 debug 构建 + `CHRONOTE_UPDATE_ENDPOINT` 指向本地 mock `latest.json`（可参考 S10 验收记录中的假安装器与签名流程） |
+| 内置助手发送消息时报「找不到助手进程 chronote-agent.exe」 | 本地调试请先构建 `cargo build -p chronote-agent --jobs 2` 使两个 exe 同目录（`src-tauri/build.rs` 也会从 target 尝试补到 `src-tauri/binaries/`）；安装版请确认 `chronote-agent.exe` 与 `chronote.exe` 同在安装目录根（`tauri.bundle.conf.json` 负责打包） |

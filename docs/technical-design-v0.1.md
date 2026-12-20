@@ -933,3 +933,69 @@ chronote-storage（Db 事务 + 快照） → chronote-core（投影 / 校验 / �
 - 前端：`updates.test.mjs` 4 项（字节格式化、进度夹取、忙碌状态、各阶段文案）+ contract 新增 `UpdateStatus` 字段集合 1 项；总计 59 项通过。
 - 真机 E2E：22 / 22 断言通过（本地 mock 更新源 + 用项目私钥签名的假安装器 exe + `CHRONOTE_DATA_DIR` 隔离）：自动检查 → 进度提示（截图）→ 下载 → 签名通过 → 保存协调 → passive `/P /R /UPDATE` 启动安装器 → 应用退出、安装器写入参数；错误签名被拒绝、应用继续运行、自动错误不弹主窗口、设置显示错误；手动检查最新版、自动更新开关关闭重启持久化；有未保存任务详情时安装前弹保存三选，取消后不安装、不丢草稿。
 - 未验：真实 GitHub Release 的端到端在线升级（尚未发布任何 Release；需所有者配置 secret 并打新版本 tag）；真实 NSIS 安装器覆盖安装并重启新版本（本地仅验证批量产物与参数，不把安装器实际安装到测试机）；GitHub Actions Release workflow 云端首次运行；6 小时周期循环的长期运行；非 Windows 平台（产品仅 Windows 10 / 11 x64）。
+
+## 18. S11 扩展：rig-harness 助手运行时（2026-12-20）
+
+> 背景：所有者希望引入 harness 框架增强内置 Agent，并指明参考 `atoll` 项目的 `rig-harness` 用法。`rig-harness` 是 Bevy/ECS 终端编码 Agent 运行时，不能直接嵌进 Tauri 事件循环；参照 `atoll-mind` 的成熟做法，采用**独立 headless 助手进程 + 本机回环 HTTP 桥**。`docs/product-design-v0.1.md` 未修改；实现记录见 `docs/agent-integration.md`、验收见 `docs/reports/S11-harness-runtime.md`。
+
+### 18.1 选型与约束
+
+- 新增 workspace 成员 `crates/chronote-agent`（bin `chronote-agent.exe`），不依赖 Tauri、不直接访问 SQLite；工具执行仍全部回到应用壳。
+- 依赖在根 `Cargo.toml` 的 `[workspace.dependencies]` 精确锁版（与 `atoll` 一致）：`rig-ecs = "=0.47.1"`、`rig-harness = "=0.47.1"`、`rig-basics = { version = "=0.47.1", default-features = false }`、`rig-memory = "=0.47.1"`（`features = ["fs"]`）、`rig-core = { version = "=0.47.1", default-features = false }`、`bevy_app = "=0.20.1"`、`bevy_ecs = "=0.20.1"`；另加 `tiny_http = "0.12"`。升级 Rig / Bevy = 显式动作：改根清单 + 跑全量测试。
+- 工具链升级到 **Rust 1.98.1**（`rust-toolchain.toml` 与 CI / Release workflow 同步；`rig-harness 0.47.1` 要求 ≥ 1.97.1）。新工具链 clippy 的 `question_mark` 提示在 `src-tauri/src/mcp.rs` 顺手修正。
+- 全仓仍无 `unsafe`、非测试无 `unwrap` / `expect`；`ui/src` 零网络；capabilities 未新增权限（回环端口只在 Rust 侧）。
+
+### 18.2 进程边界与协议
+
+```text
+ui AgentPage ──IPC──▶ src-tauri agent.rs / agent_process.rs
+                         │ 按需 spawn chronote-agent.exe（配置 env：数据目录 / 模型 / 网关地址与 Token）
+                         │ 本机工具网关：GET /tools、POST /tool、POST /event、GET /health（127.0.0.1 随机端口 + Bearer Token）
+                         ▼
+                 chronote-agent.exe（HeadlessPlugins + RigHarnessPlugins）
+                   ├─ 回环接口：POST /say（阻塞等待本回合结果）、GET /health
+                   ├─ rig-ecs：根助手实体 chronote-assistant、回合/工具调用/重试、会话日志
+                   ├─ rig-basics：CompactionPlugin（上下文压缩）、EffectLogPlugin（效果日志）
+                   ├─ rig-memory：DirStore 落盘 <dataDir>/agent/sessions
+                   └─ 动态远端工具：GET /tools 拉清单；调用经 POST /tool 回应用壳
+```
+
+- 握手：助手进程绑定端口后先向 stdout 打印一行 `{"port":<port>,"token":"<64 位 hex>"}`；应用壳 20 秒超时读取并校验 Token；之后 stdout 输出排空到 `<dataDir>/agent/agent.log`，stderr 直接追加同一日志。
+- 进程看护：应用壳 `CHRONOTE_AGENT_PARENT_PIPE=1` 时助手进程后台线程读 stdin；父进程退出关闭管道 → 助手进程 `exit(0)`，不留孤儿。应用主窗口销毁时 `agent_process::stop` 先 kill + wait 子进程；助手按需启动（未配置模型时不启动）。
+- 配置变化：`agent_settings_set` 停掉旧进程；提供方 / Base URL / 模型变化时同时清理 `<dataDir>/agent/` 与 `meta.agent_session`；只换 API Key 保留会话。清空对话停进程、删 `agent/`、清 `meta.agent_session`。
+- 安全：工具网关与助手回环接口都只监听 `127.0.0.1` 随机端口，每次启动生成新的 64 位十六进制 Token，所有请求校验 `Authorization: Bearer`；模型 API Key 只经子进程环境变量传入，不落日志。
+
+### 18.3 助手进程（`crates/chronote-agent`）
+
+| 模块 | 职责 |
+| --- | --- |
+| `main.rs` | 读配置 → 绑回环端口并打印握手 → `App::new()` + `Front`（terminal/headless）+ `RigHome(<dataDir>/agent/rig)` + `HeadlessPlugins + RigHarnessPlugins` + `ChronoteAgentPlugin`；移除 `ExitWhenUnread`、spawn `KeepRunning`、`rig_harness::run(app)` |
+| `config.rs` | 环境变量解析与校验（网关必须 loopback、Token ≥16、Base URL http/https）；`build_models`：Anthropic 用 `ConnectOptions`（自定义模型补 `max_output_tokens = 4096`）；OpenAI 兼容用自定义 `Provide` 闭包强制 `OpenAIConfig::with_route(Route::Chat)` + 用户 Base URL（保持 `/chat/completions`，不默认切 Responses API），自定义模型插入 `ModelSpec::new(provider_id, model).with_tools(true)` |
+| `remote_tools.rs` | `GET /tools` 拉清单并校验对象 schema；每个工具用 `DynamicTool::new(...).with_annotations(read_only)` + `WorldToolsExt::spawn_tool` 注册；工具回调经 `rig_harness::prelude::blocking` 同步调用应用壳 `POST /tool`（600 秒超时覆盖高危确认等待）；工具结果摘要 `tool_preview` |
+| `runtime.rs` | `ChronoteAgentPlugin`：共享 HTTP 队列与 `Wake` 唤醒；在 `SessionPlugin::finish` 恢复会话前（Plugin::build）原地注入 `Models` 与 `SessionStore(DirStore)`，确保恢复后的助手可重新连上模型；`CompactionPlugin` + `EffectLogPlugin`；`Startup`：注册工具、确保 `AgentId("chronote-assistant")` 存在（恢复或 `spawn_root`）、插入 `SystemPrompt` / `ToolAccess::all()` 并 `connect_agent`；`Update`（`AgentLoop` 前）：排空 `/say` 队列触发 `Deliver(Incoming, Steer, literal)`、刷新日期；`Update`（`AgentLoop` 后）：把 `StreamDelta::Text` 推成 `delta` 事件、`ToolRequest` 新增推 `调用工具：<名>` 活动；`PostUpdate`：收集工具 `Outcome` 结果摘要、扫描会话新增 assistant 文本、以 `Added<Settled>` + `TurnOutcome` 收尾并回传展示条目 |
+| `bridge.rs` | `tiny_http` 回环服务（`/say` 最大 8,000 字、600 秒等待、`/health`）；`HttpShared` 队列 + `Wake`；`EventSink` 后台线程把 `activity` / `delta` POST 回应用壳 `/event` |
+| `prompt.rs` | 系统提示：角色、当天本地日期、先查再改、修改前确认对象、修改后验证、相对日期换算、并行只读、拒绝不重试、含糊先澄清、简洁纯文本；日期跨天由 `refresh_prompt_date` 更新 |
+
+- 会话恢复：预插入 `SessionStore(Arc<DirStore>)` 后 rig-harness `SessionPlugin::finish` 走 `open_session`，恢复 `chronote-assistant` 的 `Conversation`；`setup_agent` 按 `AgentId` 找实体并重注提示 / 工具授权 / 模型连接。工具定义与提示词不依赖会话保存值。
+- 回合收尾：`finalize_turn` 将 `TurnOutcome::Answered`（补漏最终文本）、`Failed(why)`（错误条目）、`Stopped` 转成展示条目 `{role,text,tool_name?}` 经 `/say` 返回；应用壳再追加到 `meta.agent_session`，沿用现有 `AgentUiState` 契约。
+
+### 18.4 应用壳（Tauri）
+
+- `agent_process.rs`：工具网关（`tiny_http`，127.0.0.1 随机端口；`GET /tools` 序列化 `tool_defs()` + `is_read_only`；`POST /tool` 调用 `execute_tool(app, name, args, "assistant")`；`POST /event` 把 `activity` 映射为既有 `agent-activity`，并广播 `agent-stream`）；子进程托管（`ensure_started` 复用存活进程、20 秒握手超时、失败清理；Windows `CREATE_NO_WINDOW` 无控制台窗口；stdout 排空）；`send_message`（POST `/say`，600 秒超时）；`stop` / `clear_sessions` / `restart_on_settings_changed`。
+- `agent.rs`：删除旧的 8 轮工具循环与模型调用循环（`agent_test_connection` 仍直接发最小探针）；`agent_send_message` 校验后调 `agent_process::send_message`，把返回条目与用户消息追加到 `meta.agent_session` 并返回状态；配置 / 清空命令负责停进程与会话清理。`State` 增加 `agent: Mutex<AgentRuntime>`；`lib.rs` setup 调 `agent_process::init`，主窗口销毁时 `stop`。
+- 前端 `AgentPage.tsx`：监听 `agent-stream` 的 `delta` 累计临时回复气泡 `[data-role="assistant-stream"]`；收到 `调用工具：…` 活动时清空增量缓冲；回合结束 / 出错在 `finally` 清空；其余消息 / 工具轨迹 / 确认卡片 / 契约不变。
+- 打包：`src-tauri/build.rs` 在缺少 `src-tauri/binaries/chronote-agent.exe` 时尝试从 target 的 release/debug 拷贝（仅 warning，不阻断普通编译）；`src-tauri/tauri.bundle.conf.json` 把 `binaries/chronote-agent.exe` 作为资源装到安装目录根；`tauri.conf.json` 主配置不动。`.gitignore` 忽略 `src-tauri/binaries/`。
+
+### 18.5 构建、CI 与发布
+
+- `rust-toolchain.toml` 固定 `channel = "1.98.1"` + clippy / rustfmt；CI 与 Release workflow 的 `dtolnay/rust-toolchain` 同步 1.98.1。
+- CI：clippy / test 覆盖整个 workspace（含 `chronote-agent` 8 项单测）；构建步骤先 `cargo build -p chronote-agent --jobs 2` 再 `cargo build -p chronote --features custom-protocol --jobs 2`。
+- Release workflow：签名 NSIS 构建前先 `cargo build --release -p chronote-agent --jobs 2`，用 `cargo metadata` 取 target 目录把 `chronote-agent.exe` 拷到 `src-tauri/binaries/`，再 `npx --prefix ui tauri build --bundles nsis --features custom-protocol --ci --ignore-version-mismatches --config src-tauri/tauri.bundle.conf.json`；安装包包含 `chronote.exe` + `chronote-agent.exe`。
+- 本地调试：`cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --jobs 2`（或分别构建；两个 exe 同目录）；只构建 `chronote` 时助手进程缺失会在发送消息时返回明确错误并提示构建 `chronote-agent`。
+
+### 18.6 测试与未验
+
+- Rust 单测：`chronote-agent` 8 项（提示词、配置 / 回环校验 / 模型引用 / 模型连接、工具摘要、流式文本拼接 / 截断）；`chronote` 8 项（含 `AgentEntry` 解析）；全 workspace **130 通过 + 1 忽略**。
+- 前端单测：**60 项**通过（含并发设置窗口测试 1 项；S11 未新增前端单测，流式由真机 E2E 覆盖）。
+- 真机 E2E（debug exe + 临时 `CHRONOTE_DATA_DIR` + mock OpenAI SSE 模型端点；WebView2 CDP）：**21 / 21 断言通过**——设置保存、进入助手页、`create_task` 流式回复（临时流式气泡出现）、工具轨迹、SQLite 中任务与计划日期、22 工具清单、`trash_task` 主窗口确认卡片 → 允许、回收站软删、展示记录与 rig `DirStore` 落盘、重启应用后展示与模型上下文均恢复、经界面「清空对话」清空展示并停进程 / 删会话目录。另独立验证 Anthropic mock SSE（`/v1/messages`、`x-api-key`、`anthropic-version`、tool_use 输入流）通过。
+- 未验：真实厂商模型端点（OpenAI / Anthropic）在线调用、上下文压缩在长对话真机上的触发、效果日志内容抽查、真实 NSIS 安装包安装后助手进程随包运行；见 `docs/reports/S11-harness-runtime.md`。

@@ -1,0 +1,546 @@
+//! 助手进程（chronote-agent，rig-harness）的应用壳侧：
+//! - 本机回环工具网关：`GET /tools`、`POST /tool`（复用 `tools::execute_tool` 与确认卡片）、`POST /event`；
+//! - 进程托管：按需拉起 `chronote-agent.exe`、读取 stdout 第一行握手（端口 + Token）、退出时回收；
+//! - 对话请求转发：`POST /say` 等待本回合结果，返回展示条目。
+//!
+//! 所有监听都只在 127.0.0.1 随机端口；每次启动生成新 Token；前端不直接访问这些端口。
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+use crate::agent::load_provider_settings;
+use crate::error::IpcError;
+use crate::mcp::generate_token;
+use crate::state::AppState;
+use crate::tools::{execute_tool, is_read_only, tool_defs};
+
+const AGENT_EXE_NAME: &str = "chronote-agent.exe";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+const SAY_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Debug)]
+pub struct GatewayInfo {
+    pub url: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AgentEndpoint {
+    pub url: String,
+    pub token: String,
+}
+
+pub struct AgentChild {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+#[derive(Default)]
+pub struct AgentRuntime {
+    pub gateway: Option<GatewayInfo>,
+    pub child: Option<AgentChild>,
+    pub endpoint: Option<AgentEndpoint>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentEntry {
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+}
+
+fn gateway_error(message: impl Into<String>) -> IpcError {
+    IpcError {
+        code: "agent_error",
+        message: message.into(),
+        field: None,
+        rule: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 应用壳侧工具网关
+// ---------------------------------------------------------------------------
+
+/// 启动工具网关（失败不阻塞应用启动：记日志，助手命令会返回明确错误）。
+pub fn init(app: &AppHandle) {
+    let token = generate_token();
+    let server = match Server::http("127.0.0.1:0") {
+        Ok(server) => server,
+        Err(error) => {
+            eprintln!("[chronote] 助手工具网关监听失败：{error}");
+            return;
+        }
+    };
+    let tiny_http::ListenAddr::IP(addr) = server.server_addr();
+    let url = format!("http://127.0.0.1:{}", addr.port());
+    {
+        let state = app.state::<AppState>();
+        match state.agent.lock() {
+            Ok(mut runtime) => {
+                runtime.gateway = Some(GatewayInfo {
+                    url: url.clone(),
+                    token: token.clone(),
+                });
+            }
+            Err(_) => {
+                eprintln!("[chronote] 助手运行态不可用，工具网关未登记");
+                return;
+            }
+        };
+    }
+    let app_thread = app.clone();
+    let token_thread = token;
+    let spawned = std::thread::Builder::new()
+        .name("chronote-agent-gateway".to_string())
+        .spawn(move || {
+            for request in server.incoming_requests() {
+                let app_conn = app_thread.clone();
+                let token_conn = token_thread.clone();
+                let _ = std::thread::Builder::new()
+                    .name("chronote-agent-gw-req".to_string())
+                    .spawn(move || handle_gateway_request(request, &app_conn, &token_conn));
+            }
+        });
+    if spawned.is_err() {
+        eprintln!("[chronote] 无法启动助手工具网关线程");
+    }
+}
+
+fn gateway_authorized(request: &Request, token: &str) -> bool {
+    let expected = format!("Bearer {token}");
+    request
+        .headers()
+        .iter()
+        .any(|header| header.field.equiv("Authorization") && header.value.as_str() == expected)
+}
+
+fn respond_gateway_json(request: Request, status: u16, value: &Value) {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "{\"ok\":false}".to_string());
+    let mut response = Response::from_string(text).with_status_code(StatusCode(status));
+    if let Ok(header) = Header::from_bytes("Content-Type", "application/json; charset=utf-8") {
+        response = response.with_header(header);
+    }
+    let _ = request.respond(response);
+}
+
+fn handle_gateway_request(mut request: Request, app: &AppHandle, token: &str) {
+    let path = request
+        .url()
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let method = request.method().clone();
+    if !gateway_authorized(&request, token) {
+        respond_gateway_json(
+            request,
+            401,
+            &json!({ "ok": false, "error": "未授权的请求" }),
+        );
+        return;
+    }
+    match (method, path.as_str()) {
+        (Method::Get, "/health") => {
+            respond_gateway_json(request, 200, &json!({ "ok": true }));
+        }
+        (Method::Get, "/tools") => {
+            let tools: Vec<Value> = tool_defs()
+                .iter()
+                .map(|def| {
+                    json!({
+                        "name": def.name,
+                        "description": def.description,
+                        "input_schema": def.input_schema,
+                        "read_only": is_read_only(def.name),
+                    })
+                })
+                .collect();
+            respond_gateway_json(request, 200, &json!({ "tools": tools }));
+        }
+        (Method::Post, "/tool") => {
+            let mut body = String::new();
+            if let Err(error) = request.as_reader().read_to_string(&mut body) {
+                respond_gateway_json(
+                    request,
+                    400,
+                    &json!({ "ok": false, "error": format!("读取请求失败：{error}") }),
+                );
+                return;
+            }
+            let value = match serde_json::from_str::<Value>(&body) {
+                Ok(value) => value,
+                Err(error) => {
+                    respond_gateway_json(
+                        request,
+                        400,
+                        &json!({ "ok": false, "error": format!("请求不是合法 JSON：{error}") }),
+                    );
+                    return;
+                }
+            };
+            let Some(name) = value.get("name").and_then(Value::as_str) else {
+                respond_gateway_json(
+                    request,
+                    400,
+                    &json!({ "ok": false, "error": "缺少工具名称" }),
+                );
+                return;
+            };
+            let args = value.get("args").cloned().unwrap_or_else(|| json!({}));
+            match execute_tool(app, name, &args, "assistant") {
+                Ok(result) => {
+                    respond_gateway_json(request, 200, &json!({ "ok": true, "result": result }));
+                }
+                Err(error) => {
+                    respond_gateway_json(
+                        request,
+                        200,
+                        &json!({ "ok": false, "error": error.message }),
+                    );
+                }
+            }
+        }
+        (Method::Post, "/event") => {
+            let mut body = String::new();
+            if let Err(error) = request.as_reader().read_to_string(&mut body) {
+                respond_gateway_json(
+                    request,
+                    400,
+                    &json!({ "ok": false, "error": format!("读取请求失败：{error}") }),
+                );
+                return;
+            }
+            let value = match serde_json::from_str::<Value>(&body) {
+                Ok(value) => value,
+                Err(error) => {
+                    respond_gateway_json(
+                        request,
+                        400,
+                        &json!({ "ok": false, "error": format!("事件不是合法 JSON：{error}") }),
+                    );
+                    return;
+                }
+            };
+            if value.get("kind").and_then(Value::as_str) == Some("activity") {
+                if let Some(text) = value.get("text").and_then(Value::as_str) {
+                    let _ = app.emit("agent-activity", text.to_string());
+                }
+            }
+            let _ = app.emit("agent-stream", value);
+            respond_gateway_json(request, 200, &json!({ "ok": true }));
+        }
+        _ => {
+            respond_gateway_json(request, 404, &json!({ "ok": false, "error": "未找到接口" }));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 助手进程托管
+// ---------------------------------------------------------------------------
+
+fn agent_data_dir(app: &AppHandle) -> PathBuf {
+    app.state::<AppState>().data_dir.join("agent")
+}
+
+fn remove_agent_sessions(app: &AppHandle) {
+    let dir = agent_data_dir(app);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!("[chronote] 清理助手会话目录失败：{error}"),
+    }
+}
+
+/// 停掉助手进程（若在运行）；保留工具网关。可重复调用。
+pub fn stop(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let child = match state.agent.lock() {
+        Ok(mut runtime) => {
+            runtime.endpoint = None;
+            runtime.child.take()
+        }
+        Err(_) => None,
+    };
+    if let Some(mut child) = child {
+        drop(child.stdin.take());
+        let _ = child.child.kill();
+        let _ = child.child.wait();
+    }
+}
+
+/// 清空助手对话：停进程并删除助手会话目录（下次启动从空会话开始）。
+pub fn clear_sessions(app: &AppHandle) {
+    stop(app);
+    remove_agent_sessions(app);
+}
+
+/// 设置变化：停进程；若影响会话上下文（提供方 / Base URL / 模型变化或清空），一并清会话目录。
+pub fn restart_on_settings_changed(app: &AppHandle, reset_sessions: bool) {
+    stop(app);
+    if reset_sessions {
+        remove_agent_sessions(app);
+    }
+}
+
+fn agent_exe_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CHRONOTE_AGENT_EXE") {
+        let path = PathBuf::from(path);
+        if !path.as_os_str().is_empty() && path.is_file() {
+            return Some(path);
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|dir| dir.join(AGENT_EXE_NAME)))
+        .filter(|path| path.is_file())
+}
+
+fn child_alive(child: &mut AgentChild) -> bool {
+    matches!(child.child.try_wait(), Ok(None))
+}
+
+#[derive(Deserialize)]
+struct Handshake {
+    port: u16,
+    token: String,
+}
+
+fn spawn_agent_process(
+    app: &AppHandle,
+    settings: &crate::agent::ProviderSettings,
+    gateway: &GatewayInfo,
+) -> Result<(AgentChild, AgentEndpoint), IpcError> {
+    let exe = agent_exe_path().ok_or_else(|| {
+        gateway_error(format!(
+            "找不到助手进程 {AGENT_EXE_NAME}（请先构建 chronote-agent，或确认安装包完整）"
+        ))
+    })?;
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    let log_dir = data_dir.join("agent");
+    if let Err(error) = std::fs::create_dir_all(&log_dir) {
+        return Err(gateway_error(format!("无法创建助手数据目录：{error}")));
+    }
+    let log_path = log_dir.join("agent.log");
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| gateway_error(format!("无法打开助手日志文件：{e}")))?;
+
+    let mut command = Command::new(&exe);
+    command
+        .env("CHRONOTE_DATA_DIR", &data_dir)
+        .env("CHRONOTE_AGENT_GATEWAY", &gateway.url)
+        .env("CHRONOTE_AGENT_GATEWAY_TOKEN", &gateway.token)
+        .env("CHRONOTE_AGENT_PROVIDER", &settings.provider)
+        .env("CHRONOTE_AGENT_BASE_URL", &settings.base_url)
+        .env("CHRONOTE_AGENT_MODEL", &settings.model)
+        .env("CHRONOTE_AGENT_API_KEY", &settings.api_key)
+        .env("CHRONOTE_AGENT_PARENT_PIPE", "1")
+        .env("RIG_SESSION", "chronote")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(log_file));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| gateway_error(format!("无法启动助手进程 {}：{e}", exe.display())))?;
+    let stdin = child.stdin.take();
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(gateway_error("无法取得助手进程标准输出"));
+    };
+
+    // 读取 stdout 第一行握手；带超时避免进程卡死时界面一直等待。
+    let (tx, rx) =
+        mpsc::channel::<Result<(BufReader<std::process::ChildStdout>, String), String>>();
+    let _ = std::thread::Builder::new()
+        .name("chronote-agent-handshake".to_string())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(Err("助手进程未输出握手信息就退出".to_string()));
+                }
+                Ok(_) => {
+                    let _ = tx.send(Ok((reader, line)));
+                }
+                Err(error) => {
+                    let _ = tx.send(Err(format!("读取助手握手失败：{error}")));
+                }
+            }
+        });
+    let handshake_result = match rx.recv_timeout(HANDSHAKE_TIMEOUT) {
+        Ok(result) => result,
+        Err(_) => Err("启动助手进程超时（未收到握手信息）".to_string()),
+    };
+    let (mut reader, line) = match handshake_result {
+        Ok(pair) => pair,
+        Err(message) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(gateway_error(message));
+        }
+    };
+    // 握手之后的 stdout 输出（rig 日志等）持续排空到日志文件，避免管道写满阻塞。
+    let log_path_drain = log_path.clone();
+    let _ = std::thread::Builder::new()
+        .name("chronote-agent-stdout".to_string())
+        .spawn(move || {
+            let Ok(mut log) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path_drain)
+            else {
+                return;
+            };
+            let mut buffer = [0u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = std::io::Write::write_all(&mut log, &buffer[..n]);
+                    }
+                }
+            }
+        });
+    let handshake: Handshake = match serde_json::from_str::<Handshake>(line.trim()) {
+        Ok(handshake) if handshake.token.len() >= 16 => handshake,
+        Ok(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(gateway_error("助手进程握手 Token 不合法"));
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(gateway_error(format!("助手进程握手信息不合法：{error}")));
+        }
+    };
+    let endpoint = AgentEndpoint {
+        url: format!("http://127.0.0.1:{}", handshake.port),
+        token: handshake.token,
+    };
+    Ok((AgentChild { child, stdin }, endpoint))
+}
+
+/// 确保助手进程在运行并返回其回环端点；进程配置不匹配或已退出时重启。
+pub fn ensure_started(app: &AppHandle) -> Result<AgentEndpoint, IpcError> {
+    let settings = {
+        let state = app.state::<AppState>();
+        load_provider_settings(&state)?
+    };
+    if !settings.configured() {
+        return Err(IpcError {
+            code: "agent_not_configured",
+            message: "请先在 设置 → 助手 配置模型、Base URL 与 API Key".to_string(),
+            field: None,
+            rule: None,
+        });
+    }
+    let state = app.state::<AppState>();
+    let mut runtime = state
+        .agent
+        .lock()
+        .map_err(|_| gateway_error("助手运行态暂不可用"))?;
+    let existing_endpoint = runtime.endpoint.clone();
+    if let (Some(child), Some(endpoint)) = (runtime.child.as_mut(), existing_endpoint) {
+        if child_alive(child) {
+            return Ok(endpoint);
+        }
+        runtime.endpoint = None;
+        runtime.child.take();
+    }
+    let gateway = runtime
+        .gateway
+        .clone()
+        .ok_or_else(|| gateway_error("助手工具网关未启动"))?;
+    let (child, endpoint) = spawn_agent_process(app, &settings, &gateway)?;
+    runtime.child = Some(child);
+    runtime.endpoint = Some(endpoint.clone());
+    Ok(endpoint)
+}
+
+fn post_json(
+    url: &str,
+    token: &Option<String>,
+    body: &Value,
+    timeout: Duration,
+) -> Result<(u16, Value), String> {
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("无法初始化本机客户端：{e}"))?;
+    let mut request = client.post(url).json(body);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    let text = response.text().map_err(|e| e.to_string())?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| format!("本机接口响应不是合法 JSON：{e}"))?;
+    Ok((status, value))
+}
+
+/// 发送一条用户消息并等待本回合结束；返回需要展示的条目（按时间顺序）。
+pub fn send_message(app: &AppHandle, text: &str) -> Result<Vec<AgentEntry>, IpcError> {
+    let endpoint = ensure_started(app)?;
+    let url = format!("{}/say", endpoint.url);
+    let body = json!({ "text": text });
+    let outcome = post_json(&url, &Some(endpoint.token.clone()), &body, SAY_TIMEOUT);
+    let (status, value) = match outcome {
+        Ok(pair) => pair,
+        Err(error) => {
+            stop(app);
+            return Err(gateway_error(format!("与助手进程通信失败：{error}")));
+        }
+    };
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        let entries = value.get("entries").cloned().unwrap_or_else(|| json!([]));
+        return serde_json::from_value::<Vec<AgentEntry>>(entries)
+            .map_err(|e| gateway_error(format!("助手返回的展示条目格式不正确：{e}")));
+    }
+    let message = value
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("助手返回错误（HTTP {status}）"));
+    Err(gateway_error(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_agent_entries_defaults_tool_name() {
+        let entries: Vec<AgentEntry> = serde_json::from_value(json!([
+            { "role": "assistant", "text": "好的" },
+            { "role": "tool", "text": "2 条任务", "tool_name": "list_tasks" }
+        ]))
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].tool_name.is_none());
+        assert_eq!(entries[1].tool_name.as_deref(), Some("list_tasks"));
+    }
+}

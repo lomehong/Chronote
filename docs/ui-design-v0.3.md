@@ -521,3 +521,19 @@ AC-37 走查路线：仅键盘完成「新建任务 → 编辑笔记 → 打开�
 ### S10.3 验收记录
 
 **S10 验收记录（2026-12-20）**：见 `docs/reports/S10-online-update.md`——自动化 122 项 Rust 测试（+1 忽略）、59 项前端单测、结构守卫与 clippy 通过；本地签名 NSIS 发布构建成功产出安装包与 `.exe.sig`；真机更新流程走查 **22 / 22 断言通过**（本地 mock 更新源 + 项目私钥签名的假安装器），覆盖自动检查 → 进度提示 → 下载 → 签名校验 → 保存协调 → passive `/P /R /UPDATE` 启动安装器、签名错误拒绝、手动检查最新、自动更新开关持久化、未保存草稿保护。截图：[下载进度提示（深色）](../reports/assets/S10-update-progress.png)、[设置·更新（深色）](../reports/assets/S10-settings-updates.png)。未验：真实 GitHub Release 端到端升级（尚未发版）、真实 NSIS 安装覆盖重启、Release workflow 云端运行、6 小时周期循环。
+
+
+## S11 界面补充：rig-harness 流式助手（2026-12-20）
+
+> 行为与架构见 `docs/agent-integration.md` 与 `docs/technical-design-v0.1.md` §18；验收见 `docs/reports/S11-harness-runtime.md`。
+
+### S11.1 助手页流式回复
+
+- 复用 S9 助手页样式与气泡（`.agent-msg.agent-msg--assistant > .agent-bubble`），不新增控件、不改变布局与令牌。
+- 生成期间后端经 `agent-stream` 事件推送文字增量（`{kind:"delta", text}`）；`AgentPage` 将增量累计为临时流式气泡：`.agent-msg.agent-msg--assistant[data-role="assistant-stream"]`（`aria-live="polite"`，纯文本、保留换行），固定显示在当前消息列表末尾、`agent-thinking` 活动行之前。
+- 收到 `调用工具：<工具名>` 活动事件时清空当前增量缓冲（工具执行后下一次模型回复从新气泡开始）；回合结束（成功或失败）在 `finally` 中清空临时气泡，最终内容以保存后的消息气泡与工具轨迹行展示，避免与持久化消息重复。
+- 既有「正在思考… / 调用工具：工具名」活动行、工具轨迹行、错误气泡与高风险确认 sheet 样式保持不变（仍由 `AgentPage` / `App.tsx` 既有组件渲染）。
+
+### S11.2 验收记录
+
+**S11 验收记录（2026-12-20）**：见 `docs/reports/S11-harness-runtime.md`——全 workspace Rust **130 项通过 + 1 忽略**（其中 chronote-agent 8 项）、前端 **60 项单测**、结构守卫 / clippy / fmt 通过；真机 CDP 走查 **21 / 21 断言通过**，覆盖流式气泡可见、工具轨迹、`trash_task` 确认卡片、重启恢复、清空会话；另独立验证 Anthropic mock 流式工具调用。

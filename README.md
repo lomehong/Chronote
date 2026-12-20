@@ -27,7 +27,7 @@
 - **回收站与设置**：独立设置窗口（数据管理 / 回收站 / 外观 / 关于）；恢复、永久删除（二次确认，只删所选对象及其关联）；浅色 / 深色 / 跟随系统三选并跨窗口即时生效；回收站不会自动清空。
 - **备份与恢复**：完整备份为版本化 JSON + 规范化 SHA-256 校验和；恢复前六步检查（格式 / 版本 / 校验和 / 字段 / 关联完整性 / 数量）；恢复前自动生成恢复前备份，单事务整体替换、不合并；跨窗口保存协调（备份 / 恢复前先完成主窗口未保存编辑）；数据无法打开时不删除原文件，改名保留并进入恢复向导（从备份恢复 / 退出）。
 - **Agent 结合（可选，默认关闭 / 默认离线）**：
-  - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份）；工具调用循环（最多 8 轮）与「测试连接」；接口 / 网络错误如实显示，不伪造成功。
+  - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份）；模型循环由独立的 **rig-harness 0.47.1** headless 助手进程（`chronote-agent.exe`）承担，支持流式文字回复、工具活动提示、会话日志恢复（rig-memory `DirStore`）与上下文压缩；界面展示经 `agent-stream` 事件实时更新，接口 / 网络错误如实显示，不伪造成功。
   - **本地 MCP 接入**：默认关闭；开启后只监听 `127.0.0.1:<port>`，Bearer Token 认证，无状态 Streamable HTTP JSON-RPC（initialize / ping / tools/list / tools/call）；提供 `chronote --mcp-bridge` stdio 桥与可复制的客户端配置；可改端口、重置 Token、停用并立即关闭端口，重启自动恢复上次启用状态。
   - **共享 22 个工具**：7 只读、11 直接写入（任务 / 笔记 / 关联 / 恢复）、4 高风险（任务 / 笔记移入回收站、永久删除）。普通读写直接执行；移入回收站与永久删除（及永久删除校验）在主窗口弹确认卡片，拒绝 / Esc / 遮罩 / 180 秒超时都不执行。详见 [Agent 接入指南](docs/agent-integration.md)。
 - **在线升级（默认开启）**：启动后约 4 秒自动检查（之后每 6 小时）GitHub Releases 最新版本；发现新版本自动下载、用内置公钥校验 minisign 签名、通过既有保存握手协调主窗口未保存编辑，然后以 passive 模式启动 NSIS 安装器（仅进度条、无需点击，`/R` 自动重启新版本）；主窗口右下角显示下载 / 安装进度，自动检查失败不打扰主窗口；设置 → 更新 可关闭自动更新、查看状态 / 版本说明 / 最近检查 / 错误，或手动「检查更新」（同样自动完成下载安装）。签名发布与密钥说明见 [在线升级与发布流程](docs/release-update.md)。
@@ -41,7 +41,8 @@
 | 领域核心（纯逻辑，不依赖 Tauri） | Rust、chrono、serde | `crates/chronote-core` |
 | 存储（SQLite WAL，`BEGIN IMMEDIATE` 事务） | Rust、rusqlite（bundled）、sha2 | `crates/chronote-storage` |
 | 受限 Markdown 渲染 | Rust、pulldown-cmark | `crates/chronote-markdown` |
-| 桌面应用壳（IPC 命令、状态、窗口、对话框、Agent / MCP / 在线升级） | Tauri 2、tauri-plugin-single-instance / opener / dialog、tauri-plugin-updater 2.10.1、reqwest 0.13（blocking + native-tls） | `src-tauri` |
+| 桌面应用壳（IPC 命令、状态、窗口、对话框、Agent 网关 / MCP / 在线升级） | Tauri 2、tauri-plugin-single-instance / opener / dialog、tauri-plugin-updater 2.10.1、reqwest 0.13（blocking + native-tls）、tiny_http | `src-tauri` |
+| 助手运行时（headless，不依赖 Tauri） | Rust、rig-harness / rig-ecs / rig-basics / rig-core / rig-memory 0.47.1、Bevy 0.20.1（无渲染）、tiny_http | `crates/chronote-agent` |
 | 界面 | React 19、TypeScript、Vite（npm） | `ui` |
 
 依赖方向只能自上而下：
@@ -49,7 +50,10 @@
 ```text
 ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-core
                 │                                   ▲
-                └────▶ chronote-markdown            └─（core 不依赖本仓 crate）
+                ├────▶ chronote-markdown            └─（core 不依赖本仓 crate）
+                │  本机回环（127.0.0.1 + Bearer Token）：工具网关 / 事件
+                ▼
+        chronote-agent.exe（rig-harness headless，不依赖 Tauri / 不直接访问 SQLite）
 ```
 
 - 列表口径只在 `chronote-core` 的投影函数中实现；前端不做业务判定，SQL 不重复写口径（笔记正文 `LIKE` 搜索除外）。
@@ -59,9 +63,9 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 ## 环境要求
 
 - Windows 10 / 11 x64，WebView2 Runtime
-- Rust 工具链（stable，已验证 1.93.0；MSVC 目标）与 Cargo
+- Rust 工具链（**1.98.1**，见 `rust-toolchain.toml`；MSVC 目标）与 Cargo（rig-harness 0.47.1 要求 ≥ 1.97.1）
 - Node.js（已验证 24.x）与 npm
-- 注意：`tauri-plugin-dialog` 固定在 `=2.6.0`（2.9.0 需要 rustc 1.94）
+- 注意：`tauri-plugin-dialog` 当前固定 `=2.6.0`（与前端 `@tauri-apps/plugin-dialog` 配套；升级需单独评估）
 
 ## 快速开始
 
@@ -72,13 +76,13 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 npm --prefix ui ci
 npm --prefix ui run build
 
-# 2) 构建应用壳（内嵌 ui/dist）
-cargo build -p chronote --features custom-protocol --jobs 2
+# 2) 构建助手进程与应用壳（内嵌 ui/dist；两个 exe 输出到同一 target 目录）
+cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --jobs 2
 ```
 
 > 以上命令构建本地可运行的应用壳，不需要更新签名密钥。构建带更新签名的 NSIS 安装包 / 发布新版本请见 [在线升级与发布流程](docs/release-update.md)。
 
-构建产物为 `chronote.exe`（路径取决于 Cargo target 目录配置），直接运行即可。首次启动为空数据目录，不预置示例数据或欢迎笔记。
+构建产物为 `chronote.exe` 与同目录的 `chronote-agent.exe`（路径取决于 Cargo target 目录配置），直接运行 `chronote.exe` 即可。首次启动为空数据目录，不预置示例数据或欢迎笔记。
 
 > 编译资源提示：所有会编译的 Cargo 命令请显式加 `--jobs 2`，不要并行运行多个 Cargo 构建；开发机曾因 Cargo 高并发导致整机卡死。
 >
@@ -95,8 +99,8 @@ npm --prefix ui run check      # tsc --noEmit + eslint + node --test
 npm --prefix ui run build
 ```
 
-- Rust 工作区测试：**122 通过 / 1 忽略**（含 src-tauri 的 Agent / MCP / 工具 / 更新单测 8 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
-- 前端单测：**59 项**（当前工作树；S10 新增更新状态辅助 4 项与契约 1 项；S9 新增 8 项；既有 44 项；当前品牌改造 2 项）。
+- Rust 工作区测试：**130 通过 / 1 忽略**（src-tauri 8 项、chronote-agent 8 项、chronote-core 53 项、chronote-markdown 14 项、chronote-storage 47 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
+- 前端单测：**60 项**（含 S11 后并发会话新增的设置窗口测试 1 项；S10 更新状态辅助 4 项与契约 1 项；S9 新增 8 项；既有 44 项；品牌改造 2 项）。
 - 结构守卫：禁止 `unsafe`、纯逻辑 crate 不依赖 Tauri、前端零网络、能力逐项授权、依赖版本只在根 `Cargo.toml` 声明、字体分片与许可证齐全。
 - 真机走查（WebView2 调试端口 + CDP）覆盖全部验收场景，记录与截图见 [`docs/reports/`](docs/reports/)。性能实测（release，10,000 任务 / 1,000 篇平均 5,000 字符笔记）全部预算内，详见 [`docs/reports/S8-polish-acceptance.md`](docs/reports/S8-polish-acceptance.md)。
 
@@ -118,8 +122,9 @@ chronote/
 ├─ crates/
 │  ├─ chronote-core/      领域实体、校验、状态流转、排序、搜索与全部页面投影
 │  ├─ chronote-storage/   SQLite 建表 / 迁移、CRUD、事务、快照、备份恢复
-│  └─ chronote-markdown/  受限 Markdown → 白名单安全 HTML
-├─ src-tauri/             Tauri 2 应用壳：IPC 命令、状态、窗口、能力配置、Agent / MCP / 工具层
+│  ├─ chronote-markdown/  受限 Markdown → 白名单安全 HTML
+│  └─ chronote-agent/     rig-harness headless 助手进程（模型循环 / 会话恢复 / 压缩 / 流式；工具经回环交回应用壳）
+├─ src-tauri/             Tauri 2 应用壳：IPC 命令、状态、窗口、能力配置、Agent 网关 / MCP / 工具层
 ├─ ui/                    React 19 + TypeScript + Vite 前端（src、tests、public/fonts、public/brand）
 ├─ .github/               CI（Windows 门禁）、issue / PR 模板、dependabot
 ├─ SECURITY.md / CONTRIBUTING.md / THIRD_PARTY_NOTICES.md
@@ -152,11 +157,12 @@ chronote/
   - S8 打磨与验收：`S8-polish-acceptance.md`
   - S9 Agent 结合与体验增强：`S9-agent-enhancements.md`
   - S10 在线升级：`S10-online-update.md`
+  - S11 rig-harness 助手运行时：`S11-harness-runtime.md`
 - [AGENTS.md](AGENTS.md) —— 开发约定、红线、常用命令与切片状态
 
 ## 当前状态
 
-版本 `0.1.0`（尚未发布 GitHub Release）。实施切片 **S0～S8 全部落地并验收**；其后所有者批准了 **S9 扩展**（Agent 结合：内置助手 + 本地 MCP；`?` 快捷键速查 + 回收站撤销；快速录入日期解析；CI / 社区文件）与 **S10 在线升级**（自动检查 / 自动下载校验 / 保存协调 / 自动安装重启；签名 NSIS 发布流水线），验收记录见 `docs/reports/S9-agent-enhancements.md` 与 `docs/reports/S10-online-update.md`。当前工作树自动化：Rust **122 项测试通过**（+1 手动性能探针忽略项）、前端 **59 项单测**、结构守卫、签名 NSIS 发布构建与真机自动化走查全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实 GitHub Release 在线升级、真实 NSIS 覆盖重启、Release workflow 云端运行、真实模型端点 / 第三方 MCP 客户端在线验证等）已在 S9 / S10 报告中列明。启用在线发布前需将本机私钥加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`（见 `docs/release-update.md`）。
+版本 `0.2.0`：在 `v0.1.0`（S9 Agent 结合、S10 在线升级与品牌更新，见 `docs/reports/S10-online-update.md` §7）基础上，新增 **S11 rig-harness 助手运行时**（内置助手迁移到独立 `chronote-agent.exe`：rig-harness 0.47.1 内核、流式回复、会话恢复、上下文压缩与效果日志；NSIS 安装包已内置 sidecar），并同步设置窗口顶部工具栏与拖动区域打磨。实施切片 **S0～S11 全部落地并验收**。自动化：Rust **130 项测试通过**（+1 手动性能探针忽略项）、前端 **60 项单测**、结构守卫、fmt / clippy 与真机自动化走查（S11 21 / 21 断言）全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实模型端点在线调用、实际 NSIS 安装向导运行、上下文压缩真机触发、真实 NSIS 安装重启等）已在 S9 / S10 / S11 报告中列明。
 
 ## 字体与许可
 
