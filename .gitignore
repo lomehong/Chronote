@@ -1,0 +1,8 @@
+.zcode/
+/target
+**/target
+node_modules/
+ui/dist/
+src-tauri/gen/
+*.log
+Cargo.lock.bak

@@ -1,0 +1,2721 @@
+// 应用外壳与状态编排（S1 任务与今日 + S2 计划 + S3 笔记 + S4 双向关联 + S5 回顾）。
+// 不引入路由库与状态库；业务判定全部经 Rust 命令（投影 / 写命令），前端只保存：
+// 页面、筛选条件、计划页视图与锚点、快照、最近一次投影、详情编辑缓冲、内联新建行、
+// 笔记编辑会话（草稿 + 保存状态机）与覆盖层状态。
+
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type {
+  Note,
+  NoteLinksView,
+  NoteSearchHit,
+  NoteSummary,
+  NotesView,
+  PlanDay,
+  PlanWeek,
+  ReviewView,
+  StartupStatus,
+  Task,
+  TaskLinksView,
+  TaskQuery,
+  TaskRow,
+  TasksView,
+  TodayView,
+  Workspace,
+} from "../shared/contract.ts";
+import { isShown, setCaretEnd } from "../shared/dom.ts";
+import {
+  FloatLayer,
+  type FloatState,
+  type LinkCandidate,
+  type MenuItem,
+} from "../shared/FloatLayer.tsx";
+import { addDays, fmtMD, fmtMDW, localDateOf, relDay, weekStart, weekday } from "../shared/format.ts";
+import { Sprite } from "../shared/icons.tsx";
+import { isLinked, matchesTitle } from "../shared/links.ts";
+import * as ipc from "../shared/ipc.ts";
+import { toIpcError } from "../shared/ipc.ts";
+import type { Notice } from "../shared/NoticeBar.tsx";
+import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
+import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
+import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
+import { PlanPage, type PlanViewMode } from "../plan/PlanPage.tsx";
+import { TaskDetail } from "../tasks/TaskDetail.tsx";
+import { TasksPage } from "../tasks/TasksPage.tsx";
+import type { TasksQrow } from "../tasks/TasksPage.tsx";
+import { TodayPage } from "../today/TodayPage.tsx";
+import { ReviewPage } from "../review/ReviewPage.tsx";
+import { reviewRange, type ReviewRangeMode } from "../review/range.ts";
+import { RecoveryWizard } from "../recovery/RecoveryWizard.tsx";
+import { Sidebar, type PageId } from "./Sidebar.tsx";
+import { WindowControls } from "./WindowControls.tsx";
+
+interface Qrow {
+  text: string;
+  date: string | null;
+  err: string;
+}
+
+interface DetailState {
+  id: string;
+  draftTitle: string;
+  draftDescription: string;
+  errors: { title?: string; description?: string };
+}
+
+type FocusSpec =
+  | { kind: "menu"; id: string }
+  | { kind: "detailPick" }
+  | { kind: "reviewAction"; id: string }
+  | { kind: "none" };
+
+const DEFAULT_FILTER: TaskQuery = { status: "todo", unscheduled: false, search: "" };
+
+const EMPTY_QROW: Qrow = { text: "", date: null, err: "" };
+
+export function App() {
+  const [page, setPage] = useState<PageId>("today");
+  const [snapshot, setSnapshot] = useState<Workspace | null>(null);
+  const [todayView, setTodayView] = useState<TodayView | null>(null);
+  const [tasksView, setTasksView] = useState<TasksView | null>(null);
+  const [filter, setFilter] = useState<TaskQuery>(DEFAULT_FILTER);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [detail, setDetail] = useState<DetailState | null>(null);
+  const [collapsedDone, setCollapsedDone] = useState(true);
+  const [qrowToday, setQrowToday] = useState<Qrow>(EMPTY_QROW);
+  const [qrowTasks, setQrowTasks] = useState<TasksQrow>({ open: false, text: "", date: null, err: "" });
+  const [qrowPlan, setQrowPlan] = useState<{ text: string; err: string }>({ text: "", err: "" });
+  const [planView, setPlanView] = useState<PlanViewMode>("week");
+  const [planAnchor, setPlanAnchor] = useState("");
+  const [planDay, setPlanDay] = useState<PlanDay | null>(null);
+  const [planWeek, setPlanWeek] = useState<PlanWeek | null>(null);
+  const [reviewRangeMode, setReviewRangeMode] = useState<ReviewRangeMode>("recent7");
+  const [reviewAnchor, setReviewAnchor] = useState("");
+  const [reviewView, setReviewView] = useState<ReviewView | null>(null);
+  const [notesView, setNotesView] = useState<NotesView | null>(null);
+  const [notesQuery, setNotesQuery] = useState("");
+  const [noteHits, setNoteHits] = useState<NoteSearchHit[] | null>(null);
+  const [noteSession, setNoteSession] = useState<NoteSessionView>(EMPTY_NOTE_SESSION);
+  // 来源返回：从任务进入笔记时记下来源任务与笔记；搜索暂存串（S4）。
+  const [noteOrigin, setNoteOrigin] = useState<{ taskId: string; noteId: string } | null>(null);
+  // 关联区投影（口径在 core 的 view_task_links / view_note_links）；带对象 id 防止切换瞬间串数据。
+  const [noteLinks, setNoteLinks] = useState<{ noteId: string; view: NoteLinksView } | null>(null);
+  const [taskLinks, setTaskLinks] = useState<{ taskId: string; view: TaskLinksView } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  // 启动状态：数据无法打开时进入恢复向导（null = 尚未读取）。
+  const [startup, setStartup] = useState<StartupStatus | null>(null);
+  const [sheet, setSheet] = useState<SheetModel | null>(null);
+  const [sheetOut, setSheetOut] = useState<SheetModel | null>(null);
+  const [float, setFloat] = useState<FloatState | null>(null);
+
+  // ---------- 最新值引用（给一次性注册的全局事件监听用） ----------
+  const snapshotRef = useRef(snapshot);
+  const todayRef = useRef(todayView);
+  const pageRef = useRef(page);
+  const filterRef = useRef(filter);
+  const detailRef = useRef(detail);
+  const sheetRef = useRef(sheet);
+  const floatRef = useRef(float);
+  const qrowTodayRef = useRef(qrowToday);
+  const qrowTasksRef = useRef(qrowTasks);
+  const qrowPlanRef = useRef(qrowPlan);
+  const planViewRef = useRef(planView);
+  const planAnchorRef = useRef(planAnchor);
+  const reviewRangeRef = useRef<ReviewRangeMode>("recent7");
+  const reviewAnchorRef = useRef("");
+  const reviewSeqRef = useRef(0);
+  // 笔记会话以 ref 为同步真相（保存状态机在 await 之间读写），同时镜像到 state 供渲染。
+  const noteRef = useRef<NoteSessionView>(EMPTY_NOTE_SESSION);
+  const notesQueryRef = useRef("");
+  const noteTimerRef = useRef<number | null>(null);
+  const noteVerRef = useRef(0);
+  const noteLoadSeqRef = useRef(0);
+  const noteSaveChainRef = useRef<Promise<void> | null>(null);
+  const notesSeqRef = useRef(0);
+  const noteBusyRef = useRef(false);
+  const noteOriginRef = useRef<{ taskId: string; noteId: string } | null>(null);
+  const noteStashRef = useRef("");
+  const linkPickerSeqRef = useRef(0);
+  const linkCandidatesRef = useRef<Array<{ id: string; title: string; meta: string }>>([]);
+  const linkBusyRef = useRef(false);
+  const detailTriggerRef = useRef<string | null>(null);
+  const sheetRestoreRef = useRef<HTMLElement | null>(null);
+  const pendingIds = useRef<Set<string>>(new Set());
+  const submittingRef = useRef(false);
+  const popBusyRef = useRef(false);
+  const tasksSeqRef = useRef(0);
+  const planSeqRef = useRef(0);
+  const schedSeqRef = useRef(0);
+  const loadedRef = useRef(false);
+  const focusQueue = useRef<Array<{ fn: () => boolean | void; tries: number }>>([]);
+  const pendingFlushRef = useRef<number | null>(null);
+  const startupRef = useRef<StartupStatus | null>(null);
+  const handlersRef = useRef<{
+    keydown: (e: KeyboardEvent) => void;
+    onCloseRequested: (event: { preventDefault(): void }) => void;
+    workspaceChanged: () => void;
+    flushRequest: (id: number) => void;
+    restored: () => void;
+  }>({
+    keydown: () => {},
+    onCloseRequested: () => {},
+    workspaceChanged: () => {},
+    flushRequest: () => {},
+    restored: () => {},
+  });
+
+  const detailTask =
+    detail && snapshot
+      ? (snapshot.tasks.find((t) => t.id === detail.id && t.deleted_at === null) ?? null)
+      : null;
+  const detailDirty =
+    !!detail &&
+    !!detailTask &&
+    (detail.draftTitle !== detailTask.title || detail.draftDescription !== detailTask.description);
+  const detailLinkId = detail && detailTask ? detail.id : null;
+
+  snapshotRef.current = snapshot;
+  todayRef.current = todayView;
+  pageRef.current = page;
+  filterRef.current = filter;
+  detailRef.current = detail;
+  sheetRef.current = sheet;
+  floatRef.current = float;
+  qrowTodayRef.current = qrowToday;
+  qrowTasksRef.current = qrowTasks;
+  qrowPlanRef.current = qrowPlan;
+  planViewRef.current = planView;
+  planAnchorRef.current = planAnchor;
+  reviewRangeRef.current = reviewRangeMode;
+  reviewAnchorRef.current = reviewAnchor;
+  noteOriginRef.current = noteOrigin;
+  const detailDirtyRef = useRef(detailDirty);
+  detailDirtyRef.current = detailDirty;
+
+  // 渲染提交后执行排队的焦点动作（聚焦新挂载的行、输入框、按钮）。
+  // 异步流程里排队的动作可能被较早的一次提交提前消费（那时目标 DOM 还没挂载）：
+  // 回调返回 false 表示「目标还没出现」，保留到下一次提交再试（最多重试 12 次）。
+  useEffect(() => {
+    const queue = focusQueue.current;
+    if (queue.length === 0) return;
+    focusQueue.current = [];
+    const retry: typeof queue = [];
+    for (const item of queue) {
+      try {
+        if (item.fn() === false && item.tries < 12) retry.push({ fn: item.fn, tries: item.tries + 1 });
+      } catch {
+        // 目标已不在 DOM 中：忽略
+      }
+    }
+    if (retry.length > 0) focusQueue.current = [...retry, ...focusQueue.current];
+  });
+
+  // ---------- 小工具 ----------
+  const focusSoon = (fn: () => boolean | void): void => {
+    focusQueue.current.push({ fn, tries: 0 });
+  };
+
+  const focusFirst = (selector: string): boolean => {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (el && isShown(el)) {
+      el.focus();
+      return true;
+    }
+    return false;
+  };
+
+  const focusQrow = (): void => {
+    const el = document.querySelector<HTMLInputElement>(".page [data-qrow-input]");
+    if (el) {
+      el.focus();
+      setCaretEnd(el);
+    }
+  };
+
+  const showError = (title: string, message: string): void => {
+    setNotice({ kind: "error", title, body: message });
+  };
+
+  const taskById = (id: string | null | undefined): Task | null => {
+    if (!id) return null;
+    return snapshotRef.current?.tasks.find((t) => t.id === id && t.deleted_at === null) ?? null;
+  };
+
+  const applyTask = (task: Task): void => {
+    const prev = snapshotRef.current;
+    if (!prev) return;
+    const exists = prev.tasks.some((t) => t.id === task.id);
+    const tasks = exists ? prev.tasks.map((t) => (t.id === task.id ? task : t)) : [...prev.tasks, task];
+    const next = { ...prev, tasks };
+    snapshotRef.current = next;
+    setSnapshot(next);
+  };
+
+  /** 关联类写命令提交后重新读取全量快照（任务 / 笔记摘要 / 关联）；同步更新 ref 供后续流程立即使用。 */
+  const refreshSnapshot = async (): Promise<void> => {
+    const ws = await ipc.workspaceSnapshot();
+    snapshotRef.current = ws;
+    setSnapshot(ws);
+  };
+
+  // ---------- 面板（sheet） ----------
+  const closeSheet = (): void => {
+    const current = sheetRef.current;
+    // 面板被 Esc / 遮罩意外关闭时，若正等待主窗口回应设置窗口的保存请求，按取消处理。
+    const pendingFlush = pendingFlushRef.current;
+    pendingFlushRef.current = null;
+    if (pendingFlush !== null) {
+      void ipc.flushRespond(pendingFlush, false).catch(() => {});
+    }
+    const restore = sheetRestoreRef.current;
+    sheetRestoreRef.current = null;
+    sheetRef.current = null;
+    setSheet(null);
+    if (current) {
+      setSheetOut(current);
+      window.setTimeout(() => {
+        setSheetOut((out) => (out === current ? null : out));
+      }, 180);
+    }
+    if (restore && restore.isConnected && isShown(restore)) {
+      restore.focus();
+    } else {
+      focusSoon(() => {
+        if (focusFirst(".page .row-title")) return;
+        focusQrow();
+      });
+    }
+  };
+
+  const openSheet = (model: SheetModel): void => {
+    closeFloat(false);
+    const active = document.activeElement;
+    sheetRestoreRef.current = active instanceof HTMLElement ? active : null;
+    setSheetOut(null);
+    sheetRef.current = model;
+    setSheet(model);
+  };
+
+  const runSheetAction = async (action: string): Promise<void> => {
+    const model = sheetRef.current;
+    if (!model) return;
+    let keep = false;
+    try {
+      const result = await model.onAction(action);
+      keep = result === false;
+    } catch (e) {
+      showError("操作失败", toIpcError(e).message);
+    }
+    if (!keep && sheetRef.current === model) closeSheet();
+  };
+
+  // ---------- 弹出层（菜单 / 日历） ----------
+  const closeFloat = (restore = true): void => {
+    const current = floatRef.current;
+    if (!current) {
+      setFloat(null);
+      return;
+    }
+    floatRef.current = null;
+    setFloat(null);
+    if (!restore) return;
+    focusSoon(() => {
+      const anchor = current.anchor;
+      if (anchor && anchor.isConnected && isShown(anchor)) {
+        anchor.focus();
+        return;
+      }
+      if (focusFirst(".page .row-title")) return;
+      if (focusFirst(".page .plan-task-title")) return;
+      if (focusFirst('.page [data-action="plan-schedule"]')) return;
+      focusQrow();
+    });
+  };
+
+  const openCalendar = (
+    anchor: HTMLElement,
+    selected: string | null,
+    onPick: (iso: string) => void,
+  ): void => {
+    const today = todayRef.current?.date ?? "";
+    if (!today) return;
+    setFloat({
+      kind: "calendar",
+      anchor,
+      selected,
+      today,
+      onPick: (iso) => {
+        closeFloat(false);
+        onPick(iso);
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  };
+
+  const rowAnchorFor = (id: string): HTMLElement | null => {
+    const menuBtn = document.querySelector<HTMLElement>(`.page [data-menu-id="${id}"]`);
+    if (menuBtn && isShown(menuBtn)) return menuBtn;
+    const titleBtn = document.querySelector<HTMLElement>(`.page [data-open-id="${id}"]`);
+    return titleBtn && isShown(titleBtn) ? titleBtn : null;
+  };
+
+  // ---------- 投影读取与刷新 ----------
+  const refreshTasks = async (query: TaskQuery): Promise<void> => {
+    const seq = ++tasksSeqRef.current;
+    try {
+      const view = await ipc.viewTasks(query);
+      if (seq === tasksSeqRef.current) setTasksView(view);
+    } catch (e) {
+      if (seq === tasksSeqRef.current) showError("读取任务失败", toIpcError(e).message);
+    }
+  };
+
+  /** 计划页投影：日 / 周由后端投影决定范围与排序；用序号丢弃过期响应。 */
+  const refreshPlan = async (view: PlanViewMode, anchor: string): Promise<void> => {
+    if (!anchor) return;
+    const seq = ++planSeqRef.current;
+    try {
+      if (view === "day") {
+        const value = await ipc.viewPlanDay(anchor);
+        if (seq === planSeqRef.current) setPlanDay(value);
+      } else {
+        const value = await ipc.viewPlanWeek(anchor);
+        if (seq === planSeqRef.current) setPlanWeek(value);
+      }
+    } catch (e) {
+      if (seq === planSeqRef.current) showError("读取计划失败", toIpcError(e).message);
+    }
+  };
+
+  /** 回顾投影：范围（from / to）由模式与锚点决定，列表与数字口径在后端。用序号丢弃过期响应。 */
+  const refreshReview = async (mode: ReviewRangeMode, anchor: string): Promise<void> => {
+    const today = todayRef.current?.date || "";
+    if (!today) return;
+    const { from, to } = reviewRange(mode, anchor || today, today);
+    const seq = ++reviewSeqRef.current;
+    try {
+      const view = await ipc.viewReview(from, to);
+      if (seq === reviewSeqRef.current) setReviewView(view);
+    } catch (e) {
+      if (seq === reviewSeqRef.current) showError("读取回顾失败", toIpcError(e).message);
+    }
+  };
+
+  const refreshViews = async (): Promise<void> => {
+    try {
+      const tv = await ipc.viewToday();
+      setTodayView(tv);
+      // 任务页投影可能有一万行：只在当前就在任务页时重新请求（切回任务页时 applySwitch 会刷新）。
+      if (pageRef.current === "tasks") await refreshTasks(filterRef.current);
+      if (pageRef.current === "plan") {
+        const anchor = planAnchorRef.current || tv.date;
+        await refreshPlan(planViewRef.current, anchor);
+      }
+      if (pageRef.current === "review") {
+        await refreshReview(reviewRangeRef.current, reviewAnchorRef.current || tv.date);
+      }
+    } catch (e) {
+      showError("刷新列表失败", toIpcError(e).message);
+    }
+  };
+
+  const retryLoad = (): void => {
+    setLoadError(null);
+    setReloadKey((k) => k + 1);
+  };
+
+  // ---------- 写操作：完成 / 重开 ----------
+  const doToggleRow = async (id: string, done: boolean): Promise<void> => {
+    if (pendingIds.current.has(id)) return;
+    pendingIds.current.add(id);
+    const all = Array.from(document.querySelectorAll<HTMLElement>(".page [data-toggle-id]")).filter((el) =>
+      isShown(el),
+    );
+    const index = all.findIndex((el) => el.getAttribute("data-toggle-id") === id);
+    const nextId = index >= 0 ? all[index + 1]?.getAttribute("data-toggle-id") ?? null : null;
+    const prevId = index > 0 ? all[index - 1]?.getAttribute("data-toggle-id") ?? null : null;
+    try {
+      const task = await ipc.taskSetStatus(id, done);
+      applyTask(task);
+      await refreshViews();
+      focusSoon(() => {
+        if (focusFirst(`.page [data-toggle-id="${id}"]`)) return;
+        if (nextId && focusFirst(`.page [data-toggle-id="${nextId}"]`)) return;
+        if (prevId && focusFirst(`.page [data-toggle-id="${prevId}"]`)) return;
+        if (focusFirst(".page [data-toggle-id]")) return;
+        focusQrow();
+      });
+    } catch (e) {
+      showError(done ? "完成失败" : "重新打开失败", toIpcError(e).message);
+      focusSoon(() => {
+        focusFirst(`.page [data-toggle-id="${id}"]`);
+      });
+    } finally {
+      pendingIds.current.delete(id);
+    }
+  };
+
+  // ---------- 写操作：改期 / 取消安排 ----------
+  const applyFocusSpec = (spec: FocusSpec): void => {
+    if (spec.kind === "reviewAction") {
+      const id = spec.id;
+      focusSoon(() => {
+        if (focusFirst(`.page [data-action="reschedule"][data-id="${id}"]`)) return;
+        if (focusFirst('.page [data-action="reschedule"]')) return;
+        if (focusFirst(".page .row-title")) return;
+        if (focusFirst("#review-today-btn")) return;
+      });
+      return;
+    }
+    if (spec.kind === "detailPick") {
+      focusSoon(() => {
+        focusFirst(".detail [data-detail-date-pick]");
+      });
+      return;
+    }
+    if (spec.kind === "menu") {
+      const id = spec.id;
+      focusSoon(() => {
+        if (focusFirst(`.page [data-menu-id="${id}"]`)) return;
+        if (focusFirst(`.page [data-open-id="${id}"]`)) return;
+        if (focusFirst(".page .row-title")) return;
+        if (focusFirst(".page .plan-task-title")) return;
+        if (focusFirst('.page [data-action="plan-add"], .page [data-action="plan-schedule"]')) return;
+        focusQrow();
+      });
+    }
+  };
+
+  const doSetDate = async (id: string, date: string | null, focusSpec: FocusSpec): Promise<void> => {
+    const before = taskById(id);
+    if (!before) return;
+    if ((before.planned_date ?? null) === date) {
+      setNotice({ kind: "info", title: "日期没有变化" });
+      applyFocusSpec(focusSpec);
+      return;
+    }
+    const title = before.title;
+    try {
+      const task = await ipc.taskSetDate(id, date);
+      applyTask(task);
+      await refreshViews();
+      setNotice({
+        kind: "info",
+        title: date ? `已改期到 ${fmtMD(date)}（${weekday(date)}）` : `已取消安排「${title}」的日期`,
+      });
+    } catch (e) {
+      showError("改期失败", toIpcError(e).message);
+    }
+    applyFocusSpec(focusSpec);
+  };
+
+  // ---------- 写操作：新建（内联新建行） ----------
+  const submitQuickAdd = async (where: "today" | "tasks" | "plan"): Promise<void> => {
+    if (submittingRef.current) return;
+    const q =
+      where === "today" ? qrowTodayRef.current : where === "tasks" ? qrowTasksRef.current : qrowPlanRef.current;
+    const text = q.text;
+    const planned =
+      where === "today"
+        ? (todayRef.current?.date ?? null)
+        : where === "plan"
+          ? (planAnchorRef.current || todayRef.current?.date || null)
+          : qrowTasksRef.current.date;
+    submittingRef.current = true;
+    try {
+      const task = await ipc.taskCreate({ title: text, description: "", planned_date: planned });
+      applyTask(task);
+      await refreshViews();
+      if (where === "today") {
+        setQrowToday((prev) => ({ text: prev.text === text ? "" : prev.text, date: null, err: "" }));
+      } else if (where === "tasks") {
+        setQrowTasks((prev) => ({
+          ...prev,
+          text: prev.text === text ? "" : prev.text,
+          date: prev.text === text ? null : prev.date,
+          err: "",
+        }));
+      } else {
+        setQrowPlan((prev) => ({ text: prev.text === text ? "" : prev.text, err: "" }));
+      }
+      setNotice({
+        kind: "info",
+        title: `已创建「${task.title}」`,
+        body: task.planned_date ? `计划日期为 ${fmtMD(task.planned_date)}` : "尚未安排日期",
+      });
+      focusSoon(focusQrow);
+    } catch (e) {
+      const err = toIpcError(e);
+      if (err.code === "validation" && err.field === "title") {
+        if (where === "today") setQrowToday((prev) => ({ ...prev, err: err.message }));
+        else if (where === "tasks") setQrowTasks((prev) => ({ ...prev, err: err.message }));
+        else setQrowPlan((prev) => ({ ...prev, err: err.message }));
+        focusSoon(() => {
+          const el = document.querySelector<HTMLInputElement>(".page [data-qrow-input]");
+          el?.focus();
+          setCaretEnd(el);
+        });
+      } else {
+        showError("创建任务失败", err.message);
+      }
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  // ---------- 计划页：视图 / 日期切换、按日新建、安排已有任务 ----------
+  const applyPlanAnchor = (iso: string): void => {
+    planAnchorRef.current = iso;
+    setPlanAnchor(iso);
+    void refreshPlan(planViewRef.current, iso);
+  };
+
+  const changePlanView = (next: PlanViewMode): void => {
+    planViewRef.current = next;
+    setPlanView(next);
+    const anchor = planAnchorRef.current || todayRef.current?.date || "";
+    if (!anchor) return;
+    if (!planAnchorRef.current) {
+      planAnchorRef.current = anchor;
+      setPlanAnchor(anchor);
+    }
+    void refreshPlan(next, anchor);
+  };
+
+  const planShift = (days: number): void => {
+    const anchor = planAnchorRef.current || todayRef.current?.date || "";
+    if (anchor) applyPlanAnchor(addDays(anchor, days));
+  };
+
+  const planToday = (): void => {
+    const today = todayRef.current?.date ?? "";
+    if (today) applyPlanAnchor(today);
+  };
+
+  const planPickDate = (anchorEl: HTMLElement): void => {
+    const current = planAnchorRef.current || todayRef.current?.date || "";
+    openCalendar(anchorEl, current, (iso) => {
+      applyPlanAnchor(iso);
+      focusSoon(() => {
+        focusFirst("#plan-label-btn");
+      });
+    });
+  };
+
+  /** 周视图日格「+」：新建任务表单浮层（日期钉在该日，AC-09）。 */
+  const openPlanNewTask = (date: string, anchorEl: HTMLElement): void => {
+    closeFloat(false);
+    const next: FloatState = {
+      kind: "newTask",
+      anchor: anchorEl,
+      date,
+      text: "",
+      error: "",
+      onText: (text) => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "newTask") return;
+        const updated: FloatState = { ...cur, text, error: "" };
+        floatRef.current = updated;
+        setFloat(updated);
+      },
+      onSubmit: async () => {
+        if (popBusyRef.current) return;
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "newTask") return;
+        popBusyRef.current = true;
+        try {
+          const task = await ipc.taskCreate({ title: cur.text, description: "", planned_date: cur.date });
+          applyTask(task);
+          const target = cur.date;
+          closeFloat(false);
+          await refreshViews();
+          setNotice({
+            kind: "info",
+            title: `已创建「${task.title}」`,
+            body: `计划日期为 ${fmtMD(target)}`,
+          });
+          focusSoon(() => {
+            if (focusFirst(`.page [data-action="plan-add"][data-date="${target}"]`)) return;
+            if (focusFirst(".page .plan-task-title")) return;
+            focusFirst('.page [data-action="plan-schedule"]');
+          });
+        } catch (e) {
+          const err = toIpcError(e);
+          const latest = floatRef.current;
+          if (latest && latest.kind === "newTask") {
+            const updated: FloatState = { ...latest, error: err.message };
+            floatRef.current = updated;
+            setFloat(updated);
+            focusSoon(() => {
+              const el = document.querySelector<HTMLInputElement>(".float #pop-title");
+              el?.focus();
+              setCaretEnd(el);
+            });
+          } else {
+            showError("创建任务失败", err.message);
+          }
+        } finally {
+          popBusyRef.current = false;
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    };
+    floatRef.current = next;
+    setFloat(next);
+  };
+
+  /** 安排已有任务：候选为「未安排且未完成」任务（经 view_tasks 投影，口径与排序由后端决定）。 */
+  const loadScheduleRows = async (query: string): Promise<void> => {
+    const seq = ++schedSeqRef.current;
+    try {
+      const view = await ipc.viewTasks({ status: "todo", unscheduled: true, search: query });
+      if (seq !== schedSeqRef.current) return;
+      const cur = floatRef.current;
+      if (cur && cur.kind === "schedule") {
+        const updated: FloatState = { ...cur, rows: view.rows };
+        floatRef.current = updated;
+        setFloat(updated);
+      }
+    } catch (e) {
+      if (seq === schedSeqRef.current) showError("读取未安排任务失败", toIpcError(e).message);
+    }
+  };
+
+  const doSchedule = async (row: TaskRow, target: string): Promise<void> => {
+    if (pendingIds.current.has(row.id)) return;
+    pendingIds.current.add(row.id);
+    const anchor = floatRef.current?.anchor ?? null;
+    try {
+      const task = await ipc.taskSetDate(row.id, target);
+      applyTask(task);
+      closeFloat(false);
+      await refreshViews();
+      setNotice({ kind: "info", title: `已把「${task.title}」安排到 ${fmtMDW(target)}` });
+      focusSoon(() => {
+        if (anchor && anchor.isConnected && isShown(anchor)) {
+          anchor.focus();
+          return;
+        }
+        if (focusFirst(".page .row-title")) return;
+        if (focusFirst(".page .plan-task-title")) return;
+        if (focusFirst('.page [data-action="plan-schedule"]')) return;
+        focusQrow();
+      });
+    } catch (e) {
+      showError("安排失败", toIpcError(e).message);
+    } finally {
+      pendingIds.current.delete(row.id);
+    }
+  };
+
+  const openScheduleTargetCalendar = (chip: HTMLElement): void => {
+    const cur = floatRef.current;
+    if (!cur || cur.kind !== "schedule") return;
+    const saved = cur;
+    // 选择器切到日历后芯片会随选择器卸载：日历改挂在选择器原本的触发点上（仍连接）。
+    const anchor = saved.anchor.isConnected ? saved.anchor : chip;
+    openCalendar(anchor, cur.target, (iso) => {
+      const updated: FloatState = { ...saved, target: iso, rows: saved.rows };
+      floatRef.current = updated;
+      setFloat(updated);
+      focusSoon(() => {
+        if (focusFirst('.float [data-action="sched-date"]')) return;
+        focusFirst("#sched-q");
+      });
+    });
+  };
+
+  const openSchedulePicker = (target: string | null, anchorEl: HTMLElement): void => {
+    closeFloat(false);
+    const today = todayRef.current?.date ?? "";
+    // 从某一天进入 → 直接安排到该日；从工具栏进入 → 目标默认为今天，可在选择器内改日期。
+    const targetDate = target ?? today;
+    if (!targetDate) return;
+    const next: FloatState = {
+      kind: "schedule",
+      anchor: anchorEl,
+      target: targetDate,
+      targetFixed: target !== null,
+      today,
+      query: "",
+      rows: null,
+      onQueryChange: (query) => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "schedule") return;
+        const cleared = query === "" && cur.query !== "";
+        const updated: FloatState = { ...cur, query };
+        floatRef.current = updated;
+        setFloat(updated);
+        void loadScheduleRows(query);
+        if (cleared) {
+          focusSoon(() => {
+            focusFirst("#sched-q");
+          });
+        }
+      },
+      onPick: (row) => {
+        const cur = floatRef.current;
+        if (cur && cur.kind === "schedule") void doSchedule(row, cur.target);
+      },
+      onChangeTarget: (chip) => openScheduleTargetCalendar(chip),
+      onClose: (restore) => closeFloat(restore),
+    };
+    schedSeqRef.current++;
+    floatRef.current = next;
+    setFloat(next);
+    void loadScheduleRows("");
+  };
+
+  // ---------- 回顾页（P-05，S5）：范围切换、改期 / 取消安排、打开任务 / 笔记 ----------
+  const changeReviewRange = (mode: ReviewRangeMode): void => {
+    reviewRangeRef.current = mode;
+    setReviewRangeMode(mode);
+    const anchor = reviewAnchorRef.current || todayRef.current?.date || "";
+    if (anchor && anchor !== reviewAnchorRef.current) {
+      reviewAnchorRef.current = anchor;
+      setReviewAnchor(anchor);
+    }
+    void refreshReview(mode, anchor);
+  };
+
+  const reviewShift = (days: number): void => {
+    const base = reviewAnchorRef.current || todayRef.current?.date || "";
+    if (!base) return;
+    const anchor = addDays(base, days);
+    reviewAnchorRef.current = anchor;
+    setReviewAnchor(anchor);
+    void refreshReview(reviewRangeRef.current, anchor);
+  };
+
+  const reviewReset = (): void => {
+    const today = todayRef.current?.date || "";
+    if (!today) return;
+    reviewAnchorRef.current = today;
+    setReviewAnchor(today);
+    void refreshReview(reviewRangeRef.current, today);
+  };
+
+  const reviewReschedule = (taskId: string, anchorEl: HTMLElement): void => {
+    const task = taskById(taskId);
+    openCalendar(anchorEl, task?.planned_date ?? null, (iso) => {
+      void doSetDate(taskId, iso, { kind: "reviewAction", id: taskId });
+    });
+  };
+
+  const reviewUnschedule = (taskId: string): void => {
+    void doSetDate(taskId, null, { kind: "reviewAction", id: taskId });
+  };
+
+  const openReviewNote = (noteId: string): void => {
+    withNoteGuard(() => {
+      applySwitch("notes");
+      clearNoteOrigin();
+      void loadNote(noteId, null);
+      focusSoon(() => {
+        const el = document.querySelector<HTMLInputElement>(".note-title-input");
+        if (!el || !isShown(el)) return false;
+        el.focus();
+        return true;
+      });
+    });
+  };
+
+  // ---------- 笔记（P-04，S3）：列表 / 搜索、自动保存状态机（技术方案 5.3）与离开保护（5.4） ----------
+  const summaryOf = (note: Note): NoteSummary => ({
+    id: note.id,
+    title: note.title,
+    created_at: note.created_at,
+    updated_at: note.updated_at,
+    deleted_at: note.deleted_at,
+  });
+
+  const applyNoteSummary = (note: NoteSummary): void => {
+    const prev = snapshotRef.current;
+    if (!prev) return;
+    const exists = prev.notes.some((n) => n.id === note.id);
+    const notes = exists ? prev.notes.map((n) => (n.id === note.id ? note : n)) : [...prev.notes, note];
+    const next = { ...prev, notes };
+    snapshotRef.current = next;
+    setSnapshot(next);
+  };
+
+  const updateNote = (patch: Partial<NoteSessionView>): void => {
+    const next: NoteSessionView = { ...noteRef.current, ...patch };
+    noteRef.current = next;
+    setNoteSession(next);
+  };
+
+  const clearNoteTimer = (): void => {
+    if (noteTimerRef.current !== null) {
+      window.clearTimeout(noteTimerRef.current);
+      noteTimerRef.current = null;
+    }
+  };
+
+  const scheduleNoteSave = (delay = 1000): void => {
+    clearNoteTimer();
+    noteTimerRef.current = window.setTimeout(() => {
+      noteTimerRef.current = null;
+      void performSave();
+    }, delay);
+  };
+
+  /** 请求后端渲染当前草稿正文的受限 Markdown HTML（预览不离开编辑状态，也不触发保存）。 */
+  const requestPreview = (body: string): void => {
+    const cur = noteRef.current;
+    if (!cur.id) return;
+    if (cur.previewFor === body && cur.previewHtml !== "") {
+      updateNote({ mode: "preview", previewPending: false, previewError: "" });
+      return;
+    }
+    updateNote({ mode: "preview", previewPending: true, previewError: "", previewHtml: "", previewFor: null });
+    void ipc
+      .notePreview(body)
+      .then((html) => {
+        const latest = noteRef.current;
+        if (!latest.id || latest.body !== body) return;
+        updateNote({ previewHtml: html, previewFor: body, previewPending: false, previewError: "" });
+      })
+      .catch((e: unknown) => {
+        const latest = noteRef.current;
+        if (!latest.id || latest.body !== body) return;
+        updateNote({ previewPending: false, previewError: toIpcError(e).message });
+      });
+  };
+
+  const changeNoteMode = (mode: "edit" | "preview"): void => {
+    if (!noteRef.current.id) return;
+    if (mode === "preview") {
+      requestPreview(noteRef.current.body);
+    } else {
+      updateNote({ mode: "edit" });
+    }
+  };
+
+  const loadNotesDefault = async (): Promise<void> => {
+    const seq = ++notesSeqRef.current;
+    try {
+      const v = await ipc.viewNotes();
+      if (seq === notesSeqRef.current) setNotesView(v);
+    } catch (e) {
+      if (seq === notesSeqRef.current) showError("读取笔记列表失败", toIpcError(e).message);
+    }
+  };
+
+  const runNotesSearch = async (query: string): Promise<void> => {
+    const seq = ++notesSeqRef.current;
+    try {
+      const hits = await ipc.noteSearch(query);
+      if (seq === notesSeqRef.current) setNoteHits(hits);
+    } catch (e) {
+      if (seq === notesSeqRef.current) showError("搜索笔记失败", toIpcError(e).message);
+    }
+  };
+
+  /** 列表刷新：默认按核心顺序的未删除笔记；有搜索条件时刷新搜索结果（不改变查询）。 */
+  const refreshNotes = async (): Promise<void> => {
+    const q = notesQueryRef.current;
+    if (q.trim() === "") {
+      setNoteHits(null);
+      await loadNotesDefault();
+    } else {
+      await runNotesSearch(q);
+    }
+  };
+
+  const applyNotesQuery = (value: string): void => {
+    notesQueryRef.current = value;
+    setNotesQuery(value);
+    if (value.trim() === "") {
+      setNoteHits(null);
+      void loadNotesDefault();
+    } else {
+      void runNotesSearch(value);
+    }
+  };
+
+  const clearNotesSearch = (): void => {
+    applyNotesQuery("");
+    focusSoon(() => {
+      focusFirst("#notes-q");
+    });
+  };
+
+  const loadNote = async (id: string, focus: "title" | "body" | null = null): Promise<void> => {
+    const seq = ++noteLoadSeqRef.current;
+    try {
+      const note = await ipc.noteGet(id);
+      if (seq !== noteLoadSeqRef.current) return;
+      clearNoteTimer();
+      noteVerRef.current++;
+      updateNote({
+        id: note.id,
+        loaded: true,
+        mode: "edit",
+        title: note.title,
+        body: note.body,
+        baseTitle: note.title,
+        baseBody: note.body,
+        save: "saved",
+        limit: "",
+        previewHtml: "",
+        previewFor: null,
+        previewError: "",
+        previewPending: false,
+      });
+      if (focus === "title") {
+        focusSoon(() => {
+          const el = document.querySelector<HTMLInputElement>(".note-title-input");
+          if (!el || !isShown(el)) return false;
+          el.focus();
+          setCaretEnd(el);
+          return true;
+        });
+      } else if (focus === "body") {
+        focusSoon(() => {
+          const el = document.querySelector<HTMLTextAreaElement>("#note-editor");
+          if (!el || !isShown(el)) return false;
+          el.focus();
+          setCaretEnd(el);
+          return true;
+        });
+      }
+    } catch (e) {
+      if (seq !== noteLoadSeqRef.current) return;
+      const err = toIpcError(e);
+      if (err.code === "not_found") {
+        updateNote({ ...EMPTY_NOTE_SESSION });
+        void refreshNotes();
+      } else {
+        showError("读取笔记失败", err.message);
+      }
+    }
+  };
+
+  /** 文本变化：版本号递增、本地校验上限；1 秒防抖后自动保存（超限时不发起保存）。 */
+  const changeNoteField = (field: "title" | "body", value: string): void => {
+    const cur = noteRef.current;
+    if (!cur.id) return;
+    noteVerRef.current++;
+    const title = field === "title" ? value : cur.title;
+    const body = field === "body" ? value : cur.body;
+    const limit = limitMessage(title, body);
+    const save: NoteSaveState = cur.save === "saving" ? "saving" : "dirty";
+    updateNote({ title, body, limit, save });
+    clearNoteTimer();
+    if (limit === "") scheduleNoteSave(1000);
+  };
+
+  /**
+   * 发起一次保存（技术方案 5.3）：
+   * - 携带发起时的版本号；返回时若期间有新输入 → 仍是未保存并重新计时（不会拿旧内容冒充已保存）；
+   * - 保存期间编辑器保持可用；失败保留草稿与版本；超限不发请求。
+   */
+  const performSave = async (): Promise<"saved" | "superseded" | "failed"> => {
+    clearNoteTimer();
+    const cur = noteRef.current;
+    if (!cur.id) return "saved";
+    if (cur.limit !== "") {
+      updateNote({ save: "failed" });
+      return "failed";
+    }
+    if (cur.save === "saved") return "saved";
+    if (noteSaveChainRef.current) {
+      await noteSaveChainRef.current;
+      return performSave();
+    }
+    const id = cur.id;
+    const v = noteVerRef.current;
+    const title = cur.title;
+    const body = cur.body;
+    updateNote({ save: "saving" });
+    let result: "saved" | "superseded" | "failed" = "failed";
+    const run = (async () => {
+      try {
+        const note = await ipc.noteUpdate(id, title, body);
+        const latest = noteRef.current;
+        if (latest.id !== id) {
+          result = "saved";
+          return;
+        }
+        applyNoteSummary(summaryOf(note));
+        void refreshNotes();
+        const base = { baseTitle: note.title, baseBody: note.body };
+        if (noteVerRef.current === v) {
+          updateNote({ ...base, save: "saved", limit: "" });
+          result = "saved";
+        } else {
+          const lim = limitMessage(latest.title, latest.body);
+          if (lim !== "") {
+            updateNote({ ...base, limit: lim, save: "failed" });
+            result = "failed";
+          } else {
+            updateNote({ ...base, save: "dirty", limit: "" });
+            scheduleNoteSave(1000);
+            result = "superseded";
+          }
+        }
+      } catch (e) {
+        const err = toIpcError(e);
+        const latest = noteRef.current;
+        if (latest.id !== id) {
+          result = "failed";
+          return;
+        }
+        if (err.code === "validation") {
+          updateNote({ limit: err.message, save: "failed" });
+        } else if (noteVerRef.current === v) {
+          updateNote({ save: "failed" });
+        } else {
+          // 保存期间又有新输入：保持未保存并重新计时（相当于自动重试最新内容）。
+          updateNote({ save: "dirty" });
+          scheduleNoteSave(1000);
+        }
+        result = "failed";
+      }
+    })();
+    noteSaveChainRef.current = run.then(() => undefined);
+    try {
+      await run;
+    } finally {
+      noteSaveChainRef.current = null;
+    }
+    return result;
+  };
+
+  /** 立即保存到「最新版本已写入」或失败（离开保护用）：期间有新输入则继续保存，直到成功或失败。 */
+  const flushNote = async (attempt = 0): Promise<boolean> => {
+    if (attempt > 25) return false;
+    const cur = noteRef.current;
+    if (!cur.id) return true;
+    if (cur.save === "saved" && cur.limit === "") return true;
+    const r = await performSave();
+    if (r === "saved") return true;
+    if (r === "superseded") return flushNote(attempt + 1);
+    return false;
+  };
+
+  const discardNoteEdits = (): void => {
+    clearNoteTimer();
+    noteVerRef.current++;
+    const cur = noteRef.current;
+    if (!cur.id) return;
+    const mode = cur.mode;
+    updateNote({
+      title: cur.baseTitle,
+      body: cur.baseBody,
+      save: "saved",
+      limit: "",
+      previewHtml: "",
+      previewFor: null,
+      previewError: "",
+      previewPending: false,
+    });
+    if (mode === "preview") requestPreview(cur.baseBody);
+  };
+
+  /** 保存失败时阻止静默离开：重试 / 取消离开 / 放弃修改…（放弃需再次确认，技术方案 5.4）。 */
+  const askNoteUnsaved = (next: () => void, onCancel?: () => void): void => {
+    const name = displayTitle(noteRef.current.title);
+    openSheet({
+      title: "内容尚未写入本机",
+      body: (
+        <p>
+          「<strong>{name}</strong>」的修改还没有保存。可以重试，留在本页继续编辑，或放弃未保存的修改。
+        </p>
+      ),
+      autofocus: "stay",
+      actions: [
+        { label: "重试", kind: "primary", action: "retry" },
+        { label: "取消离开", kind: "secondary", action: "stay" },
+        { label: "放弃修改…", kind: "danger", action: "discard" },
+      ],
+      onAction: async (action) => {
+        if (action === "retry") {
+          const ok = await flushNote();
+          if (ok) {
+            next();
+            return;
+          }
+          return false;
+        }
+        if (action === "stay") {
+          onCancel?.();
+          return;
+        }
+        if (action === "discard") {
+          confirmNoteDiscard(next, onCancel);
+          return false;
+        }
+      },
+    });
+  };
+
+  const confirmNoteDiscard = (next: () => void, onCancel?: () => void): void => {
+    openSheet({
+      title: "放弃未保存的修改？",
+      body: <p>丢弃后无法找回这次未保存的修改。已经保存的内容不受影响。</p>,
+      autofocus: "stay",
+      actions: [
+        { label: "继续编辑", kind: "secondary", action: "stay" },
+        { label: "放弃修改", kind: "danger", action: "discard" },
+      ],
+      onAction: (action) => {
+        if (action !== "discard") {
+          if (action === "stay") onCancel?.();
+          return;
+        }
+        discardNoteEdits();
+        next();
+      },
+    });
+  };
+
+  /** 笔记页内的离开保护：有待保存内容先立即保存；失败则弹三选，不静默离开。 */
+  const withNoteGuard = (next: () => void): void => {
+    if (pageRef.current !== "notes") {
+      next();
+      return;
+    }
+    const cur = noteRef.current;
+    if (!cur.id || (cur.save === "saved" && cur.limit === "")) {
+      next();
+      return;
+    }
+    void flushNote().then((ok) => {
+      if (ok) next();
+      else askNoteUnsaved(next);
+    });
+  };
+
+  const selectNote = (id: string): void => {
+    if (noteRef.current.id === id) return;
+    withNoteGuard(() => {
+      clearNoteOrigin();
+      void loadNote(id, null);
+    });
+  };
+
+  const createNote = (): void => {
+    withNoteGuard(() => {
+      clearNoteOrigin();
+      if (noteBusyRef.current) return;
+      noteBusyRef.current = true;
+      void (async () => {
+        try {
+          const note = await ipc.noteCreate("", "");
+          applyNoteSummary(summaryOf(note));
+          clearNoteTimer();
+          noteLoadSeqRef.current++;
+          noteVerRef.current++;
+          updateNote({
+            id: note.id,
+            loaded: true,
+            mode: "edit",
+            title: note.title,
+            body: note.body,
+            baseTitle: note.title,
+            baseBody: note.body,
+            save: "saved",
+            limit: "",
+            previewHtml: "",
+            previewFor: null,
+            previewError: "",
+            previewPending: false,
+          });
+          // 新笔记是空标题 / 空正文：清掉会隐藏它的搜索条件，让它在列表里可见并高亮。
+          if (notesQueryRef.current !== "") {
+            notesQueryRef.current = "";
+            setNotesQuery("");
+            setNoteHits(null);
+            void loadNotesDefault();
+          } else {
+            void loadNotesDefault();
+          }
+          focusSoon(() => {
+            const el = document.querySelector<HTMLInputElement>(".note-title-input");
+            el?.focus();
+            setCaretEnd(el);
+          });
+        } catch (e) {
+          showError("新建笔记失败", toIpcError(e).message);
+        } finally {
+          noteBusyRef.current = false;
+        }
+      })();
+    });
+  };
+
+  const confirmNoteTrash = (id: string): void => {
+    const cur = noteRef.current.id === id ? noteRef.current : null;
+    const summary = snapshotRef.current?.notes.find((n) => n.id === id) ?? null;
+    const rawTitle = cur ? cur.title : (summary?.title ?? "");
+    const title = displayTitle(rawTitle);
+    openSheet({
+      title: "移入回收站？",
+      body: (
+        <p>
+          「<strong>{title}</strong>」会从工作区隐藏，关联内容不会被删除。之后可以在回收站恢复。
+        </p>
+      ),
+      autofocus: "cancel",
+      actions: [
+        { label: "取消", kind: "secondary", action: "cancel" },
+        { label: "移入回收站", kind: "primary", action: "ok" },
+      ],
+      onAction: async (action) => {
+        if (action !== "ok") return;
+        // 已明确移入回收站：放弃该笔记尚未保存的草稿（不让自动保存把它写回去）。
+        if (noteRef.current.id === id) {
+          clearNoteTimer();
+          noteVerRef.current++;
+        }
+        try {
+          const trashed = await ipc.noteTrash(id);
+          applyNoteSummary(trashed);
+          if (noteRef.current.id === id) {
+            noteLoadSeqRef.current++;
+            noteVerRef.current++;
+            clearNoteOrigin();
+            updateNote({ ...EMPTY_NOTE_SESSION });
+          }
+          void refreshNotes();
+          setNotice({ kind: "info", title: `已将「${title}」移入回收站` });
+          focusSoon(() => {
+            if (focusFirst(".note-item")) return;
+            if (focusFirst(".note-list-pane [data-action='new-note']")) return;
+            focusFirst(".note-pane [data-action='new-note-blank']");
+          });
+        } catch (e) {
+          showError("移入回收站失败", toIpcError(e).message);
+        }
+      },
+    });
+  };
+
+  const openNoteMenu = (anchor: HTMLElement): void => {
+    setFloat({
+      kind: "menu",
+      anchor,
+      label: "笔记操作",
+      items: [{ label: "移入回收站", action: "trash", danger: true }],
+      onSelect: (action) => {
+        if (action === "trash") {
+          closeFloat(false);
+          const id = noteRef.current.id;
+          if (id) confirmNoteTrash(id);
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  };
+
+  const handlePreviewClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
+    const anchor = (e.target as HTMLElement).closest("a");
+    if (!anchor) return;
+    e.preventDefault();
+    const href = anchor.getAttribute("href") ?? "";
+    if (!href) return;
+    void ipc.openExternalLink(href).catch((err: unknown) => showError("无法打开链接", toIpcError(err).message));
+  };
+
+  // ---------- 双向关联（S4）：关联选择器、两个方向的“新建并关联”、解除、来源返回 ----------
+  const setNoteOriginBoth = (origin: { taskId: string; noteId: string } | null): void => {
+    noteOriginRef.current = origin;
+    setNoteOrigin(origin);
+  };
+
+  /** 离开来源上下文（从列表选了别的笔记 / 新建空白笔记 / 离开笔记页）：来源按钮与暂存搜索一起清掉。 */
+  const clearNoteOrigin = (): void => {
+    noteStashRef.current = "";
+    if (noteOriginRef.current) setNoteOriginBoth(null);
+  };
+
+  /**
+   * 从任务进入某篇笔记（6.5、7.2）：记下来源任务；若有会隐藏目标的搜索条件，暂时清除并记下（返回来源时恢复）。
+   * 调用前须已完成离开保护（withNoteGuard / 详情未保存处理）。
+   */
+  const loadNoteFromTask = (taskId: string, noteId: string, focus: "title" | "body" | null): void => {
+    setNoteOriginBoth({ taskId, noteId });
+    const q = notesQueryRef.current;
+    if (q.trim() !== "") {
+      noteStashRef.current = q;
+      notesQueryRef.current = "";
+      setNotesQuery("");
+      setNoteHits(null);
+      void loadNotesDefault();
+    } else {
+      noteStashRef.current = "";
+    }
+    void loadNote(noteId, focus);
+  };
+
+  /** 选择器候选行：已关联行带「已关联」标记；标题过滤在前端同步做（候选列表已一次载入）。 */
+  const buildLinkRows = (pick: "note" | "task", ownerId: string, query: string): LinkCandidate[] => {
+    const links = snapshotRef.current?.links ?? [];
+    return linkCandidatesRef.current
+      .filter((c) => matchesTitle(c.title, query))
+      .map((c) => ({
+        ...c,
+        linked: pick === "note" ? isLinked(links, ownerId, c.id) : isLinked(links, c.id, ownerId),
+      }));
+  };
+
+  const openLinkPicker = (pick: "note" | "task", ownerId: string, anchorEl: HTMLElement): void => {
+    closeFloat(false);
+    const seq = ++linkPickerSeqRef.current;
+    linkCandidatesRef.current = [];
+    const next: FloatState = {
+      kind: "linkPicker",
+      anchor: anchorEl,
+      pick,
+      ownerId,
+      query: "",
+      rows: null,
+      onQueryChange: (query) => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "linkPicker") return;
+        const cleared = query === "" && cur.query !== "";
+        const updated: FloatState = {
+          ...cur,
+          query,
+          rows: cur.rows === null ? null : buildLinkRows(cur.pick, cur.ownerId, query),
+        };
+        floatRef.current = updated;
+        setFloat(updated);
+        if (cleared) {
+          focusSoon(() => {
+            focusFirst("#picker-q");
+          });
+        }
+      },
+      onPick: (candidate) => {
+        void pickLink(candidate);
+      },
+      onNew: () => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "linkPicker") return;
+        if (cur.pick === "note") {
+          createNoteFromTask(cur.ownerId);
+        } else {
+          const anchor =
+            document.querySelector<HTMLElement>(".page .note-links [data-action='new-task-from-note']") ?? cur.anchor;
+          closeFloat(false);
+          openNewLinkedTaskPop(cur.ownerId, anchor);
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    };
+    floatRef.current = next;
+    setFloat(next);
+    void (async () => {
+      try {
+        const today = todayRef.current?.date ?? "";
+        let cands: Array<{ id: string; title: string; meta: string }>;
+        if (pick === "note") {
+          const view = await ipc.viewNotes();
+          cands = view.rows.map((r) => ({
+            id: r.id,
+            title: displayTitle(r.title),
+            meta: `更新于 ${relDay(localDateOf(r.updated_at), today)}`,
+          }));
+        } else {
+          // 任务候选：口径与排序复用 view_tasks（全部未删除任务；标题搜索与任务页一致）。
+          const view = await ipc.viewTasks({ status: "all", unscheduled: false, search: "" });
+          cands = view.rows.map((r) => ({
+            id: r.id,
+            title: r.title,
+            meta: r.status === "done" ? "已完成" : r.planned_date ? relDay(r.planned_date, today) : "未安排",
+          }));
+        }
+        if (seq !== linkPickerSeqRef.current) return;
+        linkCandidatesRef.current = cands;
+        const cur = floatRef.current;
+        if (cur && cur.kind === "linkPicker" && cur.pick === pick && cur.ownerId === ownerId) {
+          const updated: FloatState = { ...cur, rows: buildLinkRows(pick, ownerId, cur.query) };
+          floatRef.current = updated;
+          setFloat(updated);
+        }
+      } catch (e) {
+        if (seq === linkPickerSeqRef.current) {
+          showError(pick === "note" ? "读取笔记失败" : "读取任务失败", toIpcError(e).message);
+        }
+      }
+    })();
+  };
+
+  /** 在选择器里选中一个候选：关联（幂等）→ 刷新快照 → 该行变为「已关联」，焦点移到下一个未关联项或搜索框。 */
+  const pickLink = async (candidate: LinkCandidate): Promise<void> => {
+    const cur = floatRef.current;
+    if (!cur || cur.kind !== "linkPicker" || candidate.linked || linkBusyRef.current) return;
+    linkBusyRef.current = true;
+    const { pick, ownerId } = cur;
+    const taskId = pick === "note" ? ownerId : candidate.id;
+    const noteId = pick === "note" ? candidate.id : ownerId;
+    try {
+      await ipc.linkAdd(taskId, noteId);
+      await refreshSnapshot();
+      const latest = floatRef.current;
+      if (latest && latest.kind === "linkPicker") {
+        const updated: FloatState = {
+          ...latest,
+          rows: buildLinkRows(latest.pick, latest.ownerId, latest.query),
+        };
+        floatRef.current = updated;
+        setFloat(updated);
+        focusSoon(() => {
+          const list = document.querySelector<HTMLElement>(".float #picker-list");
+          if (!list) return true;
+          const picked = list.querySelector<HTMLElement>(`.picker-item[data-id="${candidate.id}"]`);
+          if (!picked || picked.tagName !== "DIV") return false; // 等待该行渲染为「已关联」
+          const all = Array.from(list.querySelectorAll<HTMLElement>(".picker-item"));
+          const pos = all.findIndex((el) => el.getAttribute("data-id") === candidate.id);
+          const next = all.slice(pos + 1).find((el) => el.tagName === "BUTTON");
+          if (next) {
+            next.focus();
+            return true;
+          }
+          document.querySelector<HTMLInputElement>("#picker-q")?.focus();
+          return true;
+        });
+      }
+    } catch (e) {
+      showError("关联失败", toIpcError(e).message);
+    } finally {
+      linkBusyRef.current = false;
+    }
+  };
+
+  /** 新建关联任务弹层（7.3）：标题 + 可选计划日期（默认未安排）；与笔记的关联在同一事务里提交。 */
+  const openNewLinkedTaskPop = (noteId: string, anchorEl: HTMLElement): void => {
+    closeFloat(false);
+    const today = todayRef.current?.date ?? "";
+    const next: FloatState = {
+      kind: "linkedTask",
+      anchor: anchorEl,
+      noteId,
+      today,
+      text: "",
+      date: null,
+      error: "",
+      mode: "form",
+      onText: (text) => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "linkedTask") return;
+        const updated: FloatState = { ...cur, text, error: "" };
+        floatRef.current = updated;
+        setFloat(updated);
+      },
+      onOpenDate: () => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "linkedTask") return;
+        const updated: FloatState = { ...cur, mode: "date" };
+        floatRef.current = updated;
+        setFloat(updated);
+      },
+      onPickDate: (iso) => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "linkedTask") return;
+        const updated: FloatState = { ...cur, date: iso, mode: "form" };
+        floatRef.current = updated;
+        setFloat(updated);
+      },
+      onSubmit: async () => {
+        if (popBusyRef.current) return;
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "linkedTask") return;
+        popBusyRef.current = true;
+        try {
+          let task: Task;
+          try {
+            task = await ipc.taskCreateLinked(cur.noteId, cur.text, cur.date);
+          } catch (e) {
+            const err = toIpcError(e);
+            const latest = floatRef.current;
+            if (latest && latest.kind === "linkedTask") {
+              if (err.code === "validation" && err.field === "title") {
+                const updated: FloatState = { ...latest, mode: "form", error: err.message };
+                floatRef.current = updated;
+                setFloat(updated);
+                focusSoon(() => {
+                  const el = document.querySelector<HTMLInputElement>(".float #pop-title");
+                  el?.focus();
+                  if (el) setCaretEnd(el);
+                });
+              } else {
+                showError("创建任务失败", err.message);
+              }
+            } else {
+              showError("创建任务失败", err.message);
+            }
+            return;
+          }
+          try {
+            await refreshSnapshot();
+          } catch (e) {
+            showError("刷新数据失败", toIpcError(e).message);
+          }
+          closeFloat(false);
+          await refreshViews();
+          setNotice({
+            kind: "info",
+            title: `已创建「${task.title}」`,
+            body: `${task.planned_date ? `计划日期为 ${fmtMD(task.planned_date)}` : "尚未安排日期"}，并关联到当前笔记`,
+          });
+          focusSoon(() => {
+            if (focusFirst(`.page .link-chip-title[data-task-id="${task.id}"]`)) return;
+            if (focusFirst(".page .note-links [data-action='new-task-from-note']")) return;
+            focusFirst(".note-title-input");
+          });
+        } finally {
+          popBusyRef.current = false;
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    };
+    floatRef.current = next;
+    setFloat(next);
+  };
+
+  /** 笔记关联条的小圆勾：完成 / 重新打开关联任务（不离开笔记；完成不锁定笔记）。 */
+  const toggleLinkedTask = async (taskId: string, done: boolean): Promise<void> => {
+    if (pendingIds.current.has(taskId)) return;
+    pendingIds.current.add(taskId);
+    try {
+      const task = await ipc.taskSetStatus(taskId, done);
+      applyTask(task);
+      await refreshViews();
+    } catch (e) {
+      showError(done ? "完成失败" : "重新打开失败", toIpcError(e).message);
+    } finally {
+      pendingIds.current.delete(taskId);
+    }
+    focusSoon(() => {
+      focusFirst(`.page .link-chip input[data-chip-toggle="${taskId}"]`);
+    });
+  };
+
+  /** 解除关联确认（7.4-4、5.3-2）：只解除关系，不删对象、不改正文。 */
+  const confirmUnlink = (taskId: string): void => {
+    const noteId = noteRef.current.id;
+    if (!noteId) return;
+    const task = taskById(taskId);
+    if (!task) return;
+    const noteTitle = displayTitle(noteRef.current.title);
+    const taskTitle = task.title;
+    openSheet({
+      title: "解除关联？",
+      body: (
+        <p>
+          只解除「<strong>{taskTitle}</strong>」与「<strong>{noteTitle}</strong>」之间的关联。不删除任务或笔记，也不修改笔记正文。
+        </p>
+      ),
+      autofocus: "cancel",
+      actions: [
+        { label: "取消", kind: "secondary", action: "cancel" },
+        { label: "解除关联", kind: "primary", action: "ok" },
+      ],
+      onAction: async (action) => {
+        if (action !== "ok") return;
+        try {
+          await ipc.linkRemove(taskId, noteId);
+          await refreshSnapshot();
+          setNotice({ kind: "info", title: "已解除关联", body: "任务和笔记都还在。" });
+          const remaining = (snapshotRef.current?.links ?? []).find((l) => l.note_id === noteId);
+          focusSoon(() => {
+            if (
+              remaining &&
+              focusFirst(`.page .link-chip[data-link-chip="${remaining.task_id}"] .ibtn[data-action='unlink']`)
+            ) {
+              return true;
+            }
+            if (focusFirst(".page .note-links [data-action='link-existing']")) return true;
+            return false;
+          });
+        } catch (e) {
+          showError("解除关联失败", toIpcError(e).message);
+        }
+      },
+    });
+  };
+
+  /** 在笔记页打开任务详情（独立层）或替换当前层里的任务；有未保存修改先三选。 */
+  const openTaskLayer = (taskId: string, triggerSel: string): void => {
+    const current = detailRef.current;
+    if (current && current.id === taskId) {
+      focusDetailTitle();
+      return;
+    }
+    const load = (): void => loadDetail(taskId, triggerSel);
+    if (current && detailDirtyRef.current) askDetailDiscard(load, false);
+    else load();
+  };
+
+  /** 任务详情里点击关联笔记：进入该笔记（来源 = 该任务）；笔记页上的详情层则收起后进入。 */
+  const openLinkedNote = (taskId: string, noteId: string): void => {
+    const d = detailRef.current;
+    if (!d || d.id !== taskId) return;
+    const onNotesLayer = pageRef.current === "notes";
+    const proceed = (): void => {
+      if (onNotesLayer) {
+        if (noteRef.current.id === noteId) {
+          // 点的就是当前这篇：收起详情层，回到笔记与对应的关联胶囊。
+          detailTriggerRef.current = null;
+          detailRef.current = null;
+          setDetail(null);
+          focusSoon(() => {
+            if (focusFirst(`.page .link-chip-title[data-task-id="${taskId}"]`)) return;
+            focusFirst(".page .note-title-input");
+          });
+          return;
+        }
+        detailTriggerRef.current = null;
+        detailRef.current = null;
+        setDetail(null);
+        withNoteGuard(() => {
+          loadNoteFromTask(taskId, noteId, null);
+          focusSoon(() => {
+            focusFirst(".page .note-title-input");
+          });
+        });
+      } else {
+        withNoteGuard(() => {
+          applySwitch("notes");
+          loadNoteFromTask(taskId, noteId, null);
+          focusSoon(() => {
+            focusFirst(".page .note-title-input");
+          });
+        });
+      }
+    };
+    if (detailDirtyRef.current) askDetailDiscard(proceed, false);
+    else proceed();
+  };
+
+  /** 笔记页来源返回：恢复暂存搜索，并把来源任务详情作为独立层打开（不离开笔记）。 */
+  const backToOriginTask = (): void => {
+    const origin = noteOriginRef.current;
+    if (!origin) return;
+    if (!taskById(origin.taskId)) return;
+    const stashed = noteStashRef.current;
+    if (stashed.trim() !== "") {
+      noteStashRef.current = "";
+      applyNotesQuery(stashed);
+    }
+    openTaskLayer(origin.taskId, '.page [data-action="note-origin-back"]');
+  };
+
+  /** 从任务新建笔记并关联（7.2）：新笔记默认取任务标题、正文为空；成功后进入笔记页并显示来源返回。 */
+  const doCreateNoteFromTask = async (taskId: string): Promise<void> => {
+    if (noteBusyRef.current) return;
+    const task = taskById(taskId);
+    if (!task) return;
+    noteBusyRef.current = true;
+    try {
+      let note: Note;
+      try {
+        note = await ipc.noteCreate(task.title, "", taskId);
+      } catch (e) {
+        showError("新建笔记失败", toIpcError(e).message);
+        return;
+      }
+      try {
+        await refreshSnapshot();
+      } catch (e) {
+        showError("刷新数据失败", toIpcError(e).message);
+      }
+      closeFloat(false);
+      if (pageRef.current !== "notes") {
+        applySwitch("notes");
+      } else if (detailRef.current) {
+        // 笔记页上的详情层：收起层后再进入新笔记。
+        detailTriggerRef.current = null;
+        detailRef.current = null;
+        setDetail(null);
+      }
+      loadNoteFromTask(taskId, note.id, "body");
+      setNotice({
+        kind: "info",
+        title: `已新建笔记并关联到「${task.title}」`,
+        body: "标题可以随时修改。",
+      });
+    } finally {
+      noteBusyRef.current = false;
+    }
+  };
+
+  const createNoteFromTask = (taskId: string): void => {
+    const run = (): void => {
+      withNoteGuard(() => {
+        void doCreateNoteFromTask(taskId);
+      });
+    };
+    if (detailRef.current && detailDirtyRef.current) askDetailDiscard(run, false);
+    else run();
+  };
+
+  // ---------- 移入回收站（确认面板） ----------
+  const confirmTrash = (id: string): void => {
+    const task = taskById(id);
+    if (!task) return;
+    const title = task.title;
+    openSheet({
+      title: "移入回收站？",
+      body: (
+        <p>
+          「<strong>{title}</strong>」会从工作区隐藏，关联内容不会被删除。之后可以在回收站恢复。
+        </p>
+      ),
+      autofocus: "cancel",
+      actions: [
+        { label: "取消", kind: "secondary", action: "cancel" },
+        { label: "移入回收站", kind: "primary", action: "ok" },
+      ],
+      onAction: async (action) => {
+        if (action !== "ok") return;
+        try {
+          const trashed = await ipc.taskTrash(id);
+          applyTask(trashed);
+          await refreshViews();
+          if (detailRef.current?.id === id) {
+            detailTriggerRef.current = null;
+            setDetail(null);
+          }
+          setNotice({ kind: "info", title: `已将「${title}」移入回收站` });
+        } catch (e) {
+          showError("移入回收站失败", toIpcError(e).message);
+        }
+      },
+    });
+  };
+
+  const openTaskMenu = (id: string, anchor: HTMLElement): void => {
+    const task = taskById(id);
+    if (!task) return;
+    const today = todayRef.current?.date ?? "";
+    const items: MenuItem[] = [
+      { label: "安排到今天", action: "today", disabled: task.planned_date === today },
+      { label: "选择日期…", action: "pick" },
+      { label: "取消安排", action: "unschedule", disabled: !task.planned_date },
+      { label: "移入回收站", action: "trash", danger: true, separatorBefore: true },
+    ];
+    setFloat({
+      kind: "menu",
+      anchor,
+      items,
+      onSelect: (action) => {
+        if (action === "today") {
+          closeFloat(false);
+          void doSetDate(id, today, { kind: "menu", id });
+        } else if (action === "pick") {
+          closeFloat(false);
+          const target = rowAnchorFor(id) ?? anchor;
+          const planned = taskById(id)?.planned_date ?? null;
+          openCalendar(target, planned, (iso) => {
+            void doSetDate(id, iso, { kind: "menu", id });
+          });
+        } else if (action === "unschedule") {
+          closeFloat(false);
+          void doSetDate(id, null, { kind: "menu", id });
+        } else if (action === "trash") {
+          closeFloat(false);
+          confirmTrash(id);
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  };
+
+  // ---------- 任务详情：编辑缓冲与未提交修改三选（AC-06） ----------
+  const focusDetailTitle = (): void => {
+    focusSoon(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(".detail [data-field='title']");
+      if (!el || !isShown(el)) return false;
+      el.focus();
+      setCaretEnd(el);
+      return true;
+    });
+  };
+
+  const reallyCloseDetail = (restoreFocus: boolean): void => {
+    const triggerSel = detailTriggerRef.current;
+    detailTriggerRef.current = null;
+    setDetail(null);
+    if (restoreFocus) {
+      focusSoon(() => {
+        if (triggerSel && focusFirst(triggerSel)) return;
+        if (pageRef.current === "notes") {
+          if (focusFirst(".page .note-title-input")) return;
+          if (focusFirst(".page .note-item")) return;
+        }
+        if (focusFirst(".page .row-title")) return;
+        if (focusFirst(".page .plan-task-title")) return;
+        if (focusFirst('.page [data-action="plan-schedule"]')) return;
+        focusQrow();
+      });
+    }
+  };
+
+  const saveDraft = async (): Promise<boolean> => {
+    const d = detailRef.current;
+    if (!d) return true;
+    try {
+      const task = await ipc.taskUpdate(d.id, d.draftTitle, d.draftDescription);
+      applyTask(task);
+      await refreshViews();
+      setDetail((prev) =>
+        prev && prev.id === task.id
+          ? { ...prev, draftTitle: task.title, draftDescription: task.description, errors: {} }
+          : prev,
+      );
+      return true;
+    } catch (e) {
+      const err = toIpcError(e);
+      if (err.code === "validation" && (err.field === "title" || err.field === "description")) {
+        const field = err.field as "title" | "description";
+        setDetail((prev) => (prev ? { ...prev, errors: { ...prev.errors, [field]: err.message } } : prev));
+        focusSoon(() => {
+          const el = document.querySelector<HTMLTextAreaElement>(`.detail [data-field="${field}"]`);
+          el?.focus();
+        });
+        return false;
+      }
+      showError("保存失败", err.message);
+      if (err.code === "not_found") {
+        reallyCloseDetail(false);
+        void refreshViews();
+      }
+      return false;
+    }
+  };
+
+  const askDetailDiscard = (
+    next: () => void,
+    restoreFocus = true,
+    onCancel?: () => void,
+  ): void => {
+    const d = detailRef.current;
+    if (!d) {
+      next();
+      return;
+    }
+    const name = d.draftTitle.trim() || "未命名任务";
+    openSheet({
+      title: "保存修改？",
+      body: (
+        <p>
+          「<strong>{name}</strong>」有尚未保存的修改。
+        </p>
+      ),
+      autofocus: "cancel",
+      actions: [
+        { label: "不保存", kind: "ghost", action: "discard", lead: true },
+        { label: "取消", kind: "secondary", action: "cancel" },
+        { label: "保存", kind: "primary", action: "save" },
+      ],
+      onAction: async (action) => {
+        if (action === "cancel") {
+          onCancel?.();
+          return;
+        }
+        if (action === "save") {
+          const ok = await saveDraft();
+          if (!ok) return false;
+        }
+        reallyCloseDetail(restoreFocus);
+        next();
+      },
+    });
+  };
+
+  const loadDetail = (id: string, triggerSel: string): void => {
+    const task = taskById(id);
+    if (!task) return;
+    detailTriggerRef.current = triggerSel;
+    setFloat(null);
+    setDetail({ id, draftTitle: task.title, draftDescription: task.description, errors: {} });
+    focusDetailTitle();
+  };
+
+  const openTask = (id: string, trigger: HTMLElement): void => {
+    const current = detailRef.current;
+    if (current && current.id === id) {
+      focusDetailTitle();
+      return;
+    }
+    const triggerSel = `.page [data-open-id="${trigger.dataset.openId ?? id}"]`;
+    if (current && detailDirtyRef.current) {
+      askDetailDiscard(() => loadDetail(id, triggerSel));
+    } else {
+      loadDetail(id, triggerSel);
+    }
+  };
+
+  const closeDetail = (): void => {
+    if (!detailRef.current) return;
+    if (detailDirtyRef.current) askDetailDiscard(() => reallyCloseDetail(true));
+    else reallyCloseDetail(true);
+  };
+
+  const cancelDetailEdit = (): void => {
+    const task = taskById(detailRef.current?.id);
+    if (!task) return;
+    setDetail((prev) =>
+      prev ? { ...prev, draftTitle: task.title, draftDescription: task.description, errors: {} } : prev,
+    );
+    focusSoon(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(".detail [data-field='title']");
+      el?.focus();
+    });
+  };
+
+  const toggleDetail = async (): Promise<void> => {
+    const id = detailRef.current?.id;
+    if (!id) return;
+    const task = taskById(id);
+    if (!task) return;
+    const nextDone = task.status !== "done";
+    if (pendingIds.current.has(id)) return;
+    pendingIds.current.add(id);
+    try {
+      const updated = await ipc.taskSetStatus(id, nextDone);
+      applyTask(updated);
+      await refreshViews();
+    } catch (e) {
+      showError(nextDone ? "完成失败" : "重新打开失败", toIpcError(e).message);
+    } finally {
+      pendingIds.current.delete(id);
+    }
+    focusSoon(() => {
+      focusFirst(".detail [data-detail-toggle-btn]");
+    });
+  };
+
+  // ---------- 任务页筛选与内联新建行 ----------
+  const changeFilter = (next: TaskQuery): void => {
+    setFilter(next);
+  };
+
+  const clearSearch = (): void => {
+    setFilter((f) => ({ ...f, search: "" }));
+    focusSoon(() => {
+      focusFirst("#tasks-q");
+    });
+  };
+
+  const clearAll = (): void => {
+    setFilter({ ...DEFAULT_FILTER });
+    focusSoon(() => {
+      focusFirst("#tasks-q");
+    });
+  };
+
+  const openTasksQrow = (): void => {
+    setQrowTasks((q) => ({ ...q, open: true }));
+    focusSoon(focusQrow);
+  };
+
+  const closeTasksQrow = (): void => {
+    setQrowTasks({ open: false, text: "", date: null, err: "" });
+    focusSoon(() => {
+      focusFirst('.page [data-action="new-task"]');
+    });
+  };
+
+  const onQrowPickDate = (anchor: HTMLElement): void => {
+    openCalendar(anchor, qrowTasksRef.current.date, (iso) => {
+      setQrowTasks((q) => ({ ...q, date: iso, err: "" }));
+      focusSoon(() => {
+        focusFirst(".page [data-qrow-date]");
+      });
+    });
+  };
+
+  // ---------- 设置窗口入口（S6） ----------
+  const openSettingsWindow = (view: string | null = null, trashKind: string | null = null): void => {
+    void ipc.openSettings(view, trashKind).catch((e: unknown) => showError("无法打开设置", toIpcError(e).message));
+  };
+
+  /** 设置窗口恢复 / 永久删除对象后（workspace-changed 事件）：重新读快照并按当前页刷新列表。 */
+  const applyExternalWorkspaceChange = async (): Promise<void> => {
+    try {
+      await refreshSnapshot();
+      await refreshViews();
+      if (pageRef.current === "notes") await refreshNotes();
+    } catch (e) {
+      showError("刷新数据失败", toIpcError(e).message);
+    }
+  };
+
+  /** 回应设置窗口的保存请求：true 继续备份 / 恢复，false 取消。 */
+  const respondFlush = (requestId: number, allowed: boolean): void => {
+    if (pendingFlushRef.current === requestId) pendingFlushRef.current = null;
+    void ipc.flushRespond(requestId, allowed).catch(() => {});
+  };
+
+  /**
+   * 设置窗口开始备份 / 恢复前的跨窗口 flushOrAsk()（技术方案 5.4）：
+   * 主窗口有未提交的任务详情修改或未保存的笔记时，先弹保存 / 放弃 / 取消；
+   * 保存成功或放弃后继续，取消则让设置窗口中止备份 / 恢复。
+   */
+  const handleFlushRequest = (requestId: number): void => {
+    const respond = (allowed: boolean): void => respondFlush(requestId, allowed);
+    const proceedWithNote = (): void => {
+      const cur = noteRef.current;
+      if (pageRef.current === "notes" && cur.id && (cur.save !== "saved" || cur.limit !== "")) {
+        void flushNote().then((ok) => {
+          if (ok) respond(true);
+          else askNoteUnsaved(() => respond(true), () => respond(false));
+        });
+      } else {
+        respond(true);
+      }
+    };
+    const detailDirtyNow = !!detailRef.current && detailDirtyRef.current;
+    const noteDirtyNow =
+      pageRef.current === "notes" &&
+      !!noteRef.current.id &&
+      (noteRef.current.save !== "saved" || noteRef.current.limit !== "");
+    if (!detailDirtyNow && !noteDirtyNow) {
+      respond(true);
+      return;
+    }
+    pendingFlushRef.current = requestId;
+    void ipc.focusMainWindow().catch(() => {});
+    if (detailDirtyNow) {
+      askDetailDiscard(() => proceedWithNote(), true, () => respond(false));
+    } else {
+      proceedWithNote();
+    }
+  };
+
+  /** 恢复成功后（workspace-restored 事件）：清空详情 / 笔记会话与筛选，重读数据并回到今日页。 */
+  const applyExternalRestore = async (): Promise<void> => {
+    if (startupRef.current?.recovery_required) return; // 恢复向导自行完成切换
+    clearNoteTimer();
+    noteVerRef.current++;
+    noteLoadSeqRef.current++;
+    clearNoteOrigin();
+    noteRef.current = EMPTY_NOTE_SESSION;
+    setNoteSession(EMPTY_NOTE_SESSION);
+    detailRef.current = null;
+    setDetail(null);
+    detailTriggerRef.current = null;
+    floatRef.current = null;
+    setFloat(null);
+    sheetRef.current = null;
+    setSheet(null);
+    setSheetOut(null);
+    pendingFlushRef.current = null;
+    setCollapsedDone(true);
+    setQrowToday(EMPTY_QROW);
+    setQrowTasks({ open: false, text: "", date: null, err: "" });
+    setQrowPlan({ text: "", err: "" });
+    filterRef.current = DEFAULT_FILTER;
+    setFilter(DEFAULT_FILTER);
+    notesQueryRef.current = "";
+    setNotesQuery("");
+    setNoteHits(null);
+    setPage("today");
+    pageRef.current = "today";
+    try {
+      const [ws, tv] = await Promise.all([ipc.workspaceSnapshot(), ipc.viewToday()]);
+      snapshotRef.current = ws;
+      setSnapshot(ws);
+      setTodayView(tv);
+      setNotice({ kind: "info", title: "已从备份恢复", body: "当前数据是备份时的内容。" });
+    } catch (e) {
+      showError("刷新数据失败", toIpcError(e).message);
+    }
+  };
+
+  const finishRecovery = (): void => {
+    const cleared: StartupStatus = { recovery_required: false, quarantined_files: [] };
+    startupRef.current = cleared;
+    setStartup(cleared);
+    void applyExternalRestore();
+  };
+
+  // ---------- 页面切换（详情有未提交修改时先走三选） ----------
+  const applySwitch = (next: PageId): void => {
+    setNotice(null);
+    floatRef.current = null;
+    setFloat(null);
+    if (next !== "notes") clearNoteOrigin();
+    if (detailRef.current) {
+      detailTriggerRef.current = null;
+      setDetail(null);
+    }
+    detailRef.current = null;
+    setPage(next);
+    pageRef.current = next;
+    if (next === "today") {
+      void ipc
+        .viewToday()
+        .then(setTodayView)
+        .catch((e: unknown) => showError("读取今日失败", toIpcError(e).message));
+    } else if (next === "tasks") {
+      void refreshTasks(filterRef.current);
+    } else if (next === "plan") {
+      const anchor = planAnchorRef.current || todayRef.current?.date || "";
+      if (anchor && anchor !== planAnchorRef.current) {
+        planAnchorRef.current = anchor;
+        setPlanAnchor(anchor);
+      }
+      void refreshPlan(planViewRef.current, anchor);
+    } else if (next === "notes") {
+      void refreshNotes();
+    } else if (next === "review") {
+      const anchor = reviewAnchorRef.current || todayRef.current?.date || "";
+      if (anchor && anchor !== reviewAnchorRef.current) {
+        reviewAnchorRef.current = anchor;
+        setReviewAnchor(anchor);
+      }
+      void refreshReview(reviewRangeRef.current, anchor);
+    }
+  };
+
+  const switchPage = (next: PageId): void => {
+    if (next === pageRef.current) return;
+    const proceed = (): void => {
+      if (detailRef.current && detailDirtyRef.current) {
+        askDetailDiscard(() => applySwitch(next), false);
+      } else {
+        applySwitch(next);
+      }
+    };
+    // 离开笔记页前先完成待保存内容的保存；失败时弹三选，不静默离开（技术方案 5.4）。
+    withNoteGuard(proceed);
+  };
+
+  // ---------- 全局键盘 ----------
+  const handleGlobalKeyDown = (e: KeyboardEvent): void => {
+    const key = e.key;
+    const active = document.activeElement as HTMLElement | null;
+    const f = floatRef.current;
+    if (f) {
+      if (key === "Escape") {
+        e.preventDefault();
+        closeFloat(true);
+        return;
+      }
+      // 新建任务 / 新建关联任务表单：Enter 提交与 Tab 表单内循环由表单自己处理。
+      if (f.kind === "newTask") return;
+      if (f.kind === "linkedTask" && f.mode === "form") return;
+      if (key === "Tab") {
+        closeFloat(false);
+        return;
+      }
+      if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(key)) {
+        if (f.kind === "schedule" || f.kind === "linkPicker") {
+          // 选择器：只在 ↑ ↓ 时移动（输入框内 ← → 留给光标）；从输入框按 ↓ 进第一项、↑ 到末项。
+          if (key !== "ArrowDown" && key !== "ArrowUp") return;
+          const items = Array.from(document.querySelectorAll<HTMLElement>(".float button.picker-item")).filter(
+            (el) => isShown(el),
+          );
+          if (items.length === 0) return;
+          e.preventDefault();
+          const index = items.indexOf(active as HTMLElement);
+          const nextIndex =
+            index < 0
+              ? key === "ArrowDown"
+                ? 0
+                : items.length - 1
+              : (index + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items[nextIndex]?.focus();
+          return;
+        }
+        const calendarLike = f.kind === "calendar" || (f.kind === "linkedTask" && f.mode === "date");
+        const selector =
+          f.kind === "menu" ? '.float .menu-item:not([aria-disabled="true"])' : ".float .cal-day";
+        const items = Array.from(document.querySelectorAll<HTMLElement>(selector)).filter((el) => isShown(el));
+        if (items.length > 0) {
+          e.preventDefault();
+          const index = items.indexOf(active as HTMLElement);
+          let nextIndex: number;
+          if (index < 0) {
+            nextIndex = 0;
+          } else if (calendarLike) {
+            const step =
+              key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : key === "ArrowUp" ? -7 : 7;
+            nextIndex = Math.max(0, Math.min(items.length - 1, index + step));
+          } else {
+            const forward = key === "ArrowDown" || key === "ArrowRight";
+            nextIndex = (index + (forward ? 1 : -1) + items.length) % items.length;
+          }
+          items[nextIndex]?.focus();
+        }
+      }
+      return;
+    }
+    if (sheetRef.current) {
+      if (key === "Escape") {
+        e.preventDefault();
+        closeSheet();
+      }
+      return;
+    }
+    if (key === "Escape" && pageRef.current === "notes" && active?.id === "note-editor") {
+      // 笔记编辑区 Esc：焦点移到工具行（当前模式分段），不丢内容（ui-design §9）。
+      e.preventDefault();
+      focusFirst('.note-toolbar [role="radio"][aria-checked="true"]');
+      return;
+    }
+    if (key === "Escape" && detailRef.current) {
+      // 详情：无未提交修改 → 关闭并把焦点还给触发行；有 → 三选（ui-design §9）。
+      e.preventDefault();
+      closeDetail();
+    }
+  };
+
+  // ---------- 窗口关闭：详情未提交三选（产品 7.6）；笔记先完成待保存内容（技术方案 5.4） ----------
+  const onCloseRequested = (event: { preventDefault(): void }): void => {
+    if (detailRef.current && detailDirtyRef.current) {
+      event.preventDefault();
+      askDetailDiscard(() => {
+        void getCurrentWindow().destroy();
+      }, false);
+      return;
+    }
+    const note = noteRef.current;
+    if (pageRef.current === "notes" && note.id && (note.save !== "saved" || note.limit !== "")) {
+      event.preventDefault();
+      void flushNote().then((ok) => {
+        if (ok) {
+          void getCurrentWindow().destroy();
+        } else {
+          askNoteUnsaved(() => {
+            void getCurrentWindow().destroy();
+          });
+        }
+      });
+    }
+  };
+  handlersRef.current.keydown = handleGlobalKeyDown;
+  handlersRef.current.onCloseRequested = onCloseRequested;
+  handlersRef.current.workspaceChanged = () => {
+    void applyExternalWorkspaceChange();
+  };
+  handlersRef.current.flushRequest = (id: number) => handleFlushRequest(id);
+  handlersRef.current.restored = () => {
+    void applyExternalRestore();
+  };
+
+  // ---------- 副作用 ----------
+  useEffect(() => {
+    let cancelled = false;
+    setLoadError(null);
+    void (async () => {
+      try {
+        // 启动只取首屏需要的快照与今日投影；任务页投影在切换到任务页时再取（避免一启动就传一万行）。
+        const [ws, tv] = await Promise.all([ipc.workspaceSnapshot(), ipc.viewToday()]);
+        if (cancelled) return;
+        loadedRef.current = true;
+        setSnapshot(ws);
+        setTodayView(tv);
+      } catch (e) {
+        if (!cancelled) setLoadError(toIpcError(e).message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    void refreshTasks(filter);
+    // 只在筛选条件变化时重新请求投影。
+  }, [filter]);
+
+  // 关联区投影（口径在 core）：快照变化（写命令提交 / 关联变化）或当前对象变化时重新读取。
+  useEffect(() => {
+    if (!snapshot || !detailLinkId) {
+      setTaskLinks(null);
+      return;
+    }
+    let cancelled = false;
+    void ipc
+      .viewTaskLinks(detailLinkId)
+      .then((view) => {
+        if (!cancelled) setTaskLinks({ taskId: detailLinkId, view });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) showError("读取关联笔记失败", toIpcError(e).message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot, detailLinkId]);
+
+  useEffect(() => {
+    const id = noteSession.id;
+    if (!snapshot || !id) {
+      setNoteLinks(null);
+      return;
+    }
+    let cancelled = false;
+    void ipc
+      .viewNoteLinks(id)
+      .then((view) => {
+        if (!cancelled) setNoteLinks({ noteId: id, view });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) showError("读取关联任务失败", toIpcError(e).message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot, noteSession.id]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => handlersRef.current.keydown(e);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        handlersRef.current.onCloseRequested(event);
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((e: unknown) => {
+        console.warn("注册关闭请求监听失败", e);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // 启动状态：数据无法正常打开时进入恢复向导（技术方案 7.5）。
+  useEffect(() => {
+    let cancelled = false;
+    void ipc
+      .startupStatus()
+      .then((status) => {
+        if (cancelled) return;
+        startupRef.current = status;
+        setStartup(status);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const normal: StartupStatus = { recovery_required: false, quarantined_files: [] };
+        startupRef.current = normal;
+        setStartup(normal);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 设置窗口的保存请求 / 从备份恢复完成广播（S7）。
+  useEffect(() => {
+    let disposed = false;
+    const unsubs: Array<() => void> = [];
+    const track = (p: Promise<() => void>): void => {
+      void p
+        .then((fn) => {
+          if (disposed) fn();
+          else unsubs.push(fn);
+        })
+        .catch((e: unknown) => {
+          console.warn("注册备份事件失败", e);
+        });
+    };
+    track(listen<number>("flush-request", (event) => handlersRef.current.flushRequest(event.payload)));
+    track(listen("workspace-restored", () => handlersRef.current.restored()));
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) fn();
+    };
+  }, []);
+
+  // 设置窗口里的恢复 / 永久删除会改共享数据：监听 workspace-changed 后重读快照与列表。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen("workspace-changed", () => handlersRef.current.workspaceChanged())
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((e: unknown) => {
+        console.warn("注册数据变更监听失败", e);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // ---------- 渲染 ----------
+  if (startup === null) {
+    return (
+      <>
+        <Sprite />
+        <div className="boot-screen" aria-busy="true" />
+      </>
+    );
+  }
+  if (startup.recovery_required) {
+    return <RecoveryWizard quarantined={startup.quarantined_files} onRestored={finishRecovery} />;
+  }
+  const today = todayView?.date ?? "";
+  const pageNotice: Notice | null = loadError
+    ? {
+        kind: "error",
+        title: "无法读取本机数据",
+        body: loadError,
+        actionLabel: "重试",
+        onAction: retryLoad,
+      }
+    : notice;
+  const closeNotice = (): void => {
+    setNotice(null);
+    if (loadError) setLoadError(null);
+  };
+
+  const counts = {
+    today: todayView ? todayView.due.length + todayView.carried.length : 0,
+    tasks: snapshot
+      ? snapshot.tasks.filter((t) => t.deleted_at === null && t.status === "todo").length
+      : (tasksView?.open_count ?? 0),
+    notes: snapshot ? snapshot.notes.filter((n) => n.deleted_at === null).length : 0,
+  };
+
+  const hasDetail = !!detail && !!detailTask;
+  const detailId = detail?.id ?? null;
+  const originTask =
+    noteOrigin && snapshot && noteSession.id === noteOrigin.noteId
+      ? (snapshot.tasks.find((t) => t.id === noteOrigin.taskId && t.deleted_at === null) ?? null)
+      : null;
+  const noteLinksView = noteLinks && noteLinks.noteId === noteSession.id ? noteLinks.view : null;
+  const taskLinksView = taskLinks && detailId && taskLinks.taskId === detailId ? taskLinks.view : null;
+
+  let pageContent: ReactNode;
+  if (page === "today") {
+    pageContent = (
+      <TodayPage
+        view={todayView}
+        hasDetail={hasDetail}
+        collapsedDone={collapsedDone}
+        onToggleCollapsedDone={() => setCollapsedDone((c) => !c)}
+        qrow={{ text: qrowToday.text, error: qrowToday.err }}
+        onQrowText={(v) => setQrowToday((q) => ({ ...q, text: v, err: "" }))}
+        onQrowSubmit={() => void submitQuickAdd("today")}
+        onToggle={(id, done) => void doToggleRow(id, done)}
+        onOpen={openTask}
+        onMenu={openTaskMenu}
+        onNavigateTasks={() => switchPage("tasks")}
+        notice={pageNotice}
+        onCloseNotice={closeNotice}
+      />
+    );
+  } else if (page === "tasks") {
+    pageContent = (
+      <TasksPage
+        view={tasksView}
+        filter={filter}
+        today={today}
+        hasDetail={hasDetail}
+        qrow={qrowTasks}
+        onFilterChange={changeFilter}
+        onQrowText={(v) => setQrowTasks((q) => ({ ...q, text: v, err: "" }))}
+        onQrowSubmit={() => void submitQuickAdd("tasks")}
+        onQrowPickDate={onQrowPickDate}
+        onQrowClose={closeTasksQrow}
+        onNewTask={openTasksQrow}
+        onClearSearch={clearSearch}
+        onClearAll={clearAll}
+        onToggle={(id, done) => void doToggleRow(id, done)}
+        onOpen={openTask}
+        onMenu={openTaskMenu}
+        notice={pageNotice}
+        onCloseNotice={closeNotice}
+      />
+    );
+  } else if (page === "plan") {
+    const planDayView = planAnchor && planDay && planDay.date === planAnchor ? planDay : null;
+    const planWeekView = planAnchor && planWeek && planWeek.start === weekStart(planAnchor) ? planWeek : null;
+    pageContent = (
+      <PlanPage
+        viewMode={planView}
+        anchor={planAnchor || today}
+        today={today}
+        day={planDayView}
+        week={planWeekView}
+        hasDetail={hasDetail}
+        qrow={{ text: qrowPlan.text, error: qrowPlan.err }}
+        onQrowText={(v) => setQrowPlan((q) => ({ ...q, text: v, err: "" }))}
+        onQrowSubmit={() => void submitQuickAdd("plan")}
+        onViewChange={changePlanView}
+        onShift={planShift}
+        onPickDate={planPickDate}
+        onToday={planToday}
+        onAddTask={openPlanNewTask}
+        onScheduleExisting={openSchedulePicker}
+        onToggle={(id, done) => void doToggleRow(id, done)}
+        onOpen={openTask}
+        onMenu={openTaskMenu}
+        notice={pageNotice}
+        onCloseNotice={closeNotice}
+      />
+    );
+  } else if (page === "notes") {
+    pageContent = (
+      <NotesPage
+        today={today}
+        query={notesQuery}
+        view={notesView}
+        hits={noteHits}
+        totalNotes={counts.notes}
+        session={noteSession}
+        notice={pageNotice}
+        originTask={originTask}
+        links={noteLinksView}
+        onCloseNotice={closeNotice}
+        onQueryChange={applyNotesQuery}
+        onClearSearch={clearNotesSearch}
+        onNewNote={createNote}
+        onSelectNote={selectNote}
+        onTitleChange={(v) => changeNoteField("title", v)}
+        onBodyChange={(v) => changeNoteField("body", v)}
+        onModeChange={changeNoteMode}
+        onRetry={() => void performSave()}
+        onNoteMenu={openNoteMenu}
+        onPreviewClick={handlePreviewClick}
+        onOriginBack={backToOriginTask}
+        onOpenLinkedTask={(taskId) => {
+          if (!taskById(taskId)) return;
+          openTaskLayer(taskId, `.page .link-chip-title[data-task-id="${taskId}"]`);
+        }}
+        onToggleLinkedTask={(taskId, done) => void toggleLinkedTask(taskId, done)}
+        onUnlinkTask={confirmUnlink}
+        onLinkExisting={(anchor) => {
+          const id = noteRef.current.id;
+          if (id) openLinkPicker("task", id, anchor);
+        }}
+        onNewLinkedTask={(anchor) => {
+          const id = noteRef.current.id;
+          if (id) openNewLinkedTaskPop(id, anchor);
+        }}
+        onGotoTrash={() => openSettingsWindow("trash", "task")}
+      />
+    );
+  } else {
+    const rangeNow = today ? reviewRange(reviewRangeMode, reviewAnchor || today, today) : null;
+    pageContent = (
+      <ReviewPage
+        today={today}
+        rangeMode={reviewRangeMode}
+        from={rangeNow?.from ?? ""}
+        to={rangeNow?.to ?? ""}
+        view={reviewView}
+        hasDetail={hasDetail}
+        notice={pageNotice}
+        onCloseNotice={closeNotice}
+        onRangeModeChange={changeReviewRange}
+        onShift={(days) => reviewShift(days)}
+        onReset={reviewReset}
+        onOpenTask={openTask}
+        onTaskMenu={openTaskMenu}
+        onToggle={(id, done) => void doToggleRow(id, done)}
+        onOpenNote={openReviewNote}
+        onReschedule={reviewReschedule}
+        onUnschedule={reviewUnschedule}
+      />
+    );
+  }
+
+  return (
+    <>
+      <Sprite />
+      <div className="frame">
+        <WindowControls />
+        <div className="app">
+          <Sidebar page={page} counts={counts} onNavigate={switchPage} onOpenSettings={() => openSettingsWindow()} />
+          <main className="main">
+            {pageContent}
+            {detail && detailTask ? (
+              <TaskDetail
+                key={detail.id}
+                task={detailTask}
+                draftTitle={detail.draftTitle}
+                draftDescription={detail.draftDescription}
+                errors={detail.errors}
+                dirty={detailDirty}
+                today={today}
+                isLayer={page === "notes"}
+                links={taskLinksView}
+                onDraftChange={(field, value) =>
+                  setDetail((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          draftTitle: field === "title" ? value : prev.draftTitle,
+                          draftDescription: field === "description" ? value : prev.draftDescription,
+                          errors: { ...prev.errors, [field]: undefined },
+                        }
+                      : prev,
+                  )
+                }
+                onSave={() => void saveDraft()}
+                onCancel={cancelDetailEdit}
+                onClose={closeDetail}
+                onToggle={() => void toggleDetail()}
+                onDateToday={() => {
+                  if (detailId) void doSetDate(detailId, today, { kind: "detailPick" });
+                }}
+                onDateClear={() => {
+                  if (detailId) void doSetDate(detailId, null, { kind: "detailPick" });
+                }}
+                onDatePick={(anchor) =>
+                  openCalendar(anchor, detailTask.planned_date, (iso) => {
+                    const id = detailRef.current?.id;
+                    if (id) void doSetDate(id, iso, { kind: "detailPick" });
+                  })
+                }
+                onTrash={() => {
+                  if (detailId) confirmTrash(detailId);
+                }}
+                onOpenNote={(noteId) => {
+                  const id = detailRef.current?.id;
+                  if (id) openLinkedNote(id, noteId);
+                }}
+                onLinkExisting={(anchor) => {
+                  const id = detailRef.current?.id;
+                  if (id) openLinkPicker("note", id, anchor);
+                }}
+                onNewNote={() => {
+                  const id = detailRef.current?.id;
+                  if (id) createNoteFromTask(id);
+                }}
+                onGotoTrash={() => openSettingsWindow("trash", "note")}
+              />
+            ) : null}
+          </main>
+        </div>
+        {sheet || sheetOut ? (
+          <div className="sheet-host">
+            <SheetView
+              model={(sheet ?? sheetOut) as SheetModel}
+              closing={!sheet}
+              onAction={(action) => void runSheetAction(action)}
+              onScrim={closeSheet}
+            />
+          </div>
+        ) : null}
+      </div>
+      {float ? <FloatLayer float={float} /> : null}
+    </>
+  );
+}

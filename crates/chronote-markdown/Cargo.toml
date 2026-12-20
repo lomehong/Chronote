@@ -1,0 +1,12 @@
+[package]
+name = "chronote-markdown"
+version.workspace = true
+edition.workspace = true
+description = "时简 Chronote 受限 Markdown → 安全 HTML（纯逻辑，白名单渲染）"
+
+[dependencies]
+pulldown-cmark = { workspace = true }
+pulldown-cmark-escape = { workspace = true }
+
+[lints]
+workspace = true

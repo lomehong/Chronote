@@ -1,0 +1,77 @@
+/* 基础：重置、正文、焦点环、图标与提示小卡（ui-design v0.3 §2、§10）。 */
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--label);
+  font: 400 var(--fs-body) / var(--lh-body) var(--font-ui);
+  font-feature-settings: "palt" 1;
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
+h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+[hidden] { display: none !important; }
+::selection { background: var(--accent-tint); }
+
+* { scrollbar-width: thin; scrollbar-color: var(--fill-a) transparent; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.num { font-variant-numeric: tabular-nums; }
+.spacer { flex: 1; }
+
+/* 线性图标：24 网格、线宽 2 的圆头线性（小号 13px / 1.9，空状态 32px / 1.5） */
+.icon {
+  width: var(--ico);
+  height: var(--ico);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.icon-sm { width: var(--ico-sm); height: var(--ico-sm); stroke-width: 1.9; }
+
+/* 悬停提示小卡：悬停 1 秒出现，替代原生 title 黄框 */
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + var(--sp-2));
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  font: 500 var(--fs-small) / var(--lh-small) var(--font-ui);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 70;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+  transition-delay: 0s;
+}
+[data-tip]:hover::after { opacity: 1; transition-delay: 1s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 120ms !important;
+    animation-duration: 120ms !important;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --sep: rgba(255, 255, 255, .28); --rim: rgba(255, 255, 255, .40); --label-2: rgba(255, 255, 255, .82); }
+  :root[data-theme="light"] { --sep: rgba(0, 0, 0, .30); --rim: rgba(0, 0, 0, .42); --label-2: rgba(0, 0, 0, .80); }
+}

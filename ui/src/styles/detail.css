@@ -1,0 +1,107 @@
+/* 任务详情栏（340px，自工具栏下方滑入；窄窗口为整宽独立层）—— ui-design v0.3 §7.6。 */
+
+.detail {
+  position: absolute;
+  top: var(--h-toolbar);
+  right: 0;
+  bottom: 0;
+  width: var(--detail-w);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border-left: 1px solid var(--sep);
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform var(--t-slow) var(--ease), opacity var(--t-slow) var(--ease);
+}
+@starting-style {
+  .detail { transform: translateX(28px); opacity: 0; }
+}
+.detail-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--sp-12);
+  padding: var(--sp-2) 10px 0 var(--sp-5);
+}
+.detail-kind { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); font-weight: 500; }
+.detail-head .ibtn:last-child { margin-left: auto; }
+.detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-1) var(--sp-5) var(--sp-5); }
+
+.detail-title, .detail-desc {
+  display: block;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  color: var(--label);
+  user-select: text;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.detail-title {
+  font-size: var(--fs-section);
+  line-height: var(--lh-section);
+  font-weight: 600;
+  letter-spacing: -.012em;
+  padding: 6px var(--sp-2);
+}
+.detail-desc {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--label-2);
+  margin-top: 6px;
+  min-height: 44px;
+  padding: 6px var(--sp-2);
+}
+.detail-title::placeholder, .detail-desc::placeholder { color: var(--label-3); }
+.detail-title:hover, .detail-desc:hover { border-color: var(--sep); }
+.detail-title:focus, .detail-desc:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--field);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+.detail-title.is-invalid, .detail-desc.is-invalid { border-color: var(--red); }
+.detail-err { padding: 2px 6px; }
+
+.prop {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-3);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--sep);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  align-items: center;
+}
+.prop:first-of-type { margin-top: 10px; }
+.prop-label { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
+.prop-value { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
+.prop-value.is-unset { color: var(--label-3); }
+.prop-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 0; margin-left: -9px; }
+.meta-line { margin-top: 14px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
+.detail-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 10px var(--sp-5);
+  border-top: 1px solid var(--sep);
+}
+.edit-actions { display: none; gap: var(--sp-2); }
+.detail.is-dirty .edit-actions { display: flex; }
+.detail-back { display: none; }
+/* 笔记页上的任务详情：独立详情层（整块覆盖主区，顶部「‹ 返回」，表头给右上窗口按钮让位）—— §7.6 */
+.detail.is-layer { left: 0; width: auto; top: 0; border-left: 0; background: var(--bg); }
+.detail.is-layer .detail-head { height: var(--h-toolbar); padding: var(--sp-3) var(--toolbar-end) 0 var(--sp-5); }
+.detail.is-layer .detail-back { display: grid; }
+
+@container (max-width: 879px) {
+  .detail { width: 100%; border-left: 0; }
+  .detail .detail-back { display: grid; }
+}

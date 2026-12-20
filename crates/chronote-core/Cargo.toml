@@ -1,0 +1,16 @@
+[package]
+name = "chronote-core"
+version.workspace = true
+edition.workspace = true
+description = "时简 Chronote 领域核心：实体、校验、状态流转、排序、投影（纯逻辑，不依赖 Tauri 与存储）"
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

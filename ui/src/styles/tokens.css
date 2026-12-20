@@ -1,0 +1,199 @@
+/* 令牌（docs/ui-design-v0.3.md §3）。
+   深色是默认值（:root），浅色在 :root[data-theme="light"] 覆盖——同一套语义令牌，组件不改。
+   组件只引用这里的令牌，不写具体色值、字号与间距数字（ui-design §12-1）。 */
+
+:root {
+  color-scheme: dark;
+
+  /* ---------- 材质与颜色 §3.1 ---------- */
+  --bg: #1c1c1e;
+  --sidebar: rgba(32, 32, 36, .72);
+  --card: #2a2a2d;
+  --float-a: #333338;
+  --float-b: #26262a;
+  --menu: rgba(45, 45, 50, .88);
+  --label: rgba(255, 255, 255, .92);
+  --label-2: rgba(255, 255, 255, .60);
+  --label-3: rgba(255, 255, 255, .36);
+  --fill: rgba(255, 255, 255, .06);
+  --fill-h: rgba(255, 255, 255, .10);
+  --fill-a: rgba(255, 255, 255, .16);
+  --sep: rgba(255, 255, 255, .09);
+  --rim: rgba(255, 255, 255, .13);
+  --field: rgba(0, 0, 0, .26);
+  --accent: #0a84ff;
+  --on-accent: #ffffff;
+  --accent-hi: #3d9bff;
+  --accent-tint: rgba(10, 132, 255, .18);
+  --blue: #0a84ff;
+  --orange: #ff9f0a;
+  --green: #30d158;
+  --red: #ff453a;
+  --yellow: #ffd60a;
+  --purple: #bf5af2;
+  --close: #c42b1c;
+
+  /* 投影与渐变 */
+  --sh-card: 0 0 0 .5px var(--rim), 0 1px 2px rgba(0, 0, 0, .04);
+  --sh-ctl: 0 .5px 1px rgba(0, 0, 0, .30), inset 0 .5px 0 rgba(255, 255, 255, .14);
+  --sh-tile: inset 0 .5px 0 rgba(255, 255, 255, .40), inset 0 -.5px 0 rgba(0, 0, 0, .10), 0 1px 1.5px rgba(0, 0, 0, .22);
+  --sh-tile-on: inset 0 0 0 .5px rgba(0, 0, 0, .08), 0 1px 1.5px rgba(0, 0, 0, .22);
+  --sh-knob: 0 .5px 2px rgba(0, 0, 0, .18), 0 0 0 .5px rgba(0, 0, 0, .06);
+  --sh-inset-field: inset 0 .5px 1.2px rgba(0, 0, 0, .16), 0 0 0 .5px var(--rim);
+  --sh-inset-seg: inset 0 .5px 1.5px rgba(0, 0, 0, .18);
+  --grad-ctl: linear-gradient(180deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .045));
+  --grad-ctl-h: linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .085));
+  --grad-accent: linear-gradient(180deg, var(--accent-hi), var(--accent));
+  --grad-danger: linear-gradient(180deg, #ff8f88, var(--red));
+  --seg-bg: rgba(0, 0, 0, .26);
+  --seg-on: #5a5a60;
+  --seg-on-fg: #ffffff;
+  --tooltip-bg: #16181a;
+  --tooltip-fg: rgba(255, 255, 255, .92);
+
+  /* 外观页主题卡里的小窗预览取色（仅用于缩略图，不随当前主题变化） */
+  --tw-system-side: #2a2c2f; --tw-system-body: #ececee;
+  --tw-light-side: rgba(236, 236, 240, .95); --tw-light-body: #ffffff;
+  --tw-dark-side: rgba(40, 40, 44, .9); --tw-dark-body: #1c1c1e;
+
+  /* 侧栏图标块分区色（系统设置式：渐变底 + 白色字形；选中块转白、字形取 --*-ink） */
+  --tile-today-hi: #ffb84a;  --tile-today: #ff9500;  --tile-today-ink: #d97800;
+  --tile-tasks-hi: #3fa3ff;  --tile-tasks: #007aff;  --tile-tasks-ink: #0066d6;
+  --tile-plan-hi: #ff6f66;   --tile-plan: #ff3b30;   --tile-plan-ink: #d92f24;
+  --tile-notes-hi: #ffe14d;  --tile-notes: #ffb800;  --tile-notes-ink: #b37400;
+  --tile-review-hi: #c885ff; --tile-review: #af52de; --tile-review-ink: #8f44b8;
+  --tile-settings-hi: #a4a4a9; --tile-settings: #77777c; --tile-settings-ink: #636366;
+
+  /* ---------- 字体 §4 ---------- */
+  --font-ui: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC Variable",
+    "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+
+  /* ---------- 字阶 §3.2 ---------- */
+  --fs-stat: 34px;      --lh-stat: 40px;
+  --fs-stat-sm: 28px;   --lh-stat-sm: 34px;
+  --fs-title: 22px;     --lh-title: 28px;
+  --fs-title-sm: 20px;  --lh-title-sm: 26px;
+  --fs-section: 18px;   --lh-section: 25px;
+  --fs-note: 16px;      --lh-note: 27px;
+  --fs-body: 14px;      --lh-body: 21px;
+  --fs-control: 13px;   --lh-control: 18px;
+  --fs-small: 12px;     --lh-small: 16px;
+  --fs-meta: 12px;      --lh-meta: 17px;
+  --fs-tag: 11px;       --lh-tag: 14px;
+  --fs-daynum: 15px;    --lh-daynum: 20px;
+  --fs-empty-title: 15px; --lh-empty-title: 22px;
+  --fs-note-item: 14px; --lh-note-item: 20px;
+  --fs-md-h1: 24px;     --lh-md-h1: 32px;
+  --fs-md-h2: 19px;     --lh-md-h2: 26px;
+  --fs-md-h3: 16px;     --lh-md-h3: 24px;
+  --fs-code: 14px;      --lh-code: 21px;
+
+  /* ---------- 间距（4 的节奏） §3.3 ---------- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+
+  /* ---------- 圆角 ---------- */
+  --r-xs: 6px;
+  --r-sm: 7px;
+  --r-md: 8px;
+  --r-lg: 9px;
+  --r-xl: 12px;
+  --r-2xl: 14px;
+  --r-full: 999px;
+
+  /* ---------- 控件高度 / 行高 ---------- */
+  --h-sm: 24px;
+  --h-md: 28px;
+  --h-lg: 34px;
+  --h-nav: 32px;
+  --h-toolbar: 52px;
+  --row-task: 36px;
+  --row-note: 64px;
+  --row-menu: 30px;
+  --row-trash: 44px;
+  --row-settings: 36px;
+  --h-wb: 32px;
+  --w-wb: 44px;
+
+  --sheet-w: 440px;
+  --cal-w: 288px;
+  --menu-w: 208px;
+  --row-cal: 34px;
+  --pop-w: 360px;
+  --pop-form-w: 300px;
+  --picker-list-h: 320px;
+
+  /* ---------- 计划页 ---------- */
+  --day-min-h: 320px;
+  --row-plan: 32px;
+  --day-head: 40px;
+
+  /* ---------- 图标与完成控件 ---------- */
+  --ico: 16px;
+  --ico-sm: 13px;
+  --ico-lg: 32px;
+  --tile-size: 22px;
+  --tile-glyph: 14px;
+  --glyph-sm: 12px;
+  --cb: 18px;
+  --cb-sm: 14px;
+
+  /* ---------- 布局 §6 ---------- */
+  --nav-w: 220px;
+  --rail-w: 60px;
+  --detail-w: 340px;
+  --notes-w: 280px;
+  --toolbar-end: 140px;
+  --content-x: 28px;
+
+  /* ---------- 动效 §3.4 ---------- */
+  --t-fast: 110ms;
+  --t-std: 200ms;
+  --t-slow: 280ms;
+  --ease: cubic-bezier(.32, .72, .24, 1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f2f2f5;
+  --sidebar: rgba(240, 240, 244, .80);
+  --card: #ffffff;
+  --float-a: #fbfbfd;
+  --float-b: #f0f0f3;
+  --menu: rgba(248, 248, 250, .90);
+  --label: rgba(0, 0, 0, .88);
+  --label-2: rgba(0, 0, 0, .56);
+  --label-3: rgba(0, 0, 0, .36);
+  --fill: rgba(0, 0, 0, .045);
+  --fill-h: rgba(0, 0, 0, .07);
+  --fill-a: rgba(0, 0, 0, .11);
+  --sep: rgba(0, 0, 0, .085);
+  --rim: rgba(0, 0, 0, .12);
+  --field: #ffffff;
+  --accent: #007aff;
+  --on-accent: #ffffff;
+  --accent-hi: #2b8cff;
+  --accent-tint: rgba(0, 122, 255, .14);
+  --blue: #007aff;
+  --orange: #ff9500;
+  --green: #34c759;
+  --red: #ff3b30;
+  --yellow: #ffcc00;
+  --purple: #af52de;
+  --sh-ctl: 0 .5px 1px rgba(0, 0, 0, .10), inset 0 .5px 0 rgba(255, 255, 255, .9);
+  --grad-ctl: linear-gradient(180deg, #ffffff, rgba(255, 255, 255, .72));
+  --grad-ctl-h: linear-gradient(180deg, #ffffff, #f6f6f8);
+  --seg-bg: rgba(0, 0, 0, .065);
+  --seg-on: #ffffff;
+  --seg-on-fg: rgba(0, 0, 0, .88);
+  --sh-inset-field: inset 0 .5px 1.2px rgba(0, 0, 0, .10), 0 0 0 .5px var(--rim);
+  --sh-inset-seg: inset 0 .5px 1.5px rgba(0, 0, 0, .10);
+}

@@ -1,0 +1,173 @@
+//! 时简 Chronote 应用壳（技术方案 1、5）：装配插件、打开数据库与快照、注册命令。
+//! 只做装配，不写业务规则——规则在 chronote-core，持久化在 chronote-storage。
+
+mod commands;
+mod error;
+mod state;
+
+use chronote_storage::Db;
+use tauri::Manager;
+
+use crate::state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default()
+        // 单实例插件必须第一个注册（技术方案 5.6-1）：第二实例把已有窗口带到前台后退出。
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        // 外链由系统浏览器打开（只在 Rust 侧经 open_external_link 校验 http/https 后调用）。
+        .plugin(tauri_plugin_opener::init())
+        // 文件选择 / 保存对话框只由前端经 dialog 插件打开，路径传给后端命令。
+        .plugin(tauri_plugin_dialog::init())
+        // 主窗口关闭后应用退出（设置窗口若还开着也一并关闭，不留在后台）。
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == "main" {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
+        .setup(|app| {
+            // 数据目录：Tauri app_local_data_dir（%LOCALAPPDATA%\com.chronote.app）。
+            // 空目录即首次启动：建库、建表、装载空快照 → 今日页空状态（AC-01）。
+            let data_dir = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db_path = data_dir.join("chronote.db");
+            // 数据无法打开（技术方案 7.5）：不删除、不改写任何现有文件——把 chronote.db* 改名保留在
+            // 原处，新建空库，并进入恢复向导（从备份恢复 / 退出）。首次启动（没有旧文件）照常建库。
+            let had_existing_files = ["chronote.db", "chronote.db-wal", "chronote.db-shm"]
+                .iter()
+                .any(|name| data_dir.join(name).exists());
+            let (db, recovery) = match Db::open(&db_path) {
+                Ok(db) => (db, None),
+                Err(open_err) if had_existing_files => {
+                    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                    let quarantined =
+                        chronote_storage::quarantine_database_files(&data_dir, &stamp).map_err(
+                            |e| format!("无法保留无法打开的数据文件：{e}（原始错误：{open_err}）"),
+                        )?;
+                    let fresh = Db::open(&db_path).map_err(|e| {
+                        format!("无法创建新的数据文件：{e}（原始错误：{open_err}）")
+                    })?;
+                    (fresh, Some(commands::recovery_info(quarantined)))
+                }
+                Err(e) => return Err(format!("无法打开数据：{e}").into()),
+            };
+            let snapshot = db
+                .load_workspace()
+                .map_err(|e| format!("无法读取数据：{e}"))?;
+            app.manage(AppState::new(data_dir, db, snapshot, recovery));
+            Ok(())
+        });
+    // 调试构建额外注册测试钩子（让 note_update / 关联写命令返回 storage 错误，用于真机验证 AC-15、AC-22；外链试运行）；发布构建不含。
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::view_today,
+        commands::view_tasks,
+        commands::view_plan_day,
+        commands::view_plan_week,
+        commands::view_review,
+        commands::view_notes,
+        commands::workspace_snapshot,
+        commands::task_create,
+        commands::task_update,
+        commands::task_set_status,
+        commands::task_set_date,
+        commands::task_trash,
+        commands::note_get,
+        commands::note_search,
+        commands::note_create,
+        commands::note_update,
+        commands::note_trash,
+        commands::note_preview,
+        commands::open_external_link,
+        commands::app_data_info,
+        commands::backup_create,
+        commands::backup_inspect,
+        commands::backup_restore,
+        commands::startup_status,
+        commands::flush_main,
+        commands::flush_respond,
+        commands::focus_main_window,
+        commands::view_task_links,
+        commands::view_note_links,
+        commands::link_add,
+        commands::link_remove,
+        commands::task_create_linked,
+        commands::view_trash,
+        commands::task_restore,
+        commands::task_purge,
+        commands::note_restore,
+        commands::note_purge,
+        commands::settings_get,
+        commands::theme_set,
+        commands::open_settings,
+        commands::settings_take_open,
+        commands::debug_set_fail_note_save,
+        commands::debug_set_dry_open_external,
+        commands::debug_take_opened_external,
+        commands::debug_set_fail_link_write,
+        commands::debug_set_fail_backup,
+        commands::debug_set_fail_pre_restore,
+        commands::debug_set_backup_delay,
+        commands::debug_set_dialog_path,
+        commands::debug_take_dialog_path,
+        commands::debug_seed_perf_data,
+        commands::debug_bench_snapshot
+    ]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::view_today,
+        commands::view_tasks,
+        commands::view_plan_day,
+        commands::view_plan_week,
+        commands::view_review,
+        commands::view_notes,
+        commands::workspace_snapshot,
+        commands::task_create,
+        commands::task_update,
+        commands::task_set_status,
+        commands::task_set_date,
+        commands::task_trash,
+        commands::note_get,
+        commands::note_search,
+        commands::note_create,
+        commands::note_update,
+        commands::note_trash,
+        commands::note_preview,
+        commands::open_external_link,
+        commands::app_data_info,
+        commands::backup_create,
+        commands::backup_inspect,
+        commands::backup_restore,
+        commands::startup_status,
+        commands::flush_main,
+        commands::flush_respond,
+        commands::focus_main_window,
+        commands::view_task_links,
+        commands::view_note_links,
+        commands::link_add,
+        commands::link_remove,
+        commands::task_create_linked,
+        commands::view_trash,
+        commands::task_restore,
+        commands::task_purge,
+        commands::note_restore,
+        commands::note_purge,
+        commands::settings_get,
+        commands::theme_set,
+        commands::open_settings,
+        commands::settings_take_open
+    ]);
+    let result = builder.run(tauri::generate_context!());
+    if let Err(err) = result {
+        eprintln!("[chronote] 启动失败：{err}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,101 @@
+/* 计划页（P-03，ui-design v0.3 §7.3）：周视图七列日格 / 日视图新建行与分组卡。 */
+
+.plan-nav { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.plan-more { margin-top: 10px; }
+
+/* ---------- 周视图：七列日格（一张圆角卡，发丝线分隔） ---------- */
+.week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  background: var(--card);
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  box-shadow: var(--sh-card);
+}
+.day-cell {
+  min-height: var(--day-min-h);
+  padding: 0 6px 10px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--sep);
+  min-width: 0;
+}
+.day-cell:first-child { border-left: 0; }
+.day-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--day-head);
+  padding: var(--sp-2) var(--sp-1) var(--sp-1) 6px;
+}
+.day-wd { flex: none; white-space: nowrap; font-size: var(--fs-small); line-height: var(--lh-small); color: var(--label-2); }
+.day-num {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--fs-daynum);
+  line-height: var(--lh-daynum);
+  font-weight: 600;
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.day-cell.is-today .day-wd, .day-cell.is-today .day-num { color: var(--accent); }
+.day-cell.is-today .day-num::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-left: 5px;
+  vertical-align: middle;
+}
+.day-add {
+  margin-left: auto;
+  width: var(--h-sm);
+  height: var(--h-sm);
+  border-radius: var(--r-xs);
+  display: grid;
+  place-items: center;
+  color: var(--label-3);
+  flex: none;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.day-add .icon { width: var(--tile-glyph); height: var(--tile-glyph); }
+.day-add:hover { background: var(--accent-tint); color: var(--accent); }
+.day-add:active { transform: scale(.92); }
+
+.plan-task {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--row-plan);
+  padding: 2px 6px 2px var(--sp-1);
+  border-radius: var(--r-md);
+}
+.plan-task-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  text-align: left;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--label);
+  padding: 2px 0;
+}
+.plan-task.is-done .plan-task-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.day-empty { padding: var(--sp-1) var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+
+@media (hover: hover) and (pointer: fine) {
+  .plan-task:hover { background: var(--fill); }
+}
+
+/* ---------- 窄窗口（应用壳宽度 < 880px）：周视图纵向堆叠成一天一段（ui-design §6） ---------- */
+@container (max-width: 879px) {
+  .week-grid { grid-template-columns: 1fr; }
+  .day-cell { min-height: 0; border-left: 0; border-top: 1px solid var(--sep); padding: 0 var(--sp-2) 10px; }
+  .day-cell:first-child { border-top: 0; }
+}

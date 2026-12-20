@@ -1,0 +1,82 @@
+{
+  "completed_tasks": [
+    {
+      "completed_at": "2026-12-20T01:30:00.000Z",
+      "created_at": "2026-12-18T02:00:00.000Z",
+      "id": "t_done_1",
+      "linked_notes": 0,
+      "planned_date": "2026-12-20",
+      "status": "done",
+      "title": "晨间散步",
+      "updated_at": "2026-12-18T02:00:00.000Z"
+    },
+    {
+      "completed_at": "2026-12-20T00:15:00.000Z",
+      "created_at": "2026-12-18T02:00:00.000Z",
+      "id": "t_done_2",
+      "linked_notes": 0,
+      "planned_date": "2026-12-18",
+      "status": "done",
+      "title": "回复邮件",
+      "updated_at": "2026-12-18T02:00:00.000Z"
+    },
+    {
+      "completed_at": "2026-12-19T15:30:00.000Z",
+      "created_at": "2026-12-18T02:00:00.000Z",
+      "id": "t_done_yesterday",
+      "linked_notes": 0,
+      "planned_date": "2026-12-20",
+      "status": "done",
+      "title": "昨天完成的",
+      "updated_at": "2026-12-18T02:00:00.000Z"
+    }
+  ],
+  "created_notes": [
+    {
+      "created_at": "2026-12-18T02:00:00.000Z",
+      "deleted_at": null,
+      "id": "n1",
+      "title": "读书笔记",
+      "updated_at": "2026-12-18T02:00:00.000Z"
+    }
+  ],
+  "from": "2026-12-14",
+  "pending_plans": [
+    {
+      "completed_at": null,
+      "created_at": "2026-12-18T02:00:00.000Z",
+      "id": "t_carried",
+      "linked_notes": 1,
+      "planned_date": "2026-12-18",
+      "status": "todo",
+      "title": "续借图书馆的书",
+      "updated_at": "2026-12-18T02:00:00.000Z"
+    },
+    {
+      "completed_at": null,
+      "created_at": "2026-12-19T22:00:00.000Z",
+      "id": "t_due_1",
+      "linked_notes": 1,
+      "planned_date": "2026-12-20",
+      "status": "todo",
+      "title": "整理本周读书笔记",
+      "updated_at": "2026-12-19T22:00:00.000Z"
+    },
+    {
+      "completed_at": null,
+      "created_at": "2026-12-20T00:00:00.000Z",
+      "id": "t_due_2",
+      "linked_notes": 0,
+      "planned_date": "2026-12-20",
+      "status": "todo",
+      "title": "给评审会准备提纲",
+      "updated_at": "2026-12-20T00:00:00.000Z"
+    }
+  ],
+  "summary": {
+    "completed_tasks": 3,
+    "created_notes": 1,
+    "pending_plans": 3
+  },
+  "to": "2026-12-20"
+}

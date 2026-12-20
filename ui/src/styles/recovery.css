@@ -1,0 +1,38 @@
+/* 数据无法正常打开时的恢复向导（技术方案 7.5）：居中卡片 + 原名保留清单 + 恢复 / 退出。 */
+
+.boot-screen { height: 100%; background: var(--bg); }
+
+.recovery-shell { position: relative; height: 100%; background: var(--bg); overflow: hidden; }
+.recovery-center { height: 100%; display: grid; place-items: center; padding: 44px var(--sp-6) var(--sp-6); }
+.recovery-card {
+  width: min(520px, 100%);
+  background: var(--card);
+  border-radius: var(--r-2xl);
+  padding: var(--sp-8);
+  box-shadow: var(--sh-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.recovery-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 14%, transparent);
+}
+.recovery-badge .icon { width: 20px; height: 20px; }
+.recovery-card h1 {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+  letter-spacing: -.02em;
+  margin-top: var(--sp-1);
+}
+.recovery-card p { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--label-2); }
+.recovery-files { display: flex; flex-direction: column; gap: 6px; }
+.recovery-files .path { display: block; width: 100%; }
+.recovery-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
+.recovery-shell .notice { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 40px)); z-index: 52; }

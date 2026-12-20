@@ -1,0 +1,155 @@
+/* 笔记页（P-04，ui-design v0.3 §7.4）：侧栏 | 笔记列表 280 | 编辑器（占满余宽）。
+   列表 / 搜索 / 保存状态机 / 离开保护由 App 编排；关联条与来源返回样式在 links.css。 */
+
+.notes-layout {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--notes-w) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* ---------- 列表栏 ---------- */
+.notes-list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--sep); }
+.notes-list-head { flex: none; padding: var(--sp-4) 14px 10px; display: flex; flex-direction: column; gap: 10px; }
+.notes-list-head .row1 { display: flex; align-items: center; gap: var(--sp-2); }
+.notes-list-head .page-title { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; letter-spacing: -.02em; }
+.notes-list-head .search { width: 100%; }
+.notes-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--sp-2) var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.notes-list .empty { padding: var(--sp-10) var(--sp-3); }
+
+.note-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: var(--row-note);
+  padding: 9px var(--sp-3);
+  border-radius: var(--r-lg);
+  text-align: left;
+  flex: none;
+  transition: background var(--t-fast) var(--ease);
+}
+.note-item-title {
+  font-size: var(--fs-note-item);
+  line-height: var(--lh-note-item);
+  font-weight: 500;
+  color: var(--label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 56px;
+}
+.note-item.is-untitled .note-item-title { font-weight: 400; font-style: italic; color: var(--label-3); }
+.note-item-meta {
+  font-size: var(--fs-small);
+  line-height: var(--lh-meta);
+  color: var(--label-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-item-time { position: absolute; top: 10px; right: var(--sp-3); font-size: var(--fs-tag); line-height: 15px; color: var(--label-2); }
+.note-item[aria-current="true"] { background: var(--accent); color: var(--on-accent); }
+.note-item[aria-current="true"] .note-item-title { color: var(--on-accent); }
+.note-item[aria-current="true"].is-untitled .note-item-title { color: rgba(255, 255, 255, .85); }
+.note-item[aria-current="true"] .note-item-meta,
+.note-item[aria-current="true"] .note-item-time { color: rgba(255, 255, 255, .84); }
+
+/* ---------- 编辑器栏 ---------- */
+.note-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.note-pane > .notice { flex: none; margin: 14px 140px 0 32px; }
+.note-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.note-head { flex: none; padding: 18px 140px 0 32px; }
+.note-title-input {
+  display: block;
+  width: 100%;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+  letter-spacing: -.02em;
+  color: var(--label);
+  border-bottom: 1.5px solid transparent;
+  user-select: text;
+}
+.note-title-input::placeholder { color: var(--label-3); font-weight: 600; }
+.note-title-input:focus { outline: none; border-bottom-color: var(--accent); }
+.note-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 32px;
+  border-bottom: 1px solid var(--sep);
+}
+.note-limit { flex: none; padding: var(--sp-2) 32px 0; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--red); }
+.note-body { flex: 1; min-height: 0; overflow-y: auto; }
+.note-editor, .note-preview { display: block; width: 100%; max-width: 760px; margin: 0 auto; padding: var(--sp-5) 32px 80px; }
+.note-editor {
+  min-height: 100%;
+  border: 0;
+  background: transparent;
+  resize: none;
+  font-family: var(--font-ui);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  font-weight: 400;
+  color: var(--label);
+  overflow: hidden;
+  user-select: text;
+}
+.note-editor::placeholder { color: var(--label-3); }
+.note-editor:focus { outline: none; }
+.note-preview { font-size: var(--fs-note); line-height: var(--lh-note); user-select: text; }
+.note-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-md); }
+.note-preview-err { max-width: 760px; margin: 0 auto; padding: var(--sp-5) 32px; font-size: var(--fs-control); line-height: 20px; color: var(--red); }
+.note-empty { flex: 1; display: grid; place-items: center; padding: var(--sp-6); }
+
+/* ---------- 保存状态（12/17：字数 · ● 已保存 / 未保存 / 保存中… / 保存失败·重试） ---------- */
+.save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  line-height: var(--lh-meta);
+  color: var(--label-2);
+  white-space: nowrap;
+}
+.save .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: none; }
+.save.is-dirty .dot { background: var(--orange); }
+.save.is-saving .dot { background: var(--blue); animation: save-pulse 900ms ease-in-out infinite; }
+.save.is-failed { color: var(--red); }
+.save.is-failed .dot { background: var(--red); }
+.save .btn--plain { height: 18px; padding: 0 var(--sp-1); color: var(--red); }
+.save .btn--plain:hover { background: color-mix(in srgb, var(--red) 12%, transparent); }
+@keyframes save-pulse { 50% { opacity: .25; } }
+
+@media (hover: hover) and (pointer: fine) {
+  .note-item:hover:not([aria-current="true"]) { background: var(--fill); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-item { transition-property: opacity; }
+  .save.is-saving .dot { animation: none; }
+}
+
+/* 窄窗口（< 880px）：侧栏收成图标栏后，列表 280 + 编辑器仍并排；收紧编辑器标题右让位 */
+@container (max-width: 879px) {
+  .note-pane > .notice { margin: 12px 132px 0 var(--sp-4); }
+  .note-head { padding: 18px 132px 0 var(--sp-4); }
+  .note-toolbar { padding: 10px var(--sp-4); }
+  .note-limit { padding: var(--sp-2) var(--sp-4) 0; }
+  .note-editor, .note-preview { padding: var(--sp-4) var(--sp-4) var(--sp-10); }
+}

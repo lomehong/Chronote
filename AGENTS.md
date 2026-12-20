@@ -1,0 +1,99 @@
+# AGENTS.md
+
+本文件给在这个仓库里工作的 AI Agent 使用。进入子目录前先读本文件；子目录若有更具体的 `AGENTS.md`，以子目录为准。
+
+## 1. 项目速览
+
+- **产品**：`时简 Chronote` —— 单人、本地、离线的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）。
+- **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
+- **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。
+- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
+- **界面**：macOS 风格、系统蓝强调色、深浅两套主题；取值以 `docs/ui-design-v0.3.md` 为准。
+
+## 2. 权威文档
+
+1. `docs/product-design-v0.1.md` —— 需求权威（功能、规则 5.x～8.x、验收 AC-01～AC-38）。**不直接修改**；差异与意见走评审。
+2. `docs/technical-design-v0.1.md` —— 实现级设计：分层、数据模型、事务边界、IPC 契约、测试矩阵、切片。
+3. `docs/ui-design-v0.3.md` —— 界面权威（令牌、字阶、布局、控件、主题、动效）。v0.1 / v0.2 已作废，只作历史。
+4. `原型/chronote-主界面.html` —— 单文件视觉原型（评审用，不是产品代码）。
+5. `docs/reports/` —— 各切片的验收记录，**只追加，不改写历史结论**；没验的写「未验」。
+
+## 3. 常用命令
+
+在仓库根目录执行（前端命令也可在 `ui/` 目录里执行；使用 npm，不要用 pnpm）。
+
+```bash
+# 全量门（按序，cargo 不并行）
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --jobs 2 -- -D warnings
+cargo test --workspace --jobs 2
+bash scripts/structure-guards.sh
+npm --prefix ui run check      # tsc --noEmit + eslint + node --test
+npm --prefix ui run build
+
+# 字体 / 图标资源（改了 ui/package.json 字体版本或样式后）
+node scripts/gen-fonts.mjs     # → ui/public/fonts/* + ui/src/styles/fonts.css
+node scripts/gen-app-icon.mjs  # → src-tauri/icons/app-icon.png，再 npx tauri icon 生成各尺寸
+
+# 构建应用壳（内嵌 ui/dist；本机 cargo target 目录由 ~/.cargo/config.toml 指向 ~/.cargo/shared-target）
+npm --prefix ui run build
+cargo build -p chronote --features custom-protocol --jobs 2
+```
+
+### Cargo 资源红线（必须遵守）
+
+开发机曾因 cargo 高并发导致整机冻结并需强制重启：
+
+- 所有会编译的 cargo 命令**显式加 `--jobs 2`**。
+- **不并行跑两个 cargo 命令**；不在跑 cargo 的同时跑大型前端构建。
+- 不随手 `cargo clean`。
+- 只跑需要的包（`-p chronote-core` 等），尽量不无谓全量重编。
+
+## 4. 架构与依赖方向
+
+```text
+ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-core
+                │                                   ▲
+                └────▶ chronote-markdown            └─（core 不依赖任何本仓 crate）
+```
+
+- 只能自上而下依赖，不得反向或跨层。
+- **口径只有一处权威**：哪些对象进哪个列表、怎么排，全部在 `chronote-core` 的投影函数（`views::*`、`sort`）。前端不做业务判定，SQL 不重复写口径（笔记正文 `LIKE` 搜索是唯一例外）。
+- 时间通过 `chronote_core::clock::Clock` 注入（`SystemClock` / 测试用 `FixedClock`）；投影是「快照 + 参数 + 今天」的纯函数。
+- 写路径：每个写方法一个 `BEGIN IMMEDIATE` 事务；提交成功后才重建快照（`RwLock` 整体替换）；失败时快照不动。`chronote-storage` 的写方法接收调用方传入的 UTC 时间戳（`clock.stamp()` 格式，毫秒精度、`Z` 结尾）。
+- IPC：`ui/src/shared/contract.ts` 手工镜像 Rust 的 serde 类型；`fixtures/contract/*.json` 由 `chronote-core` 的 `tests/contract.rs` 产出/比对（`UPDATE_FIXTURES=1 cargo test -p chronote-core --jobs 2 --test contract` 更新），`ui/tests/unit/contract.test.mjs` 比对。
+
+## 5. 硬约束（红线）
+
+1. **全仓不写 `unsafe`**（`[workspace.lints.rust] unsafe_code = "forbid"`，无例外目录）。
+2. 非测试代码不得出现 `unwrap` / `expect`（clippy deny；`clippy.toml` 只对测试放行）。错误用 `?` 与结构化错误类型传播。
+3. 三个 crate（`chronote-core` / `chronote-storage` / `chronote-markdown`）不得依赖 Tauri；它们是被 `cargo tree` 守卫的纯逻辑 / 存储层。
+4. 前端不得直接读写数据库或文件系统，不发网络请求：`ui/src` 不出现 `fetch(`、`XMLHttpRequest`、`http://` / `https://` 字面量（允许名单为空）。
+5. 依赖版本只在根 `Cargo.toml` 的 `[workspace.dependencies]` 声明一次；成员 crate 的依赖只写 `{ workspace = true }`（可带 `features`）。
+6. `src-tauri/capabilities/` 权限逐项列出：不用 `core:default`、不用 `*:default` 默认集合、不用 `:deny-`、不用通配、窗口标签逐个列出。
+7. 数据不变量（`chronote-core` + 数据库 CHECK）：`status = 'done'` 当且仅当 `completed_at` 非空；同一对 `(task_id, note_id)` 至多一条；关联两端必须存在；回收站只改 `deleted_at` 不删行不删关系；时间戳一律 UTC RFC 3339 毫秒精度 `Z` 结尾。
+8. Markdown 渲染只输出白名单元素（`chronote-markdown`）：受限 HTML、图片只留替代文字、链接仅 `http` / `https`、原始 HTML 整体丢弃。
+9. 不自动创建示例数据或欢迎笔记；界面不显示虚假的成功（保存成功前不显示“已保存”）。
+
+## 6. 不要做
+
+- 不要改 `docs/product-design-v0.1.md`；不要恢复已作废的 `ui-design-v0.1/0.2`（纸墨 / 照搬 atoll 的紧凑数值）。
+- 不要在 `ui/src` 里引入路由库、状态库或网络请求；不引入不必要的依赖（先确认设计文档是否允许）。
+- 不要把界面取值改回 atoll 008 的紧凑数值；侧栏保持 22px 彩色圆角图标块 + 白色实心字形，通用线性图标线宽 2（见 `ui-design-v0.3.md` §12）。
+- 不要做拖拽排序 / 拖拽改期；不要加入提醒、AI、账号、同步、云、协作、附件等首版排除的能力。
+- 不要 `git init`、提交、推送或发版，除非所有者明确要求。
+- 不要用 `pnpm`（本机 pnpm shim 不可用），用 `npm`。
+
+## 7. 当前切片状态
+
+| 切片 | 范围 | 状态 |
+| --- | --- | --- |
+| S0 地基 | workspace、lints、守卫、AGENTS.md；core（实体/校验/流转/排序/五个投影/时钟）；storage（建表/CRUD/事务单元/快照/搜索/独占锁探针）；markdown；最小应用壳与前端外壳（今日页空状态） | 已落地，验收记录见 `docs/reports/S0-foundation.md` |
+| S1 任务与今日 | 快速录入、任务页、详情侧栏、编辑、完成 / 重开、改期 / 取消安排 | 已落地，验收记录见 `docs/reports/S1-tasks-today.md` |
+| S2 计划 | 日 / 周视图、日期切换、按日新建、安排已有任务 | 已落地，验收记录见 `docs/reports/S2-plan.md` |
+| S3 笔记 | 列表、编辑 / 预览、自动保存状态机、离开保护、搜索、上限、字体核对 | 已落地，验收记录见 `docs/reports/S3-notes.md` |
+| S4 双向关联 | 任务详情关联笔记区、笔记来源返回与关联条、关联选择器、新建关联任务弹层、两个方向的新建并关联、解除关联、笔记页独立详情层 | 已落地，验收记录见 `docs/reports/S4-links.md` |
+| S5 回顾 | 最近七天 / 自然周、三列表与摘要、待继续计划改期 / 取消安排 | 已落地，验收记录见 `docs/reports/S5-review.md` |
+| S6 回收站与设置窗口 | 移入 / 恢复 / 永久删除、隐藏提示「前往回收站」入口、设置窗口（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化 | 已落地，验收记录见 `docs/reports/S6-trash-settings.md`（完整备份 / 恢复入口随 S7） |
+| S7 备份与恢复 | 备份、检查、恢复前备份、事务替换、恢复向导，含跨窗口 flushOrAsk() 与损坏数据保留 / 恢复向导 | 已落地，验收记录见 `docs/reports/S7-backup-restore.md` |
+| S8 打磨与验收 | 仅键盘、真实 820×560 窄窗口、性能实测（release 全部预算内）、窗口化列表 / 索引等优化、字体方案确认 | 已落地，验收记录见 `docs/reports/S8-polish-acceptance.md` |

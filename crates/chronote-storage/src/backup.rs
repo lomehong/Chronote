@@ -1,0 +1,777 @@
+//! 完整备份与恢复（技术方案 §7）。
+//!
+//! 备份文件是 UTF-8（无 BOM）JSON：`format` / `version` / `app` / `created_at` / `counts` /
+//! `data` / `checksum`。校验和是 `data` 规范化序列化（任务、笔记按 id 升序，关联按
+//! `(task_id, note_id)` 升序，字段顺序由结构体声明固定）后的 SHA-256（小写十六进制）。
+//! 读取时把解析出的 `data` 重新规范化再算校验和并比对；因此输入里的记录顺序不影响判定。
+//!
+//! 写入先落到目标目录下的临时文件，`flush` + `sync_all` 后再改名为目标文件；任一步失败
+//! 都会删除临时文件。恢复在单个 `BEGIN IMMEDIATE` 事务里清空三张表并整体写入备份记录。
+
+use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use chrono::NaiveDateTime;
+use chronote_core::link::Link;
+use chronote_core::note::{validate_body, validate_title as validate_note_title, Note};
+use chronote_core::task::{
+    validate_description, validate_title as validate_task_title, Task, TaskStatus,
+};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::db::{in_tx, Db};
+use crate::error::StorageError;
+use crate::notes::{note_from_row, NOTE_COLS};
+use crate::tasks::{task_from_row, TASK_COLS};
+
+/// 备份文件大小上限：256 MB（技术方案 7.3 步骤 1）。
+pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
+
+const FORMAT: &str = "chronote-backup";
+const VERSION: u32 = 1;
+const APP_NAME: &str = "chronote";
+
+/// 备份记录数量（文件头 `counts` 与检查结果共用；IPC 契约由前端手工镜像）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupCounts {
+    pub tasks: u64,
+    pub notes: u64,
+    pub links: u64,
+    pub trashed_tasks: u64,
+    pub trashed_notes: u64,
+}
+
+/// 备份成功的结果（文件已完整落盘，`last_backup_at` 已更新）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupCreated {
+    pub path: PathBuf,
+    pub created_at: String,
+    pub counts: BackupCounts,
+}
+
+/// 恢复成功的结果（`pre_restore_backup_path = None` 仅用于数据无法打开后的恢复向导）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreOutcome {
+    pub pre_restore_backup_path: Option<PathBuf>,
+    pub restored_at: String,
+    pub counts: BackupCounts,
+}
+
+/// 规范化后的备份数据（记录顺序固定）。同时是校验和的计算对象。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BackupData {
+    pub(crate) tasks: Vec<Task>,
+    pub(crate) notes: Vec<Note>,
+    pub(crate) links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BackupApp {
+    name: String,
+    version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BackupChecksum {
+    algorithm: String,
+    value: String,
+}
+
+/// 输出用的备份文件结构（字段顺序即文件里的固定顺序）。
+#[derive(Debug, Serialize)]
+struct BackupFile {
+    format: String,
+    version: u32,
+    app: BackupApp,
+    created_at: String,
+    counts: BackupCounts,
+    data: BackupData,
+    checksum: BackupChecksum,
+}
+
+struct LoadedBackup {
+    data: BackupData,
+    counts: BackupCounts,
+}
+
+/// 测试专用故障点（技术方案 11.3）：只在 `cfg(test)` 下可注入，用来验证失败路径。
+pub(crate) mod fault {
+    use crate::error::StorageError;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[allow(dead_code)]
+    pub(crate) enum FaultPoint {
+        /// 备份：临时文件已写完并同步、尚未改名到目标文件
+        BackupAfterTemp,
+        /// 恢复：生成恢复前备份之前
+        PreRestoreBackup,
+        /// 恢复：事务内已清空三表并写入任务、尚未写入笔记与关联
+        RestoreAfterTasks,
+    }
+
+    #[cfg(test)]
+    use std::cell::Cell;
+
+    #[cfg(test)]
+    thread_local! {
+        static NEXT: Cell<Option<FaultPoint>> = const { Cell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm(point: FaultPoint) {
+        NEXT.with(|c| c.set(Some(point)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disarm() {
+        NEXT.with(|c| c.set(None));
+    }
+
+    pub(crate) fn fail_point(_point: FaultPoint) -> Result<(), StorageError> {
+        #[cfg(test)]
+        {
+            NEXT.with(|c| {
+                if c.get() == Some(_point) {
+                    c.set(None);
+                    Err(StorageError::Database(format!(
+                        "测试注入的故障：{_point:?}"
+                    )))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        #[cfg(not(test))]
+        {
+            Ok(())
+        }
+    }
+}
+
+fn invalid(message: impl Into<String>) -> StorageError {
+    StorageError::InvalidBackup(message.into())
+}
+
+fn canonicalize(mut data: BackupData) -> BackupData {
+    data.tasks.sort_by(|a, b| a.id.cmp(&b.id));
+    data.notes.sort_by(|a, b| a.id.cmp(&b.id));
+    data.links.sort_by(|a, b| {
+        a.task_id
+            .cmp(&b.task_id)
+            .then_with(|| a.note_id.cmp(&b.note_id))
+    });
+    data
+}
+
+fn data_bytes(data: &BackupData) -> Result<Vec<u8>, StorageError> {
+    serde_json::to_vec(data).map_err(|e| StorageError::Database(format!("无法序列化备份数据：{e}")))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn counts_of(data: &BackupData) -> BackupCounts {
+    BackupCounts {
+        tasks: data.tasks.len() as u64,
+        notes: data.notes.len() as u64,
+        links: data.links.len() as u64,
+        trashed_tasks: data.tasks.iter().filter(|t| t.deleted_at.is_some()).count() as u64,
+        trashed_notes: data.notes.iter().filter(|n| n.deleted_at.is_some()).count() as u64,
+    }
+}
+
+/// 时间戳必须是 UTC RFC 3339 毫秒精度、`Z` 结尾（如 `2026-12-19T07:30:00.000Z`）。
+fn is_utc_stamp(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 24 {
+        return false;
+    }
+    let shape_ok = bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'.'
+        && bytes[23] == b'Z';
+    if !shape_ok {
+        return false;
+    }
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 7 | 10 | 13 | 16 | 19 | 23) {
+            continue;
+        }
+        if !b.is_ascii_digit() {
+            return false;
+        }
+    }
+    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.3fZ").is_ok()
+}
+
+fn check_task_shape(task: &Task) -> Result<(), StorageError> {
+    if task.id.trim().is_empty() {
+        return Err(invalid("文件无效：存在没有标识的任务。"));
+    }
+    let title = validate_task_title(&task.title)
+        .map_err(|e| invalid(format!("文件无效：任务标题不符合要求（{}）。", e.message)))?;
+    if title != task.title {
+        return Err(invalid("文件无效：任务标题含有首尾空白。"));
+    }
+    validate_description(&task.description)
+        .map_err(|e| invalid(format!("文件无效：任务描述不符合要求（{}）。", e.message)))?;
+    if (task.status == TaskStatus::Done) != task.completed_at.is_some() {
+        return Err(invalid("文件无效：任务状态与完成时间不一致。"));
+    }
+    for (label, stamp) in [
+        ("创建时间", Some(task.created_at.as_str())),
+        ("更新时间", Some(task.updated_at.as_str())),
+        ("完成时间", task.completed_at.as_deref()),
+        ("删除时间", task.deleted_at.as_deref()),
+    ] {
+        if let Some(s) = stamp {
+            if !is_utc_stamp(s) {
+                return Err(invalid(format!("文件无效：任务{label}的格式不正确。")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_note_shape(note: &Note) -> Result<(), StorageError> {
+    if note.id.trim().is_empty() {
+        return Err(invalid("文件无效：存在没有标识的笔记。"));
+    }
+    let title = validate_note_title(&note.title)
+        .map_err(|e| invalid(format!("文件无效：笔记标题不符合要求（{}）。", e.message)))?;
+    if title != note.title {
+        return Err(invalid("文件无效：笔记标题含有首尾空白。"));
+    }
+    validate_body(&note.body)
+        .map_err(|e| invalid(format!("文件无效：笔记正文不符合要求（{}）。", e.message)))?;
+    for (label, stamp) in [
+        ("创建时间", Some(note.created_at.as_str())),
+        ("更新时间", Some(note.updated_at.as_str())),
+        ("删除时间", note.deleted_at.as_deref()),
+    ] {
+        if let Some(s) = stamp {
+            if !is_utc_stamp(s) {
+                return Err(invalid(format!("文件无效：笔记{label}的格式不正确。")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_links(data: &BackupData) -> Result<(), StorageError> {
+    let mut task_ids = HashSet::new();
+    for task in &data.tasks {
+        if !task_ids.insert(task.id.as_str()) {
+            return Err(invalid(format!(
+                "关联不完整：任务标识重复（{}）。",
+                task.id
+            )));
+        }
+    }
+    let mut note_ids = HashSet::new();
+    for note in &data.notes {
+        if !note_ids.insert(note.id.as_str()) {
+            return Err(invalid(format!(
+                "关联不完整：笔记标识重复（{}）。",
+                note.id
+            )));
+        }
+    }
+    let mut missing_tasks = 0usize;
+    let mut missing_notes = 0usize;
+    let mut pairs = HashSet::new();
+    let mut duplicate_pairs = 0usize;
+    for link in &data.links {
+        if !is_utc_stamp(&link.created_at) {
+            return Err(invalid("文件无效：关联创建时间的格式不正确。"));
+        }
+        if !task_ids.contains(link.task_id.as_str()) {
+            missing_tasks += 1;
+        }
+        if !note_ids.contains(link.note_id.as_str()) {
+            missing_notes += 1;
+        }
+        if !pairs.insert((link.task_id.as_str(), link.note_id.as_str())) {
+            duplicate_pairs += 1;
+        }
+    }
+    if missing_tasks > 0 {
+        return Err(invalid(format!(
+            "关联不完整：有 {missing_tasks} 条关联指向不存在的任务。"
+        )));
+    }
+    if missing_notes > 0 {
+        return Err(invalid(format!(
+            "关联不完整：有 {missing_notes} 条关联指向不存在的笔记。"
+        )));
+    }
+    if duplicate_pairs > 0 {
+        return Err(invalid(format!(
+            "关联不完整：有 {duplicate_pairs} 对重复的关联。"
+        )));
+    }
+    Ok(())
+}
+
+/// 读取并完整校验备份文件（技术方案 7.3 六个步骤）。
+fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
+    // 1) 可读、不超过 256 MB、合法 JSON
+    let meta = std::fs::metadata(path)
+        .map_err(|e| invalid(format!("文件无效：无法读取所选文件（{e}）。")))?;
+    if !meta.is_file() {
+        return Err(invalid("文件无效：所选位置不是文件。"));
+    }
+    if meta.len() > MAX_BACKUP_BYTES {
+        return Err(invalid("文件无效：备份文件超过 256 MB。"));
+    }
+    let bytes =
+        std::fs::read(path).map_err(|e| invalid(format!("文件无效：无法读取所选文件（{e}）。")))?;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Err(invalid("文件无效：备份文件不能带 BOM。"));
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("文件无效：不是合法的 JSON 文件。"))?;
+    if !value.is_object() {
+        return Err(invalid("文件无效：不是合法的备份文件。"));
+    }
+
+    // 2) format
+    if value.get("format").and_then(|v| v.as_str()) != Some(FORMAT) {
+        return Err(invalid("文件无效：不是时简的备份文件。"));
+    }
+
+    // 3) version
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| invalid("文件无效：缺少有效的版本号。"))?;
+    if version != u64::from(VERSION) {
+        return Err(StorageError::UnsupportedVersion(format!(
+            "版本不支持：这个备份的版本是 {version}，当前应用支持版本 {VERSION}。"
+        )));
+    }
+
+    // 4) 校验和：先解析 data（仅结构 / 类型），重新规范化再算 SHA-256 并比对
+    let checksum = value
+        .get("checksum")
+        .and_then(|c| c.as_object())
+        .ok_or_else(|| invalid("文件无效：缺少校验和。"))?;
+    let algorithm = checksum.get("algorithm").and_then(|v| v.as_str());
+    let expected = checksum.get("value").and_then(|v| v.as_str());
+    let (Some("sha256"), Some(expected)) = (algorithm, expected) else {
+        return Err(invalid("文件无效：校验和格式不正确。"));
+    };
+    let data_value = value
+        .get("data")
+        .ok_or_else(|| invalid("文件无效：缺少备份数据。"))?;
+    let parsed: BackupData = serde_json::from_value(data_value.clone())
+        .map_err(|_| invalid("文件无效：数据结构不完整或字段类型不正确。"))?;
+    let data = canonicalize(parsed);
+    let canonical = data_bytes(&data)?;
+    let computed = sha256_hex(&canonical);
+    if computed != expected.to_ascii_lowercase() {
+        return Err(invalid("文件已损坏，校验和不匹配。"));
+    }
+
+    // 5) 文件头其余字段与数据字段校验
+    let app = value
+        .get("app")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| invalid("文件无效：缺少应用信息。"))?;
+    if app.get("name").and_then(|v| v.as_str()) != Some(APP_NAME)
+        || !matches!(app.get("version").and_then(|v| v.as_str()), Some(v) if !v.is_empty())
+    {
+        return Err(invalid("文件无效：应用信息不正确。"));
+    }
+    let created_at = value
+        .get("created_at")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| invalid("文件无效：缺少创建时间。"))?;
+    if !is_utc_stamp(created_at) {
+        return Err(invalid("文件无效：创建时间的格式不正确。"));
+    }
+    let counts_value = value
+        .get("counts")
+        .ok_or_else(|| invalid("文件无效：缺少数量统计。"))?;
+    let counts: BackupCounts = serde_json::from_value(counts_value.clone())
+        .map_err(|_| invalid("文件无效：数量统计格式不正确。"))?;
+    let actual_counts = counts_of(&data);
+    if counts != actual_counts {
+        return Err(invalid("文件无效：数量统计与备份数据不一致。"));
+    }
+    for task in &data.tasks {
+        check_task_shape(task)?;
+    }
+    for note in &data.notes {
+        check_note_shape(note)?;
+    }
+
+    // 6) id 不重复、关联两端存在、同一对关系不重复
+    check_links(&data)?;
+
+    Ok(LoadedBackup {
+        data,
+        counts: actual_counts,
+    })
+}
+
+/// 写入临时文件 → flush + sync → 改名到目标文件；失败清理临时文件（技术方案 7.2 步骤 3～4）。
+fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageError> {
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| StorageError::Database("备份路径无效".to_string()))?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_path = parent.join(format!(".{file_name}.{}-{nonce}.tmp", std::process::id()));
+
+    let attempt = (|| -> Result<(), StorageError> {
+        let json = serde_json::to_string_pretty(file)
+            .map_err(|e| StorageError::Database(format!("无法生成备份内容：{e}")))?;
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+        out.write_all(json.as_bytes())
+            .and_then(|_| out.write_all(b"\n"))
+            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+        out.flush()
+            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+        out.sync_all()
+            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+        drop(out);
+        fault::fail_point(fault::FaultPoint::BackupAfterTemp)?;
+
+        // Windows 的 rename 不覆盖已存在的目标：保存对话框已确认覆盖时，先移除旧文件再改名。
+        match std::fs::rename(&temp_path, target) {
+            Ok(()) => Ok(()),
+            Err(first) => {
+                if target.exists() {
+                    std::fs::remove_file(target).map_err(|e| {
+                        StorageError::Database(format!("无法替换目标备份文件：{e}（{first}）"))
+                    })?;
+                    std::fs::rename(&temp_path, target)
+                        .map_err(|e| StorageError::Database(format!("无法完成备份文件写入：{e}")))
+                } else {
+                    Err(StorageError::Database(format!(
+                        "无法完成备份文件写入：{first}"
+                    )))
+                }
+            }
+        }
+    })();
+
+    if attempt.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    attempt
+}
+
+fn insert_task_full(conn: &Connection, task: &Task) -> Result<(), StorageError> {
+    let planned = task.planned_date.map(|d| d.format("%Y-%m-%d").to_string());
+    conn.execute(
+        "INSERT INTO tasks (id, title, description, status, planned_date, completed_at, created_at, updated_at, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            task.id.as_str(),
+            task.title.as_str(),
+            task.description.as_str(),
+            task.status.as_str(),
+            planned.as_deref(),
+            task.completed_at.as_deref(),
+            task.created_at.as_str(),
+            task.updated_at.as_str(),
+            task.deleted_at.as_deref(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_note_full(conn: &Connection, note: &Note) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            note.id.as_str(),
+            note.title.as_str(),
+            note.body.as_str(),
+            note.created_at.as_str(),
+            note.updated_at.as_str(),
+            note.deleted_at.as_deref(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_link_full(conn: &Connection, link: &Link) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO task_note_links (task_id, note_id, created_at) VALUES (?1, ?2, ?3)",
+        params![
+            link.task_id.as_str(),
+            link.note_id.as_str(),
+            link.created_at.as_str()
+        ],
+    )?;
+    Ok(())
+}
+
+/// 检查备份文件（只读，不改数据库）：通过后返回记录数量（技术方案 7.3）。
+pub fn inspect_backup(path: &Path) -> Result<BackupCounts, StorageError> {
+    load_backup(path).map(|loaded| loaded.counts)
+}
+
+impl Db {
+    /// 在一个事务内读取三张表的一致快照（全部列，含回收站对象），并规范化排序。
+    fn read_backup_data(&mut self) -> Result<BackupData, StorageError> {
+        let tx = self.conn.transaction()?;
+        let mut tasks = Vec::new();
+        {
+            let mut stmt = tx.prepare(&format!("SELECT {TASK_COLS} FROM tasks ORDER BY id"))?;
+            let rows = stmt.query_map([], task_from_row)?;
+            for row in rows {
+                tasks.push(row?);
+            }
+        }
+        let mut notes = Vec::new();
+        {
+            let mut stmt = tx.prepare(&format!("SELECT {NOTE_COLS} FROM notes ORDER BY id"))?;
+            let rows = stmt.query_map([], note_from_row)?;
+            for row in rows {
+                notes.push(row?);
+            }
+        }
+        let mut links = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT task_id, note_id, created_at FROM task_note_links ORDER BY task_id, note_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Link {
+                    task_id: row.get(0)?,
+                    note_id: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })?;
+            for row in rows {
+                links.push(row?);
+            }
+        }
+        tx.commit()?;
+        Ok(canonicalize(BackupData {
+            tasks,
+            notes,
+            links,
+        }))
+    }
+
+    fn write_backup_file(
+        &mut self,
+        target: &Path,
+        now: &str,
+        app_version: &str,
+        update_last_backup: bool,
+    ) -> Result<BackupCreated, StorageError> {
+        let data = self.read_backup_data()?;
+        let counts = counts_of(&data);
+        let bytes = data_bytes(&data)?;
+        let file = BackupFile {
+            format: FORMAT.to_string(),
+            version: VERSION,
+            app: BackupApp {
+                name: APP_NAME.to_string(),
+                version: app_version.to_string(),
+            },
+            created_at: now.to_string(),
+            counts,
+            data,
+            checksum: BackupChecksum {
+                algorithm: "sha256".to_string(),
+                value: sha256_hex(&bytes),
+            },
+        };
+        write_backup_atomic(target, &file)?;
+        if update_last_backup {
+            self.meta_set("last_backup_at", now)?;
+        }
+        Ok(BackupCreated {
+            path: target.to_path_buf(),
+            created_at: now.to_string(),
+            counts,
+        })
+    }
+
+    /// 完整备份（技术方案 7.2）：读取一致快照 → 写临时文件并同步 → 改名到目标 →
+    /// 成功后写入 `meta.last_backup_at`。任一步失败都不更新 `last_backup_at`，目标位置不留
+    /// 临时或“看起来有效”的文件。
+    pub fn create_backup(
+        &mut self,
+        target: &Path,
+        now: &str,
+        app_version: &str,
+    ) -> Result<BackupCreated, StorageError> {
+        self.write_backup_file(target, now, app_version, true)
+    }
+
+    /// 从备份恢复（技术方案 7.4）：
+    /// 1. 重新检查备份文件（失败时当前数据不变）；
+    /// 2. `pre_restore_path = Some` 时先为当前数据生成恢复前备份（失败则停止恢复）；
+    /// 3. 单事务清空三表并写入备份中的全部记录（失败自动回滚）；
+    /// 4. 提交成功后写入 `meta.last_restore_at`。
+    pub fn restore_backup(
+        &mut self,
+        backup_path: &Path,
+        pre_restore_path: Option<&Path>,
+        now: &str,
+        app_version: &str,
+    ) -> Result<RestoreOutcome, StorageError> {
+        let loaded = load_backup(backup_path)?;
+
+        if let Some(pre_path) = pre_restore_path {
+            fault::fail_point(fault::FaultPoint::PreRestoreBackup)?;
+            self.write_backup_file(pre_path, now, app_version, false)?;
+        }
+
+        let data = &loaded.data;
+        in_tx(&mut self.conn, |tx| {
+            tx.execute("DELETE FROM task_note_links", [])?;
+            tx.execute("DELETE FROM notes", [])?;
+            tx.execute("DELETE FROM tasks", [])?;
+            for task in &data.tasks {
+                insert_task_full(tx, task)?;
+            }
+            fault::fail_point(fault::FaultPoint::RestoreAfterTasks)?;
+            for note in &data.notes {
+                insert_note_full(tx, note)?;
+            }
+            for link in &data.links {
+                insert_link_full(tx, link)?;
+            }
+            Ok(())
+        })?;
+
+        self.meta_set("last_restore_at", now)?;
+        Ok(RestoreOutcome {
+            pre_restore_backup_path: pre_restore_path.map(Path::to_path_buf),
+            restored_at: now.to_string(),
+            counts: loaded.counts,
+        })
+    }
+}
+
+/// 仅测试用：读取一个有效备份，改写 `data` 后重新规范化、重算数量与校验和并写回新文件。
+#[cfg(test)]
+pub(crate) fn write_variant_for_test(
+    src: &Path,
+    dst: &Path,
+    mutate: impl FnOnce(&mut BackupData),
+) -> Result<(), StorageError> {
+    let text = std::fs::read_to_string(src)
+        .map_err(|e| StorageError::Database(format!("读取测试备份失败：{e}")))?;
+    let mut value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| StorageError::Database(format!("解析测试备份失败：{e}")))?;
+    let data_value = value
+        .get("data")
+        .cloned()
+        .ok_or_else(|| StorageError::Database("测试备份缺少 data".to_string()))?;
+    let mut data: BackupData = serde_json::from_value(data_value)
+        .map_err(|e| StorageError::Database(format!("测试备份 data 无法解析：{e}")))?;
+    mutate(&mut data);
+    let data = canonicalize(data);
+    let counts = counts_of(&data);
+    let checksum = sha256_hex(&data_bytes(&data)?);
+    let data_json = serde_json::to_value(&data)
+        .map_err(|e| StorageError::Database(format!("测试备份 data 无法序列化：{e}")))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("data".to_string(), data_json);
+        obj.insert(
+            "counts".to_string(),
+            serde_json::to_value(counts)
+                .map_err(|e| StorageError::Database(format!("测试备份 counts 无法序列化：{e}")))?,
+        );
+        if let Some(checksum_obj) = obj.get_mut("checksum").and_then(|v| v.as_object_mut()) {
+            checksum_obj.insert("value".to_string(), serde_json::Value::String(checksum));
+        }
+    }
+    let text = serde_json::to_string_pretty(&value)
+        .map_err(|e| StorageError::Database(format!("测试备份无法序列化：{e}")))?;
+    std::fs::write(dst, text)
+        .map_err(|e| StorageError::Database(format!("写入测试备份失败：{e}")))?;
+    Ok(())
+}
+
+/// 把无法打开的数据文件改名保留（技术方案 7.5）：`chronote.db*` →
+/// `chronote.db.corrupt-<stamp>*`，不删除、不改写任何现有文件。
+///
+/// 返回改名后的文件名（按 db / wal / shm 顺序）；中途失败时尽力把已改名的文件还原并返回错误。
+pub fn quarantine_database_files(
+    data_dir: &Path,
+    stamp: &str,
+) -> Result<Vec<String>, StorageError> {
+    let suffixes = ["", "-wal", "-shm"];
+    let mut present: Vec<(String, &str)> = Vec::new();
+    for suffix in suffixes {
+        let name = format!("chronote.db{suffix}");
+        if data_dir.join(&name).exists() {
+            present.push((name, suffix));
+        }
+    }
+    if present.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut base = format!("chronote.db.corrupt-{stamp}");
+    let mut serial = 2u32;
+    while present
+        .iter()
+        .any(|(_, suffix)| data_dir.join(format!("{base}{suffix}")).exists())
+    {
+        base = format!("chronote.db.corrupt-{stamp}-{serial}");
+        serial += 1;
+        if serial > 10_000 {
+            return Err(StorageError::Database(
+                "无法为损坏的数据文件找到可用的保留名称".to_string(),
+            ));
+        }
+    }
+
+    let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (original, suffix) in &present {
+        let from = data_dir.join(original);
+        let to_name = format!("{base}{suffix}");
+        let to = data_dir.join(&to_name);
+        if let Err(e) = std::fs::rename(&from, &to) {
+            for (done_from, done_to) in renamed.iter().rev() {
+                let _ = std::fs::rename(done_to, done_from);
+            }
+            return Err(StorageError::Database(format!(
+                "无法保留损坏的数据文件（{original}）：{e}"
+            )));
+        }
+        renamed.push((from, to));
+    }
+    Ok(renamed
+        .into_iter()
+        .filter_map(|(_, to)| to.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .collect())
+}

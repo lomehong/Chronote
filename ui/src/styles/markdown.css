@@ -1,0 +1,47 @@
+/* 笔记预览（受限 Markdown 输出，白名单元素；ui-design v0.3 §7.4、技术方案 8.1）。
+   标题 24/19/16 无衬线半粗；行内代码 14 等宽；勾选列表只展示禁用复选框，不是应用任务。 */
+
+.md h1, .md h2, .md h3 { font-weight: 600; letter-spacing: -.012em; line-height: 1.35; margin: 26px 0 var(--sp-2); }
+.md h1 { font-size: var(--fs-md-h1); line-height: var(--lh-md-h1); }
+.md h2 { font-size: var(--fs-md-h2); line-height: var(--lh-md-h2); }
+.md h3 { font-size: var(--fs-md-h3); line-height: var(--lh-md-h3); }
+.md > :first-child { margin-top: 0; }
+.md p { margin: 0 0 var(--sp-3); }
+.md ul, .md ol { margin: 0 0 var(--sp-3); padding-left: 24px; }
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li { margin: 3px 0; }
+.md li > p { margin: 0; }
+.md li > ul, .md li > ol { margin: var(--sp-1) 0 0; }
+.md blockquote { margin: 0 0 var(--sp-3); padding: 2px var(--sp-4); border-left: 3px solid var(--rim); color: var(--label-2); }
+.md code { font-family: var(--font-mono); font-size: var(--fs-code); line-height: var(--lh-code); background: var(--fill); padding: 1px 5px; border-radius: 5px; }
+.md pre { margin: 0 0 var(--sp-3); padding: var(--sp-3) 14px; background: var(--fill); border-radius: var(--r-md); overflow-x: auto; }
+.md pre code { background: none; padding: 0; }
+.md a { color: var(--accent); text-underline-offset: 3px; }
+.md a:hover { text-decoration: underline; }
+
+/* 勾选列表：只展示、不可交互（14px 小圆勾，同周视图 / 关联胶囊）；任务项不显示列表圆点 */
+.md li:has(> input[type="checkbox"]) { list-style: none; }
+.md input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--cb-sm);
+  height: var(--cb-sm);
+  margin: 0 6px 0 0;
+  border: 1.5px solid var(--label-3);
+  border-radius: 50%;
+  background: transparent;
+  display: inline-grid;
+  place-items: center;
+  vertical-align: -2px;
+  pointer-events: none;
+}
+.md input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+.md input[type="checkbox"]:checked::before {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border-left: 1.5px solid var(--on-accent);
+  border-bottom: 1.5px solid var(--on-accent);
+  transform: translateY(-1px) rotate(-45deg);
+}

@@ -1,0 +1,3 @@
+# clippy 配置（技术方案 12.3）：测试代码允许 unwrap / expect；非测试代码一律拒绝。
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

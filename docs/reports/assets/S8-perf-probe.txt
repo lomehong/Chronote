@@ -1,0 +1,8 @@
+PERF snapshot_load_ms: n=30 min=8.60 median=10.63 p95=13.82 max=16.85
+PERF sqlite_write_only_ms: n=30 min=1.70 median=1.97 p95=2.40 max=4.88
+PERF q_tasks_plain_id_only: n=15 min=1.57 median=2.26 p95=2.95 max=2.95
+PERF q_tasks_ordered_id_only: n=15 min=3.54 median=4.88 p95=5.86 max=5.86
+PERF q_notes_ordered_id_only: n=15 min=0.27 median=0.36 p95=0.64 max=0.64
+PERF q_links_ordered: n=15 min=0.10 median=0.11 p95=0.24 max=0.24
+PERF q_tasks_plain_mapped: n=15 min=6.44 median=7.17 p95=8.60 max=8.60
+PERF core_task_search_ms: n=30 min=0.53 median=1.09 p95=2.16 max=2.51

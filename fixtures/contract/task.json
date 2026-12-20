@@ -1,0 +1,11 @@
+{
+  "completed_at": null,
+  "created_at": "2026-12-19T22:00:00.000Z",
+  "deleted_at": null,
+  "description": "把第三章的要点抄下来\n并标注页码",
+  "id": "t_sample",
+  "planned_date": "2026-12-20",
+  "status": "todo",
+  "title": "整理本周读书笔记",
+  "updated_at": "2026-12-19T22:00:00.000Z"
+}

@@ -1,0 +1,36 @@
+[package]
+name = "chronote"
+version.workspace = true
+edition.workspace = true
+description = "时简 Chronote（Tauri 2 应用壳）"
+default-run = "chronote"
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[lib]
+name = "chronote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "chronote"
+path = "src/main.rs"
+
+[features]
+# 生产构建必须开启：没有它 tauri 按开发环境处理，运行时会去连 devUrl（localhost:1431）
+# 而不是内嵌 ui/dist。命令：cargo build -p chronote --features custom-protocol --jobs 2
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+chronote-core = { workspace = true }
+chronote-storage = { workspace = true }
+chronote-markdown = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+tauri = { workspace = true }
+tauri-plugin-single-instance = { workspace = true }
+tauri-plugin-opener = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+
+[lints]
+workspace = true

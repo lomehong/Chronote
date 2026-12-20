@@ -1,0 +1,17 @@
+[package]
+name = "chronote-storage"
+version.workspace = true
+edition.workspace = true
+description = "时简 Chronote 存储：SQLite 建表与迁移、CRUD、事务单元、快照装载"
+
+[dependencies]
+chronote-core = { workspace = true }
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

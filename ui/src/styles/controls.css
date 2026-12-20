@@ -1,0 +1,248 @@
+/* 控件（docs/ui-design-v0.3.md §5）：全部只引用 tokens.css 的语义令牌。 */
+
+/* ---------- 按钮（28 默认档；小号 24 / 大号 34） ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: var(--h-md);
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--label);
+  background: var(--grad-ctl);
+  box-shadow: var(--sh-ctl), 0 0 0 .5px var(--rim);
+  transition: background var(--t-fast) ease, transform var(--t-fast) var(--ease), filter var(--t-fast) ease, box-shadow var(--t-fast) ease;
+}
+.btn:hover { background: var(--grad-ctl-h); }
+.btn:active { background: var(--fill-a); transform: scale(.97); transition-duration: 70ms; }
+.btn:disabled { opacity: .38; pointer-events: none; }
+.btn .icon { width: var(--tile-glyph); height: var(--tile-glyph); }
+.btn--primary, .btn--primary:hover { background: var(--grad-accent); color: var(--on-accent); box-shadow: var(--sh-ctl); }
+.btn--primary:hover { filter: brightness(1.06); }
+.btn--primary:active { filter: brightness(.94); background: var(--grad-accent); }
+.btn--plain { background: transparent; box-shadow: none; color: var(--accent); }
+.btn--plain:hover { background: var(--fill); }
+.btn--danger { color: var(--red); }
+.btn--danger:hover { background: color-mix(in srgb, var(--red) 12%, transparent); box-shadow: none; }
+.btn--danger-prominent { background: var(--grad-danger); color: var(--on-accent); font-weight: 500; box-shadow: var(--sh-ctl); }
+.btn--danger-prominent:active { filter: brightness(.93); }
+.btn--sm { height: var(--h-sm); padding: 0 var(--sp-2); font-size: var(--fs-small); line-height: var(--lh-small); border-radius: var(--r-xs); }
+.btn--lg { height: var(--h-lg); padding: 0 var(--sp-4); font-size: var(--fs-body); line-height: var(--lh-body); border-radius: var(--r-md); }
+
+/* ---------- 图标键（28 × 28，圆角 7，字形 16） ---------- */
+.ibtn {
+  display: grid;
+  place-items: center;
+  width: var(--h-md);
+  height: var(--h-md);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--label-2);
+  flex: none;
+  transition: background var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease);
+}
+.ibtn:hover { background: var(--fill-h); color: var(--label); }
+.ibtn:active { background: var(--fill-a); transform: scale(.92); }
+.ibtn.is-on { background: var(--accent-tint); color: var(--accent); }
+.ibtn .icon { width: var(--ico); height: var(--ico); }
+.ibtn .icon-sm { width: var(--ico-sm); height: var(--ico-sm); }
+
+/* ---------- 分段控件（28 高：内衬 2 + 段 24） ---------- */
+.seg {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border-radius: var(--r-lg);
+  background: var(--seg-bg);
+  box-shadow: var(--sh-inset-seg);
+}
+.seg [role="radio"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: var(--h-sm);
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--label-2);
+  transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
+}
+.seg [role="radio"][aria-checked="true"] { background: var(--seg-on); color: var(--seg-on-fg); box-shadow: var(--sh-knob); }
+.seg [role="radio"]:active { transform: scale(.97); }
+
+/* ---------- 筛选胶囊（24 高） ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--h-sm);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-full);
+  background: var(--fill);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  font-weight: 500;
+  color: var(--label-2);
+  flex: none;
+  transition: background var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease);
+}
+.chip:active { transform: scale(.97); }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+
+/* ---------- 文本框 / 搜索框（28 高） ---------- */
+.field, .search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--h-md);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--field);
+  box-shadow: var(--sh-inset-field);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  color: var(--label);
+}
+input.field, textarea.field { display: block; }
+textarea.field { height: auto; padding: var(--sp-2); resize: none; }
+.search { border-radius: var(--r-md); padding: 0 var(--sp-2); }
+.search .icon { width: var(--tile-glyph); height: var(--tile-glyph); }
+.field::placeholder, .search::placeholder { color: var(--label-3); }
+.field:focus-visible, .search:focus-visible {
+  outline: 0;
+  box-shadow: var(--sh-inset-field), 0 0 0 3px var(--accent-tint), 0 0 0 1px var(--accent);
+}
+.field.is-invalid, .search.is-invalid { box-shadow: 0 0 0 .5px var(--red); }
+
+/* ---------- 任务完成控件：18px 圆形（小号 14px 圆形） ---------- */
+.cb-hit { width: var(--h-sm); height: 30px; margin: 0; display: grid; place-items: center; flex: none; }
+.cb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--cb);
+  height: var(--cb);
+  margin: 0;
+  border: 1.5px solid var(--label-3);
+  border-radius: 50%;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.cb::before {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--on-accent);
+  border-bottom: 2px solid var(--on-accent);
+  transform: translateY(-1px) rotate(-45deg) scale(0);
+  transition: transform var(--t-fast) var(--ease);
+}
+.cb:checked { background: var(--accent); border-color: var(--accent); }
+.cb:checked::before { transform: translateY(-1px) rotate(-45deg) scale(1); }
+.cb:hover { border-color: var(--accent); }
+.cb:active { transform: scale(.9); }
+.cb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cb:disabled { cursor: default; }
+.cb--sm { width: var(--cb-sm); height: var(--cb-sm); }
+.cb--sm::before { width: 7px; height: 4px; border-left-width: 1.5px; border-bottom-width: 1.5px; }
+
+/* ---------- 标签（20 高胶囊）、计数、元信息 ---------- */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-full);
+  font-size: var(--fs-tag);
+  line-height: var(--lh-tag);
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  letter-spacing: .01em;
+}
+.tag--amber { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange); }
+.tag--green { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+.tag--red { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red); }
+.tag--blue { background: color-mix(in srgb, var(--blue) 18%, transparent); color: var(--blue); }
+.count { font-size: var(--fs-small); line-height: var(--lh-small); color: var(--label-2); font-variant-numeric: tabular-nums; font-weight: 500; }
+.meta { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (hover: hover) and (pointer: fine) {
+  .btn--plain:hover { background: var(--fill); }
+  .chip:hover:not([aria-pressed="true"]) { background: var(--fill-h); color: var(--label); }
+  .seg [role="radio"]:hover:not([aria-checked="true"]) { color: var(--label); }
+}
+
+/* ---------- 搜索框内的输入（外层 .search 承担边框与焦点环） ---------- */
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  height: auto;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  color: var(--label);
+}
+.search input::placeholder { color: var(--label-3); }
+.search:focus-within {
+  outline: 0;
+  box-shadow: var(--sh-inset-field), 0 0 0 3px var(--accent-tint), 0 0 0 1px var(--accent);
+}
+.search input:focus-visible { outline: none; } /* 外层 .search 已有焦点环，避免双环 */
+.search .ibtn { width: 22px; height: 22px; border-radius: var(--r-xs); }
+.cb:disabled:hover { border-color: var(--label-3); }
+.cb:checked:disabled:hover { border-color: var(--accent); }
+.cb-hit--sm { width: 22px; height: 22px; }
+
+/* ---------- 内联新建行（Reminders 式；一张小卡，回车提交） ---------- */
+.qa {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 44px;
+  margin: 0 0 var(--sp-3);
+  padding: 6px var(--sp-2) 6px 14px;
+  background: var(--card);
+  border-radius: var(--r-xl);
+  box-shadow: var(--sh-card);
+  transition: box-shadow var(--t-fast) var(--ease);
+}
+.qa:focus-within { box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-tint); }
+.qa.is-invalid { box-shadow: 0 0 0 1px var(--red); }
+.qa > .icon { color: var(--label-3); }
+.qa-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--h-md);
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--label);
+  user-select: text;
+}
+.qa-input:focus { outline: none; }
+.qa-input::placeholder { color: var(--label-3); }
+.qa-err { padding: 0 14px 10px 44px; margin-top: -6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--red); }
+.qa-err[hidden] { display: none; }

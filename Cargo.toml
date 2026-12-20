@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chronote-core",
+    "crates/chronote-storage",
+    "crates/chronote-markdown",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# 依赖版本只在这里声明一次；成员 crate 一律 `{ workspace = true }`（scripts/structure-guards.sh 守着）。
+[workspace.dependencies]
+chronote-core = { path = "crates/chronote-core" }
+chronote-storage = { path = "crates/chronote-storage" }
+chronote-markdown = { path = "crates/chronote-markdown" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark-escape = "0.11"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "=2.6.0"
+
+# 三个纯逻辑 crate 与应用壳都锁死：全仓不写 unsafe（技术方案 1.3-1、1.3-2）。
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+# 测试代码的放行见根目录 clippy.toml。
+
+[profile.dev]
+debug = 0

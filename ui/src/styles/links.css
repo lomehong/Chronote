@@ -1,0 +1,127 @@
+/* 双向关联（S4）—— 任务详情的关联笔记列表、笔记关联条与来源返回、选择器已关联标记、
+   新建关联任务日期胶囊 —— ui-design v0.3 §7.4、§7.6、§7.8。 */
+
+/* ---------- 任务详情：关联笔记区 ---------- */
+.prop--links { align-items: start; }
+.prop--links .prop-label { padding-top: 5px; }
+.link-list {
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.link-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 30px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-xs);
+  color: var(--label);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  text-align: left;
+  min-width: 0;
+  transition: background var(--t-fast) var(--ease);
+}
+.link-item .icon { color: var(--label-2); width: 15px; height: 15px; flex: none; }
+.link-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-empty { color: var(--label-3); font-size: var(--fs-meta); line-height: 18px; padding: var(--sp-1) 6px; }
+.hidden-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--label-2);
+}
+.hidden-hint .icon { width: 14px; height: 14px; color: var(--label-2); flex: none; }
+
+/* ---------- 笔记页：来源返回 ---------- */
+.note-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  margin-left: -8px;
+  border-radius: var(--r-xs);
+  font-size: var(--fs-small);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+  color: var(--label-2);
+  max-width: 100%;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.note-origin:hover { background: var(--fill); color: var(--label); }
+.note-origin .icon { width: var(--ico-sm); height: var(--ico-sm); flex: none; }
+.note-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 笔记页：关联条与关联任务胶囊 ---------- */
+.note-links {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 32px;
+  border-bottom: 1px solid var(--sep);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+}
+.links-label { color: var(--label-2); font-size: var(--fs-small); line-height: var(--lh-meta); font-weight: 500; margin-right: 2px; white-space: nowrap; }
+.link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 3px 0 6px;
+  border-radius: var(--r-sm);
+  background: var(--fill);
+  transition: background var(--t-fast) var(--ease);
+}
+.link-chip .cb-hit--sm { width: 22px; height: 22px; }
+.link-chip.is-done .link-chip-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.link-chip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  color: var(--label);
+}
+.link-chip .meta { font-size: var(--fs-small); line-height: var(--lh-meta); flex: none; }
+.link-chip .ibtn { width: 22px; height: 22px; border-radius: var(--r-xs); }
+.link-chip .ibtn .icon { width: var(--ico-sm); height: var(--ico-sm); }
+.note-links .hidden-hint { padding: 0 2px; }
+.hidden-hint .hidden-action { height: 18px; padding: 0 var(--sp-1); font-size: var(--fs-meta); }
+
+/* ---------- 弹出层：选择器已关联行 / 新建关联任务日期胶囊 ---------- */
+.picker-item.is-linked,
+.picker-item.is-linked:hover { background: none; cursor: default; }
+.picker-item.is-linked .picker-title { color: var(--label-2); }
+.picker-item .tag { flex: none; }
+.pop-date-chip { align-self: flex-start; }
+
+@media (hover: hover) and (pointer: fine) {
+  .link-item:hover { background: var(--fill); }
+  .link-chip:hover { background: var(--fill-h); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .link-chip .ibtn:hover { background: var(--fill-a); }
+}
+
+/* 窄窗口：笔记页左右收紧与三栏一致 */
+@container (max-width: 879px) {
+  .note-links { padding: var(--sp-2) var(--sp-4); }
+}
