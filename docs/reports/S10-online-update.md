@@ -105,3 +105,21 @@
 - 在线升级已实现：默认启动 4 秒后自动检查 GitHub Releases 最新版本（之后每 6 小时），发现更新自动下载、校验 minisign 签名、协调主窗口保存未保存编辑、启动 passive NSIS 安装器并自动重启；设置 → 更新 提供自动更新开关、手动检查与状态 / 进度 / 错误详情；主窗口右下角显示下载 / 安装进度。
 - 安全与数据保护：固定 HTTPS 官方端点 + 内置公钥签名校验；前端保持零网络；安装前复用跨窗口保存握手，用户取消不安装、不退出、不丢草稿；自动检查失败不打扰主窗口。
 - 验证：Rust **122 通过 + 1 忽略**、前端 **59 项**、clippy / fmt / 结构守卫 / 前端构建通过；签名 NSIS 发布构建与 `latest.json` 脚本通过；真机更新流程走查 **22 / 22 断言通过**。未验项（真实 GitHub Release 在线升级、真实 NSIS 覆盖安装重启、Release workflow 云端运行、6 小时周期、非 Windows）已在 §5 列明；启用发布前需所有者把本机私钥 `%USERPROFILE%\.tauri\chronote.key` 加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`。
+
+## 7. 首次真实发布记录（2026-12-20 追加，不改写上文历史结论）
+
+- 所有者已将更新私钥内容加入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，并明确要求「现在就提交全部并发布 v0.1.0」。
+- 提交与推送：`main` 提交 `f0eb3c5`（S9、S10 与并发品牌更新一并提交，112 个文件），已推送至 `https://github.com/lomehong/Chronote.git`；附注 tag `v0.1.0` 指向 `f0eb3c5`。
+- GitHub Actions：
+  - `CI`（run `50609737853`，push `main`）：**success**。
+  - `Release`（run `50609749093`，push `v0.1.0`）：**success**；前端检查 / 构建、Rust fmt / clippy / test、结构守卫、版本校验、签名 NSIS 构建（`Build bundled NSIS installer and updater signature`）、`Prepare latest.json`、`Publish GitHub Release` 全部步骤通过。唯一提示为 GitHub Actions 对 `actions/checkout@v4` / `actions/setup-node@v4` / `softprops/action-gh-release@v2` 的 Node.js 20 弃用告警（被 GitHub 强制以 Node 24 运行，不影响结果）。
+- GitHub Release：`https://github.com/lomehong/Chronote/releases/tag/v0.1.0`（名称「时简 Chronote v0.1.0」，`publishedAt = 2026-12-20T10:04:38Z`，非 draft、非 prerelease），包含 3 个资产：
+  - `Chronote_0.1.0_x64-setup.exe`（7,441,721 字节）
+  - `Chronote_0.1.0_x64-setup.exe.sig`（436 字节）
+  - `latest.json`（717 字节）
+- 官方清单端点实测：`https://github.com/lomehong/Chronote/releases/latest/download/latest.json` 返回 `version = "0.1.0"`、`platforms.windows-x86_64.url` 指向 `https://github.com/lomehong/Chronote/releases/download/v0.1.0/Chronote_0.1.0_x64-setup.exe`；下载的 `.sig` 与 `latest.json` 的 `signature` 内容一致（去除首尾空白后字符串相等，base64 解码均为同一 minisign 签名；受信注释含 `file:Chronote_0.1.0_x64-setup.exe` 与 `version:0.1.0`）；安装包 URL `HEAD` 返回 200，`content-length = 7441721` 与 Release 资产大小一致。
+- 状态更新：§5 中「Release workflow 云端运行」「GitHub `/releases/latest/download/latest.json` 解析」「真实发布资产可下载」「`.sig` 与清单签名一致」现已验证通过。
+- 仍未验（需后续版本 / 真机安装）：
+  - **真实自动升级全链路**：本版本即当前最新版，客户端对真实端点只会得到「已是最新」；从已安装的 `v0.1.0` 自动升级到更高版本（例如将三处版本号升到 `0.1.1` 并推送 `v0.1.1` tag 后，在已安装旧版的机器上验证自动检测 → 下载验签 → passive NSIS 覆盖安装 → 自动重启后版本变化）**未验**。
+  - 真实 NSIS 安装器对已安装应用的 passive 覆盖安装与 `/R` 自动重启**未验**（本机未执行实际安装以免改动系统）。
+  - 6 小时周期自动检查、非 Windows 平台**未验**。
