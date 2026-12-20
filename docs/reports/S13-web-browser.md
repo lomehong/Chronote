@@ -1,0 +1,84 @@
+# S13 验收记录：联网搜索、网页读取与本机浏览器（2026-12-20）
+
+- 范围：所有者希望「增加联网搜索，或者直接操作本机浏览器的能力」（截图为内置助手回复没有联网 / 搜索能力）。为内置助手与共享工具层新增 `web_search`、`web_fetch` 与助手专用 Edge / Chrome 的 `browser_*` 工具，并在 设置 → 助手 增加「联网与浏览器」开关（默认开启，可分别关闭）。
+- 结论：**自动化门全过；真机 E2E 三轮通过（Mock 51 / 51、真实必应 + 公网网页 4 / 4、可见窗口浏览器 5 / 5），0 console.error / 0 页面异常；未验项已列明。**
+- 状态：随 **v0.2.2** 发布（2026-12-21）。
+
+## 1. 实现摘要
+
+| 层 | 位置 | 内容 |
+| --- | --- | --- |
+| 联网 / 浏览器模块 | `src-tauri/src/web.rs`（新） | `web_search`（必应 HTML 解析 / `ck/a` 跳转解码 / 去重）、`web_fetch`（SSRF 公网守卫 + DNS pin + 手动重定向逐跳复核 + 2 MB 上限 + charset 解码 + HTML→文本）、`WebRuntime` / `BrowserSession`、Edge / Chrome 探测、专用配置目录启动、CDP WebSocket（`tungstenite`）指令与 `Runtime.evaluate`、7 项单测 |
+| 状态与生命周期 | `src-tauri/src/state.rs`、`lib.rs` | `AppState.web: Mutex<WebRuntime>`；主窗口销毁时 `web::shutdown`（`taskkill /T /F` 回收专用浏览器） |
+| 设置与开关 | `src-tauri/src/agent.rs`、`lib.rs` | `meta.agent_web_enabled` / `agent_browser_enabled`（默认开）；`AgentSettingsView` 增加 `web_enabled` / `browser_enabled` / `browser_available`；新命令 `agent_tools_set(web_enabled, browser_enabled)`：写设置、关闭浏览器开关时 `web::close_browser`、`restart_on_settings_changed(false)` 停旧助手进程（保留会话）、广播 `agent-settings-changed` |
+| 工具层与可见性 | `src-tauri/src/tools.rs`、`agent_process.rs`、`mcp.rs`、`crates/chronote-agent/src/prompt.rs` | 新增 8 个工具（总数 25 → 33）；`visible_tool_defs(state)` 按开关过滤，网关 `GET /tools` 与 MCP `tools/list` 使用；`execute_tool` 分发前二次校验开关并返回明确错误；系统提示新增联网 / 浏览器使用规则 10 / 11；提示词测试断言 |
+| 前端设置 UI | `ui/src/settings/SettingsApp.tsx`、`contract.ts`、`ipc.ts`、`ui/tests/unit/contract.test.mjs` | 设置 · 助手「联网与浏览器」卡片（`data-card="agent-tools"`）：两个 `.update-auto` 复选行（`web-enabled` / `browser-enabled`，浏览器未检测到则禁用）、状态行 `agent-tools-status`、保存提示「已保存联网与浏览器设置」；模型卡 / 关于页数据说明同步；`AgentSettings` 字段与契约测试更新；`ipc.agentToolsSet` |
+| 会话清理修正 | `src-tauri/src/agent_process.rs` | `remove_agent_sessions` 只删除 `<dataDir>/agent/sessions/`（此前删整个 `agent/`），并在 Windows 句柄晚释放时最多重试 8 × 100 ms；保留日志与 `agent/browser-profile/` |
+| 依赖 | 根 `Cargo.toml`、`src-tauri/Cargo.toml`、`Cargo.lock` | 根 `[workspace.dependencies]` 新增 `regex = "1"`、`encoding_rs = "0.8"`、`tungstenite = "0.29"`、`base64 = "0.22"`；成员只写 `{ workspace = true }` |
+| 文档 | `docs/technical-design-v0.1.md` §20、`docs/ui-design-v0.3.md` S13 节、`docs/agent-integration.md`、`SECURITY.md`、`README.md`、`AGENTS.md` | 设计、界面、工具说明、安全边界与状态同步 |
+
+### 关键设计决策
+
+- **联网工具默认开、可关**：配置模型并发送消息后助手即可 `web_search` / `web_fetch`；两个开关在 设置 → 助手 中随时切换。关闭后网关 / MCP 清单不返回对应工具，`execute_tool` 也会拒绝绕过清单的调用；浏览器开关关闭会立即结束专用浏览器实例并停掉助手进程（下次按新清单重启，rig 会话保留）。
+- **搜索免密钥**：`web_search` 直接请求必应结果页并解析 `li.b_algo` 块（标题 / 链接 / 首段摘要），解码 `bing.com/ck/a?u=a1<base64url>` 跳转，去重后返回最多 10 条；不引入搜索 API Key，不向第三方额外发送本地数据（仅搜索关键词）。
+- **`web_fetch` SSRF 守卫**：只允许 `http` / `https`、80 / 443、无用户信息；域名解析后要求所有地址为公网地址（拒绝回环 / 私网 / 链路本地 / 组播 / 未指定 / 广播 / 文档 / CGNAT / IPv6 ULA、链路本地、IPv4-mapped 私网）；解析地址用 `.resolve(host, addr)` 固定到连接；手动跟随最多 5 次重定向并逐跳重新校验；2 MB 响应体上限；只接受文本 / HTML；无正文时提示改用浏览器。
+- **浏览器隔离与默认可见**：只启动助手专用实例，配置目录 `<dataDir>/agent/browser-profile`，不复用用户日常浏览器配置、不读取其登录态 / 书签；默认显示窗口（`--window-size=1280,900`），仅调试构建支持 `CHRONOTE_BROWSER_HEADLESS=1` 无头模式；`CHRONOTE_WEB_SEARCH_ENDPOINT` 与 `CHRONOTE_BROWSER_PATH` 同样仅调试构建生效。
+- **代理规则**：外联 `web_search` / `web_fetch` 用 reqwest 默认策略（跟随系统 / 环境代理，与更新器 / 模型请求一致）；本机回环的 `/json/version`、`/json/list`、`/json/new` 与 CDP 连接显式 `.no_proxy()`；`ui/src` 保持零网络。
+- **浏览器动作实现**：`browser_snapshot` 在页面内收集最多 120 个可见交互元素并写入 `data-chronote-idx` 编号；`browser_click` / `browser_type` 通过编号查找元素；`browser_type` 用原生 value setter + `input/change` 事件兼容受控组件，`submit=true` 时 `form.requestSubmit()` 或回车；点击 / 提交后若出现新页面目标则切换 `target_id`。
+
+## 2. 自动化测试与门禁
+
+- `src-tauri` 单测：**17 项通过**。其中 `web::tests` 7 项：HTML→文本 / 标题 / 实体、数字与未知实体、必应结果解析（去重 / limit）、本机与私网地址守卫、浏览器 URL 校验、必应 `ck/a` 链接与实体解码、`parse_bing_results`；`tools::tests` 断言工具定义唯一、33 个工具、全部名称存在（含 8 个新增）；`agent` / `updater` / `mcp` 等既有测试通过。
+- `chronote-agent`：8 项通过（`prompt_contains_date_and_harness_rules` 新增断言 `web_search` / `browser_navigate`）。
+- 全 workspace：**149 通过 + 1 忽略**（storage 的 release 性能探针保持忽略）。
+- 前端：`npm --prefix ui run check` **62 项通过**（`AgentSettings` 字段集合更新含 `web_enabled` / `browser_enabled` / `browser_available`）；`npm --prefix ui run build` 通过。
+- 门禁：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`bash scripts/structure-guards.sh` 全部通过。
+- 调试构建：`cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --jobs 2` 成功（debug `chronote.exe` + `chronote-agent.exe`）。
+
+## 3. 真机 E2E（debug exe + 临时 `CHRONOTE_DATA_DIR` + WebView2 CDP）
+
+环境：Windows 11 x64；debug 应用壳与同目录 `chronote-agent.exe`；`CHRONOTE_DATA_DIR` 指向系统临时目录下的独立目录（不触碰真实 `%LOCALAPPDATA%\com.chronote.app\`）；本地 Node mock 服务（测试站点 127.0.0.1:18443、mock 搜索端点 18444、mock OpenAI Chat Completions SSE 模型 18445）；WebView2 远程调试端口 9333；临时脚本不入库，结束后已清理。
+
+### 3.1 Mock 全流程：51 / 51 PASS
+
+- 历史版本 UI 部分（13 项）见 `docs/reports/S12-note-revisions.md` §3。
+- 设置 / MCP / 工具可见性（12 项）：启用 MCP（端口 3941）返回 `http://127.0.0.1:3941/mcp` 与 64 位 Token；默认 `web_enabled=true`、`browser_enabled=true`、`browser_available=Microsoft Edge`；`tools/list` 33 个（含 8 个新增）；关闭联网 → 31 个（隐藏 `web_search` / `web_fetch`，调用被拒「联网工具已在 设置 → 助手 中关闭…」）；再关闭浏览器 → 25 个（无 `browser_*`，调用被拒「浏览器工具已在 设置 → 助手 中关闭…」）；重开两者 → 33 个；重开浏览器后快照地址为 `about:blank`（说明关闭开关时旧实例已被结束、重新开启启动新实例）。
+- 设置窗口界面（5 项）：设置 · 助手页出现「联网与浏览器」卡片与两项说明；`web-enabled` / `browser-enabled` 默认勾选；点击 `web-enabled` 后复选框更新、顶部提示「已保存联网与浏览器设置」；点击 `browser-enabled` 后同样保存。
+- 联网工具（8 项）：mock 搜索端点返回 2 条结果，标题 / 链接 / 摘要与实体解码正确（`杭州今冬初雪 & 雪况`、`https://example.com/news/snow`、`今天杭州出现降雪，部分山区积雪明显。`），`ck/a` 跳转解码为 `https://example.com/news/second`；`web_fetch` 拒绝 `http://127.0.0.1/page1`（「只能读取公开互联网地址」）、`http://169.254.169.254/...`（同上）、非 80/443 端口（「只允许访问 80 / 443 端口」）、`file:///C:/Windows/win.ini`（「只能读取 http / https 网页」）；`web_fetch` 读取 `https://example.com/` 得到 title `Example Domain`、正文 171 字符且 `truncated=false`；MCP 调用参数校验错误如实返回 `isError`。
+- 浏览器工具（9 项，`CHRONOTE_BROWSER_HEADLESS=1`）：`browser_navigate http://127.0.0.1:18443/page1` 返回标题「测试首页」与正文节选；`browser_snapshot` 返回 4 个编号元素 `[1] input:text "输入关键词"`、`[2] button "提交查询"`、`[3] button "切换文字"`、`[4] link "下一页" -> .../page2`；`browser_type(index=1, "杭州雪", submit=true)` 返回 `typed=true, submitted=true`，页面跳转 `/result?q=%E6%9D%AD%E5%B7%9E%E9%9B%AA`、标题「结果页」，快照正文含「结果：杭州雪」；`browser_scroll(direction=down, pages=2)` 返回 `scroll_y=1368, scroll_height=4777`；按快照链接编号 `browser_click` 跳转到「第二页」；`browser_navigate file:///...` 被拒（「只能打开 http / https 网页」）；流程末尾 `browser_close` 成功。
+- 助手端到端（7 项）：保存 mock 模型配置（OpenAI 兼容 `http://127.0.0.1:18445/v1`，模型 `mock-model`）；在助手页输入「帮我联网搜索杭州今天的雪况」并点击发送；mock 模型首轮请求携带 **33 个工具**（含 `web_search` / `browser_navigate`），流式返回 `web_search` 工具调用（`{"query":"杭州 雪 今天"}`）；工具经回环网关执行并写入历史版本兼容的 mock 搜索解析结果；模型第二轮请求的工具结果含「杭州今冬初雪」；助手页展示 `web_search` 工具轨迹与最终回复「搜索完成：找到杭州降雪相关结果（杭州今冬初雪）。」；随后清空会话、关闭联网开关再发送消息：mock 模型请求工具数为 **31**（无 `web_search`），回复 `NO_WEB_TOOL` 表明模型已看不到联网工具。
+- 窗口健康（2 项）：主窗口与设置窗口 0 个 `Runtime.exceptionThrown` / `console.error`。
+- 合计：13 + 12 + 8 + 9 + 7 + 2 = 51 项。
+
+### 3.2 真实必应 + 公网网页：4 / 4 PASS
+
+不设置 `CHRONOTE_WEB_SEARCH_ENDPOINT`，经真实系统代理访问：
+
+- `web_search("杭州 今天 天气 雪", count=5)` 返回真实必应结果（首两条为「杭州市_百度百科」与「杭州市人民政府门户网站」，均为 `https://` 链接，附中文摘要），`count >= 1` 且全部结果含标题 / 链接 / 摘要。
+- `web_fetch("https://example.com/", max_chars=1000)` 返回 `title="Example Domain"`、正文含域名说明（171 字符）。
+- 主窗口 0 个未捕获异常 / `console.error`。
+
+### 3.3 可见窗口模式：5 / 5 PASS
+
+不设置 `CHRONOTE_BROWSER_HEADLESS`，默认可见窗口：
+
+- `browser_navigate` 打开本地测试页「测试首页」成功。
+- PowerShell 枚举 Edge 进程窗口标题匹配到「测试首页 - 用户配置 1 - Microsoft Edge」（说明专用浏览器以可见窗口启动，标题为测试页标题；临时配置目录来自临时 `CHRONOTE_DATA_DIR`）。
+- `browser_close` 返回 `closed=true` 并关闭窗口。
+- 主窗口 0 个未捕获异常 / `console.error`。
+
+### 3.4 本轮顺带修复
+
+- E2E 中发现 `agent_clear_session` 偶发报「清理助手会话目录失败：另一个程序正在使用此文件」：原 `remove_agent_sessions` 删除整个 `<dataDir>/agent/`，与仍在关闭中的日志写入句柄冲突，也会误删 S13 新增的 `browser-profile/`。已改为只删除 `<dataDir>/agent/sessions/` 并短暂重试（8 × 100 ms）；修复后清空会话与关闭联网后的二次发送断言通过。相关文档（§18.2 / §18.4、agent-integration、SECURITY）已同步为只删 `sessions/`。
+
+## 4. 未验与限制
+
+- **真实模型端点 + 实时必应 / 浏览器联调**：E2E 中模型走本地 mock SSE，真实必应 / 公网读取 / 浏览器走 MCP 直调；未使用真实厂商模型完成「用户提问 → 模型决定调用 web_search / browser_* → 基于真实结果回答」的完整链路。真实模型端点在线调用沿用 S11 未验项。
+- **Chrome 路径**：本机同时检测顺序命中的是 Microsoft Edge（`browser_available=Microsoft Edge`），`chrome.exe` 探测分支与 Chrome 下的 CDP 行为未单独验证。
+- **新标签页自动切换**：代码在点击 / 提交后检测新增 `page` 目标并切换 `target_id`（`new_tab: true`），但本轮测试页的链接为同页跳转，`target=_blank` / `window.open` 场景未在 E2E 中验证。
+- **复杂站点**：登录态（专用配置无用户 Cookie，属设计边界）、CAPTCHA、复杂单页应用、iframe / Shadow DOM、文件上传与下载（未实现）、跨域限制等真实站点交互未验证；测试页仅为本地静态表单与链接。
+- **错误与超时路径**：DNS 失败、证书错误、代理故障、搜索页结构变化、浏览器启动超时等未在 E2E 中逐一注入验证（部分由单元测试 / 代码路径覆盖）；`web_search` 解析依赖必应当前 HTML 结构，若必应改版可能返回空结果（会给出 `note` 提示）。
+- **release 构建 / 安装包**：未重新构建 release 或 NSIS 安装包，未在安装版复测 S13；`CHRONOTE_WEB_SEARCH_ENDPOINT` / `CHRONOTE_BROWSER_HEADLESS` / `CHRONOTE_BROWSER_PATH` 仅 debug 构建生效（release 固定必应、默认可见窗口）；S13 在 release 下的系统代理行为复用既有 reqwest `system-proxy` 配置但未复测。
+- **性能与体积**：首次启动专用浏览器约需 1–3 秒（等待 CDP 端口，上限 25 秒）；每次浏览器调用为该次操作建立一次 CDP WebSocket；`browser-profile` 会随使用增长，未做自动清理；`web_fetch` 2 MB 截断 / 5 跳上限未做大响应实测。
+- **安全边界**：`web_search` / `web_fetch` 的 SSRF 守卫基于解析时 DNS（固定到解析结果）并拒绝非公网地址；未覆盖系统 hosts 被篡改、代理自身访问内网等本机环境风险。网页内容属于不可信输入，可能包含针对模型的提示词注入；系统提示要求不编造并引用来源，但未做内容级过滤。浏览器工具与联网工具由同一组开关控制、默认开启（用户可关闭），关闭后 MCP 与内置助手同时生效。
+- **截图**：S13 未采集界面截图；窄窗口设置页布局未走查；未用第三方 MCP 客户端（如桌面 MCP 宿主）实际调用 web / browser 工具（仅在 E2E 中以 Node HTTP 调 MCP 端点与 `chronote-agent.exe` 真实链路验证）。

@@ -12,6 +12,8 @@ import type {
   NewTask,
   Note,
   NoteLinksView,
+  NoteRevision,
+  NoteRevisionSummary,
   NoteSearchHit,
   NoteSummary,
   NotesView,
@@ -160,6 +162,21 @@ export function taskCreateLinked(noteId: string, title: string, plannedDate: str
 /** 保存笔记标题与正文（自动保存）；内容未变时不写库、不动 updated_at。 */
 export function noteUpdate(id: string, title: string, body: string): Promise<Note> {
   return invoke<Note>("note_update", { id, title, body });
+}
+
+/** 笔记历史版本摘要列表（按时间倒序，不含正文） */
+export function noteRevisions(noteId: string): Promise<NoteRevisionSummary[]> {
+  return invoke<NoteRevisionSummary[]>("note_revisions", { noteId });
+}
+
+/** 读取某个历史版本的完整标题与正文 */
+export function noteRevisionGet(noteId: string, revisionId: string): Promise<NoteRevision> {
+  return invoke<NoteRevision>("note_revision_get", { noteId, revisionId });
+}
+
+/** 把笔记恢复到历史版本；恢复前的当前内容自动记为新的历史版本 */
+export function noteRevisionRestore(noteId: string, revisionId: string): Promise<Note> {
+  return invoke<Note>("note_revision_restore", { noteId, revisionId });
 }
 
 /** 笔记移入回收站。 */
@@ -315,6 +332,11 @@ export function mcpConfigSet(enabled: boolean, port: number): Promise<AgentSetti
 /** 重新生成本机 MCP Token（已启用时用新 Token 重启服务）。 */
 export function mcpRegenerateToken(): Promise<AgentSettings> {
   return invoke<AgentSettings>("mcp_regenerate_token");
+}
+
+/** 开关内置助手的联网搜索 / 网页读取与本机浏览器工具（关闭浏览器工具会立即关闭助手启动的浏览器）。 */
+export function agentToolsSet(webEnabled: boolean, browserEnabled: boolean): Promise<AgentSettings> {
+  return invoke<AgentSettings>("agent_tools_set", { webEnabled, browserEnabled });
 }
 
 /** 读取当前在线升级状态。 */

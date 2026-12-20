@@ -469,6 +469,7 @@ JSON（UTF-8，无 BOM），默认文件名 `chronote-backup-YYYYMMDD-HHMMSS.jso
 ```
 
 - 包含全部任务、笔记、关联、时间信息与回收站数据；不含窗口位置、搜索条件、`meta`（7.8-3）。
+- **S12 起**：备份格式版本升为 `2`，`counts` 增加 `note_revisions`，`data` 可包含 `note_revisions`（无历史版本时省略该字段）；仍可读取版本 `1` 旧备份，规则见 §19.2。
 - 规范化：记录按 `id` 排序、字段顺序固定；读取时把解析出的 `data` 重新规范化再算校验和并比对。
 
 ### 7.2 备份流程
@@ -489,7 +490,7 @@ JSON（UTF-8，无 BOM），默认文件名 `chronote-backup-YYYYMMDD-HHMMSS.jso
 | --- | --- | --- |
 | 1 | 文件可读、不超过 256 MB、是合法 JSON | 文件无效 |
 | 2 | `format` 为 `chronote-backup` | 文件无效 |
-| 3 | `version` 为 `1` | 版本不支持 |
+| 3 | `version` 为 `1` 或 `2`（S12 起；v1 不得携带 `note_revisions`） | 版本不支持 |
 | 4 | 校验和一致 | 文件损坏 |
 | 5 | 字段齐全、类型正确、状态与完成时间一致、日期与时间格式正确、长度不超限（2.3） | 文件无效 |
 | 6 | `id` 不重复；每条关系两端都存在；同一对关系不重复 | 关联不完整 |
@@ -817,6 +818,8 @@ npm --prefix ui run build
 
 > 来源：所有者评审 yoji 借鉴项后确认三项改进（CI / 社区文件、`?` 快捷键速查 + 回收站提示撤销、快速录入日期解析）并追加「Agent 结合」。Agreement：**内置 AI 助手 + 本地 MCP 两者都要**，共享一套工具层与权限；写入权限为**完全读写**——普通创建 / 编辑 / 完成 / 改期 / 关联 / 恢复直接执行，**仅移入回收站、永久删除等高风险操作经确认卡片**。`docs/product-design-v0.1.md` 未修改；本文档与 `docs/agent-integration.md`、`docs/reports/S9-agent-enhancements.md` 记录该扩展。默认离线边界保留：未配置模型且未启用 MCP 时不联网；`ui/src` 零网络约束不变。
 
+> 注：本节记录 S9 落地时的 22 个工具与当时架构；S12 增至 25 个工具（§19），S13 增至 33 个工具并新增联网 / 浏览器开关（§20）。当前工具清单以 `docs/agent-integration.md` §3 为准。
+
 ### 16.1 模块与依赖方向
 
 ```text
@@ -971,7 +974,7 @@ ui AgentPage ──IPC──▶ src-tauri agent.rs / agent_process.rs
 
 - 握手：助手进程绑定端口后先向 stdout 打印一行 `{"port":<port>,"token":"<64 位 hex>"}`；应用壳 20 秒超时读取并校验 Token；之后 stdout 输出排空到 `<dataDir>/agent/agent.log`，stderr 直接追加同一日志。
 - 进程看护：应用壳 `CHRONOTE_AGENT_PARENT_PIPE=1` 时助手进程后台线程读 stdin；父进程退出关闭管道 → 助手进程 `exit(0)`，不留孤儿。应用主窗口销毁时 `agent_process::stop` 先 kill + wait 子进程；助手按需启动（未配置模型时不启动）。
-- 配置变化：`agent_settings_set` 停掉旧进程；提供方 / Base URL / 模型变化时同时清理 `<dataDir>/agent/` 与 `meta.agent_session`；只换 API Key 保留会话。清空对话停进程、删 `agent/`、清 `meta.agent_session`。
+- 配置变化：`agent_settings_set` 停掉旧进程；提供方 / Base URL / 模型变化时同时清理 `<dataDir>/agent/sessions/` 与 `meta.agent_session`；只换 API Key 保留会话。清空对话停进程、删 `<dataDir>/agent/sessions/`（仅会话，保留日志与助手浏览器配置）、清 `meta.agent_session`。S13 起 `agent_tools_set` 切换工具开关也会停进程以按新清单重新注册工具（保留会话）。
 - 安全：工具网关与助手回环接口都只监听 `127.0.0.1` 随机端口，每次启动生成新的 64 位十六进制 Token，所有请求校验 `Authorization: Bearer`；模型 API Key 只经子进程环境变量传入，不落日志。
 
 ### 18.3 助手进程（`crates/chronote-agent`）
@@ -990,7 +993,7 @@ ui AgentPage ──IPC──▶ src-tauri agent.rs / agent_process.rs
 
 ### 18.4 应用壳（Tauri）
 
-- `agent_process.rs`：工具网关（`tiny_http`，127.0.0.1 随机端口；`GET /tools` 序列化 `tool_defs()` + `is_read_only`；`POST /tool` 调用 `execute_tool(app, name, args, "assistant")`；`POST /event` 把 `activity` 映射为既有 `agent-activity`，并广播 `agent-stream`）；子进程托管（`ensure_started` 复用存活进程、20 秒握手超时、失败清理；Windows `CREATE_NO_WINDOW` 无控制台窗口；stdout 排空）；`send_message`（POST `/say`，600 秒超时）；`stop` / `clear_sessions` / `restart_on_settings_changed`。
+- `agent_process.rs`：工具网关（`tiny_http`，127.0.0.1 随机端口；`GET /tools` 序列化 `visible_tool_defs(&state)` + `is_read_only`（S13 起按联网 / 浏览器开关过滤）；`POST /tool` 调用 `execute_tool(app, name, args, "assistant")`；`POST /event` 把 `activity` 映射为既有 `agent-activity`，并广播 `agent-stream`）；子进程托管（`ensure_started` 复用存活进程、20 秒握手超时、失败清理；Windows `CREATE_NO_WINDOW` 无控制台窗口；stdout 排空）；`send_message`（POST `/say`，600 秒超时）；`stop` / `clear_sessions` / `restart_on_settings_changed`。
 - `agent.rs`：删除旧的 8 轮工具循环与模型调用循环（`agent_test_connection` 仍直接发最小探针）；`agent_send_message` 校验后调 `agent_process::send_message`，把返回条目与用户消息追加到 `meta.agent_session` 并返回状态；配置 / 清空命令负责停进程与会话清理。`State` 增加 `agent: Mutex<AgentRuntime>`；`lib.rs` setup 调 `agent_process::init`，主窗口销毁时 `stop`。
 - 前端 `AgentPage.tsx`：监听 `agent-stream` 的 `delta` 累计临时回复气泡 `[data-role="assistant-stream"]`；收到 `调用工具：…` 活动时清空增量缓冲；回合结束 / 出错在 `finally` 清空；其余消息 / 工具轨迹 / 确认卡片 / 契约不变。
 - 打包：`src-tauri/build.rs` 在缺少 `src-tauri/binaries/chronote-agent.exe` 时尝试从 target 的 release/debug 拷贝（仅 warning，不阻断普通编译）；`src-tauri/tauri.bundle.conf.json` 把 `binaries/chronote-agent.exe` 作为资源装到安装目录根；`tauri.conf.json` 主配置不动。`.gitignore` 忽略 `src-tauri/binaries/`。
@@ -1008,3 +1011,108 @@ ui AgentPage ──IPC──▶ src-tauri agent.rs / agent_process.rs
 - 前端单测：**60 项**通过（含并发设置窗口测试 1 项；S11 未新增前端单测，流式由真机 E2E 覆盖）。
 - 真机 E2E（debug exe + 临时 `CHRONOTE_DATA_DIR` + mock OpenAI SSE 模型端点；WebView2 CDP）：**21 / 21 断言通过**——设置保存、进入助手页、`create_task` 流式回复（临时流式气泡出现）、工具轨迹、SQLite 中任务与计划日期、22 工具清单、`trash_task` 主窗口确认卡片 → 允许、回收站软删、展示记录与 rig `DirStore` 落盘、重启应用后展示与模型上下文均恢复、经界面「清空对话」清空展示并停进程 / 删会话目录。另独立验证 Anthropic mock SSE（`/v1/messages`、`x-api-key`、`anthropic-version`、tool_use 输入流）通过。
 - 未验：真实厂商模型端点（OpenAI / Anthropic）在线调用、上下文压缩在长对话真机上的触发、效果日志内容抽查、真实 NSIS 安装包安装后助手进程随包运行；见 `docs/reports/S11-harness-runtime.md`。
+
+## 19. S12 扩展：笔记历史版本（2026-12-20，所有者要求）
+
+> 所有者希望增加「笔记的版本管理相关的功能」。S12 不改变原有需求文档，为笔记增加自动历史版本（保存前旧内容）、查看 / 预览 / 恢复与备份支持；追加在 S11 之后，与现有页面与数据不变量兼容。
+
+### 19.1 数据模型与迁移（schema v2）
+
+- 新增表（`crates/chronote-storage/src/schema.rs`）：
+
+```sql
+CREATE TABLE note_revisions (
+  id         TEXT PRIMARY KEY,                 -- UUID v7
+  note_id    TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL DEFAULT '',
+  body       TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL                     -- 这一版当时写入的时间（UTC RFC 3339 毫秒 Z）
+);
+CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, id DESC);
+```
+
+- `SCHEMA_VERSION` 由 `"1"` 升为 `"2"`。`Db::open` 遇到 `"1"` 时在单个 `BEGIN IMMEDIATE` 事务里建 `note_revisions` 表与索引并把 `meta.schema_version` 改为 `"2"`（不丢原数据）；遇到未知版本（如 `"3"`）仍拒绝打开且不改写。
+- 当前笔记内容只存在 `notes` 表（不重复保存）；历史版本保存的是**某次保存之前的**标题与正文。上限 `NOTE_REVISIONS_MAX = 50`（`chronote-core/src/limits.rs`）。
+- 领域类型（`chronote-core/src/note.rs`）：`NoteRevision { id, note_id, title, body, created_at }`、`NoteRevisionSummary { id, note_id, title, created_at, excerpt, chars }`；摘要在存储层由正文折叠空白、最多 40 标量（超长加 `…`）与 Unicode 标量数生成。
+
+### 19.2 写入时机、恢复与清理语义
+
+- `Db::update_note`：编辑确有变化（`changed`）且旧内容不是「标题与正文去掉首尾空白后都为空」时，先在**同一事务**内把旧内容以 `created_at = 旧 updated_at` 记入 `note_revisions`，再更新 `notes` 并裁剪到该笔记最新 50 条（`ORDER BY created_at DESC, id DESC`）。内容未变的自动保存空转不产生版本、不写事务；新建空白笔记的首次写入不记空白版本。
+- `Db::restore_note_revision(note_id, revision_id, now)`：先在事务内把**当前**笔记内容记入历史（同样跳过空白），再把笔记更新为该版本内容（`updated_at = now`）；若当前内容已与目标版本完全相同，则为空转（`changed = false`，不新增历史、不改 `updated_at`）。因此恢复可撤销、可反复恢复。
+- 查询语义：`list_note_revisions`（时间倒序摘要）、`get_note_revision` 仅对未在回收站的笔记开放；回收站内或不存在返回 `NotFound`。`trash_note` 不改历史；`purge_note` 由外键 `ON DELETE CASCADE` 清理该笔记的历史版本。
+- 界面预览复用 `chronote-markdown` 受限渲染（`note_preview` 命令），不引入新的 Markdown 路径。
+
+### 19.3 接口与工具
+
+- IPC 命令（`src-tauri/src/commands.rs`、`src-tauri/src/lib.rs`）：
+  - `note_revisions(note_id) -> Vec<NoteRevisionSummary>`；
+  - `note_revision_get(note_id, revision_id) -> NoteRevision`；
+  - `note_revision_restore(note_id, revision_id) -> Note`（经 `run_snapshot_write` 单事务并重建快照、广播 `workspace-changed`）。
+- 契约：`fixtures/contract/note_revision.json`、`fixtures/contract/note_revision_summary.json` 由 `chronote-core/tests/contract.rs` 生成；`ui/src/shared/contract.ts` 与 `ui/tests/unit/contract.test.mjs` 镜像并校验。
+- 共享工具层新增 3 个（S12 起共 25 个）：`list_note_revisions`（只读）、`get_note_revision`（只读）、`restore_note_revision`（直接写入，低风险可逆）。说明见 `docs/agent-integration.md` §3。
+- 备份格式升级到 **version 2**（`crates/chronote-storage/src/backup.rs`）：
+  - `BackupCounts` 增加 `note_revisions`（`#[serde(default)]`，读取 v1 备份时补 0）；`BackupData` 末尾增加 `note_revisions`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）。空列表不写入 JSON，因此**不含历史版本的 v1 备份校验和与旧格式兼容**；v1 备份若无该字段可正常恢复，若 v1 文件携带非空 `note_revisions` 则拒绝（「旧版本备份的数据里不应包含历史版本」）。
+  - 规范化排序 `(note_id, created_at, id)`；检查形状（id 非空、标题 / 正文长度与首尾空白、时间戳格式、`note_id` 必须指向备份里的笔记）、重复 id、悬空引用；`load_backup` 接受版本 `1..=2`，其它版本拒绝。
+  - 恢复事务顺序：清空 `task_note_links` → `note_revisions` → `notes` → `tasks`，写入 `tasks` → `notes` → `note_revisions` → `task_note_links`（满足外键）。
+- UI（见 `docs/ui-design-v0.3.md` S12 节）：笔记工具栏「历史版本」按钮（`i-history`）；`SheetModel.wide` 宽弹层 `sheet--wide`（`min(760px, 100% - 40px)`）；`NoteHistoryBody` 左列表（时间倒序，默认选最新）+ 右预览；「恢复此版本」前先 `flushNote()` 保存未保存草稿（失败则中止）；恢复成功后递增 `noteVerRef`、同步编辑器 / 摘要 / 列表并提示「恢复前的内容已自动保存为历史版本，可随时再次恢复」；空态说明最多保留 50 个版本。备份 / 恢复确认框数量列表增加「历史版本 N 个」。
+
+### 19.4 测试与验证
+
+- `chronote-storage`：新增 `revisions_test.rs` 5 项（保存留旧版 / 空转与空白不记、恢复可逆且幂等、跨笔记与回收站 / 永久删除级联、50 条上限裁剪、v1→v2 迁移与未知 v3 拒绝）；`backup_test.rs` 增加 3 项（备份包含并恢复历史版本、v1 空备份可恢复且带历史版本的 v1 被拒、非法 / 悬空 / 重复历史版本被拒），并更新 `BackupCounts` 与版本断言；`snapshot_test` / `locking_test` schema 版本断言改为 `"2"`。`chronote-storage` 共 **55 通过 + 1 忽略**。
+- `chronote-core` contract 夹具 2 项；`src-tauri` 工具定义数从 22 更新到 25（S13 后 33）。
+- 全 workspace：**149 通过 + 1 忽略**；前端 `npm --prefix ui run check` **62 项通过**；`cargo fmt --check`、`cargo clippy -D warnings`、`bash scripts/structure-guards.sh`、`npm --prefix ui run build` 通过。
+- 真机 E2E（见 `docs/reports/S12-note-revisions.md`）：历史版本入口 / 列表顺序 / 预览切换 / 恢复 / 提示 / 新历史 / 备份计数 / 备份恢复链路在 debug exe + WebView2 CDP 中通过（包含在 S12/S13 Mock 走查 51 / 51 断言内）。
+- 未验：S12 在 release 安装包中的复测、超长正文（100,000 标量）× 50 版的容量 / 性能、历史版本弹层在窄窗口（820×560）下的实际布局走查。
+
+## 20. S13 扩展：联网搜索、网页读取与本机浏览器（2026-12-20，所有者要求）
+
+> 所有者希望「增加联网搜索，或者直接操作本机浏览器的能力」（背景：内置助手曾回复没有联网 / 搜索能力）。S13 在共享工具层新增 8 个工具，并在 设置 → 助手 增加可关闭的「联网与浏览器」开关；所有网络与浏览器控制都在 Rust 侧，`ui/src` 仍保持零网络。
+
+### 20.1 工具、设置开关与可见性
+
+- 新增模块 `src-tauri/src/web.rs`（约 1,000 行）：`web_search`、`web_fetch` 与 `browser_*` 的运行态与实现；`AppState` 新增 `web: Mutex<WebRuntime>`；主窗口销毁时 `web::shutdown` 关闭助手专用浏览器。
+- 工具（S13 起共 **33** 个）：
+  - 只读（11）：原有 7 + `list_note_revisions` / `get_note_revision` + `web_search` / `web_fetch`；
+  - 直接写入（12）：原有 11 + `restore_note_revision`；
+  - 本机浏览器（6，`is_read_only = false`，直接执行、无需确认）：`browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_scroll`、`browser_close`；
+  - 高风险（4）：`trash_task` / `trash_note` / `purge_task` / `purge_note`（确认卡片不变）。
+- 开关（`meta` 表，默认开）：`agent_web_enabled`、`agent_browser_enabled`（`"1"` / `"0"`；缺省视为 `"1"`）。命令 `agent_tools_set(web_enabled, browser_enabled)` 写入后：若关闭浏览器则 `web::close_browser` 立即结束专用实例；`agent_process::restart_on_settings_changed(false)` 停掉旧助手进程（会话保留），下次发送消息时重新拉取工具清单；广播 `agent-settings-changed`。
+- `AgentSettingsView` 增加 `web_enabled`、`browser_enabled`、`browser_available`（检测到的本机浏览器名，未找到为 `null`）；TS 镜像 `AgentSettings` 与契约测试同步。
+- 可见性：`tools::visible_tool_defs(state)` 按开关过滤 `tool_defs()`，助手工具网关 `GET /tools` 与 MCP `tools/list` 都使用它；`tools::execute_tool` 在分发前再次检查开关，已关闭的联网 / 浏览器工具返回明确错误（即使客户端绕过清单直接调用）。
+- 系统提示（`crates/chronote-agent/src/prompt.rs`）新增规则 10 / 11：需要最新信息或外部资料时用 `web_search` / `web_fetch` 并附来源、不把摘要当全文、不编造结果、工具不在清单时如实说明；需要网页交互时按 `browser_navigate → browser_snapshot → browser_click/type/scroll → browser_close` 操作，并知晓浏览器是独立实例、看不到用户日常浏览器。
+
+### 20.2 `web_search`
+
+- 端点：`https://www.bing.com/search?q=<query>&setlang=zh-cn&mkt=zh-CN&count=<n>`；免密钥；请求使用 `reqwest::blocking::Client` 默认代理策略（跟随系统 / 环境代理，**不** `.no_proxy()`），UA 为桌面浏览器 UA，超时连接 10 秒 / 总 25 秒。调试构建（`#[cfg(debug_assertions)]`）可由 `CHRONOTE_WEB_SEARCH_ENDPOINT` 指向本地 mock；发布构建固定必应。
+- 解析：以 `<li ... class="... b_algo ...">` 切块，取 `<h2><a href="...">标题</a>` 与第一段 `<p>` 摘要；HTML 实体解码（命名 + 十进制 / 十六进制数字实体）；`bing.com/ck/a?u=a1<base64url>` 跳转链接按 URL-safe Base64（无填充）解码出真实 http/https 地址；仅保留 http/https、去重、最多 `count`（1–10，默认 5）。`query` 去首尾空白、最多 300 字符。
+- 返回：`{ query, source: "Bing", count, results: [{ title, url, snippet }], note }`；无结果时 `note` 提示换关键词或页面结构变化。标题 / 摘要分别截断到 160 / 400 字符。
+
+### 20.3 `web_fetch`（SSRF 守卫与正文提取）
+
+- 守卫 `validate_public_target`：只允许 `http` / `https`；拒绝带用户名 / 密码的 URL；只允许默认端口或 80 / 443（统一写为 80 / 443 显式端口）；`localhost` / `*.localhost` / `*.local` / `*.internal` 直接拒绝；对域名调用 `ToSocketAddrs` 解析并要求**每一个**地址都是公网地址（拒绝 IPv4 私网、回环、链路本地、组播、未指定、广播、文档、`0.0.0.0/8`、CGNAT `100.64/10`、`192.0.0.0/24`、`198.18/15` 以及 IPv6 回环 / 未指定 / 组播 / ULA / 链路本地 / 文档 / IPv4-mapped 私网）。校验返回第一个地址，构造 `reqwest` 客户端时用 `.resolve(host, addr)` 固定连接目标（DNS pin）。
+- 请求与重定向：`redirect::Policy::none()`，手动处理 3xx：最多 5 次跳转，每次用 `current.join(location)` 并重新 `validate_public_target` + 重新 pin；超限或非法目标直接报错；非 2xx 返回 `网页返回 HTTP <code>`。响应读取最多 `2 MB + 1` 字节，超出截断并标记 `truncated = true`。Content-Type 仅接受空 / `text/html` / `application/xhtml+xml` / `text/plain`，其它类型拒绝。
+- 编码与提取：优先 Content-Type `charset=`，否则扫描前 4 KB 的 `charset=` 元信息，经 `encoding_rs` 解码，无法识别回退 UTF-8 有损。HTML 去 `script/style/noscript/svg/template` 与注释，块级标签转换行，其余标签去掉且不插入空格（避免 CJK 内联标签被拆开），实体解码，逐行折叠空白；提取 `<title>`；纯文本直接规整。正文按 `max_chars`（500–20000，默认 8000）截断并给出 `chars`（总字符数）与 `truncated`。无正文时 `note` 建议改用 `browser_*`。
+- 返回：`{ url（最终地址）, title, text, chars, truncated, note? }`。
+
+### 20.4 本机浏览器（`browser_*`，CDP over loopback）
+
+- 发现浏览器：调试环境变量 `CHRONOTE_BROWSER_PATH`（文件存在即用）→ `ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe` → `ProgramFiles\Microsoft\Edge...` → `ProgramFiles\Google\Chrome\Application\chrome.exe` → `LOCALAPPDATA` 下同样路径；返回引擎名（`Microsoft Edge` / `Google Chrome`）。未找到时设置页显示不可用、工具返回「未找到本机 Microsoft Edge 或 Google Chrome」。
+- 启动：绑定 `127.0.0.1:0` 取空闲端口；配置目录 `<dataDir>/agent/browser-profile`（专用，不复用用户日常配置）；参数 `--remote-debugging-port=<port> --user-data-dir=<profile> --no-first-run --no-default-browser-check --disable-extensions --disable-sync --disable-default-apps --disable-background-networking --disable-component-update --disable-popup-blocking --remote-allow-origins=* --window-size=1280,900 about:blank`；Windows `CREATE_NO_WINDOW`（不弹控制台；浏览器窗口照常可见）。调试构建 `CHRONOTE_BROWSER_HEADLESS=1` 追加 `--headless=new --disable-gpu`。等待 `GET http://127.0.0.1:<port>/json/version` 成功（25 秒超时；子进程提前退出报错并清理）。
+- 回环客户端（`/json/version`、`/json/list`、`/json/new`）显式 `.no_proxy()`；CDP WebSocket 使用 `tungstenite::connect`（无 TLS，仅本机回环），读写超时 12 秒，JSON 指令递增 id 并忽略事件帧；全部页面动作经 `Runtime.evaluate`（`returnByValue`、`awaitPromise`）执行内联 JS。
+- 页面目标：优先使用 `session.target_id`，否则第一个 `type=page`；没有页面时 `PUT /json/new?about:blank`。点击 / 提交若发现新页面目标则切换 `target_id`（`new_tab: true`），后续快照 / 操作作用于新标签页。
+- 工具行为：
+  - `browser_navigate(url)`：只接受 http/https 且带主机名；`Page.enable` + `Page.navigate`；等待文档 `readyState=complete` 且地址变化（同地址刷新最多多等约 0.6 秒，总 25 秒）；返回 `url/title/text_excerpt`（1500 字内）与 `note`。
+  - `browser_snapshot`：`SNAPSHOT_JS` 清理旧 `data-chronote-idx`，收集可见（宽高 > 0、非 hidden/display:none、opacity ≠ 0、未 disabled）的 `a[href], button, input, textarea, select, [role=button], [role=link], [contenteditable=true]`，最多 120 个，编号从 1 开始并写入属性；每行格式 `[n] 类型 "名称" [-> 链接]`；附 `title/url/text`（5000 字内）。
+  - `browser_click(index)`：按 `data-chronote-idx` 查找并 `scrollIntoView({block:"center"})`、聚焦、`click()`；不存在时报错提示重新快照；等待 700 ms 并识别新标签页，否则等 `readyState=complete`（8 秒）后返回 `clicked/element/url/title`。
+  - `browser_type(index, text, submit)`：仅 input / textarea / contenteditable；使用原生 value setter + `input` / `change` 事件（React 等受控组件可感知）；`text` 最多 2000 字；`submit=true` 时 input 走 `form.requestSubmit()`、其它派发 Enter 键盘事件；等待并识别新标签页或等待 12 秒加载。
+  - `browser_scroll(direction, pages)`：`up/down`，`pages` 1–5（默认 1），按 `window.innerHeight * 0.85 * pages` 滚动，返回 `scroll_y/scroll_height`。
+  - `browser_close`：`taskkill /PID <pid> /T /F` + `kill` + `wait`，返回 `{closed, note}`；无实例时 `closed=false`。
+- 并发与回收：`AppState.web` 互斥锁串行化浏览器操作；`WebRuntime::drop` 与主窗口销毁 `web::shutdown` 回收子进程；关闭浏览器开关 / 退出应用都会关闭专用浏览器。
+- 已验证修正：`remove_agent_sessions` 现在只删除 `<dataDir>/agent/sessions/`（不再删整个 `agent/`），并在 Windows 句柄晚释放时最多重试 8 × 100 ms；避免误删助手浏览器配置目录与日志，并修复清空对话偶发失败的锁文件问题。
+
+### 20.5 安全边界、依赖与测试
+
+- 依赖（根 `[workspace.dependencies]` 唯一声明）：`regex = "1"`、`encoding_rs = "0.8"`、`tungstenite = "0.29"`、`base64 = "0.22"`；`src-tauri` 以 `{ workspace = true }` 引用。外联 `web_search` / `web_fetch` 使用 reqwest 默认系统代理；回环客户端全部 `.no_proxy()`。
+- `ui/src` 仍零网络；浏览器 DOM / 页面内容只在 Rust 侧经 CDP 读取；API Key 不经联网工具传递；网络工具随助手配置触发，默认开、可分别关闭；关闭后网关 / MCP 清单与执行层双重生效。
+- 单元测试：`src-tauri/src/web.rs` 7 项（HTML→文本 / 标题 / 实体、数字 / 未知实体、必应结果解析 / ck 链接解码 / 去重 / limit、本机与私网地址守卫、浏览器 URL 校验、结果链接规范化）；`tools::tests` 工具数更新为 33 并校验全部名称；`chronote-agent` prompt 测试包含 `web_search` / `browser_navigate`。全 workspace **149 通过 + 1 忽略**；前端 **62 项**；fmt / clippy / 结构守卫 / UI 构建通过。
+- 真机 E2E（见 `docs/reports/S13-web-browser.md`）：Mock 走查 **51 / 51**（含设置卡片与开关、MCP 33→31→25→33、web_search / web_fetch 守卫与正文、完整浏览器表单填写 / 提交 / 滚动 / 点击、mock 模型流式工具调用与关闭后隐藏工具）；真实必应 + 公网网页 **4 / 4**；可见窗口模式 **5 / 5**（Edge 窗口标题匹配页面标题）。未验：真实模型端点与实时必应联调、Chrome 路径（本机优先命中 Edge）、点击 / 提交打开新标签页的自动切换、复杂单页应用 / 登录 / CAPTCHA / 文件下载上传、release 安装包 S13 复测、窄窗口设置页走查。

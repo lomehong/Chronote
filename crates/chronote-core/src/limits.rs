@@ -4,6 +4,8 @@ pub const TASK_TITLE_MAX: usize = 200;
 pub const TASK_DESCRIPTION_MAX: usize = 2_000;
 pub const NOTE_TITLE_MAX: usize = 200;
 pub const NOTE_BODY_MAX: usize = 100_000;
+/// 每篇笔记保留的历史版本上限（按时间保留最近这些条；更旧的自动淘汰）。
+pub const NOTE_REVISIONS_MAX: usize = 50;
 
 /// 空标题笔记的展示名（产品文档 5.2）。
 pub const UNNAMED_NOTE: &str = "未命名笔记";

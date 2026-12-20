@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_process::AgentRuntime;
 use crate::updater::UpdateStatus;
+use crate::web::WebRuntime;
 
 /// 「打开设置窗口」请求：首次创建窗口时暂存在状态里，由设置窗口启动后取走；
 /// 窗口已存在时改为发 `settings-open` 事件（见 commands::open_settings）。
@@ -77,6 +78,8 @@ pub struct AppState {
     pub update_running: AtomicBool,
     /// 内置助手的工具网关与 rig-harness 助手进程运行态。
     pub agent: Mutex<AgentRuntime>,
+    /// 助手专用本机浏览器运行态（按需启动；退出 / 关闭开关时回收）。
+    pub web: Mutex<WebRuntime>,
 }
 
 impl AppState {
@@ -100,6 +103,7 @@ impl AppState {
             update: Mutex::new(UpdateStatus::default()),
             update_running: AtomicBool::new(false),
             agent: Mutex::new(AgentRuntime::default()),
+            web: Mutex::new(WebRuntime::default()),
         }
     }
 }

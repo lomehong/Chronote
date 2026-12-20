@@ -118,7 +118,7 @@ fn reopening_existing_db_keeps_data_and_refuses_unknown_version() {
     // 重新打开：数据还在，版本不变、没有被重置
     {
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap().as_deref(), Some("1"));
+        assert_eq!(db.schema_version().unwrap().as_deref(), Some("2"));
         assert_eq!(db.list_tasks().unwrap().len(), 1);
         assert_eq!(db.list_notes().unwrap().len(), 1);
         assert_eq!(

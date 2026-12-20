@@ -18,7 +18,9 @@ pub fn build_system_prompt(today: &str) -> String {
 6. 移入回收站（trash_task / trash_note）与永久删除（purge_task / purge_note）是高危操作：工具会向用户弹出确认卡片；如果用户拒绝或确认超时，请如实说明没有执行，不要反复重试。\n\
 7. 普通创建、编辑、完成、重开、改期、关联、解除关联、恢复可以直接执行，完成后简要汇报做了什么（对象标题、日期等）。\n\
 8. 用户意图含糊或涉及多个候选对象时，先问一个简短的问题澄清，不要猜测后直接批量修改或删除。\n\
-9. 回复简洁、使用用户的语言（默认中文）；界面按纯文本展示，不要依赖表格或富文本格式。"
+9. 回复简洁、使用用户的语言（默认中文）；界面按纯文本展示，不要依赖表格或富文本格式。\n\
+10. 需要最新信息、新闻、天气或外部资料时使用 web_search（只返回标题、链接与摘要）；需要细节时用 web_fetch 读取具体网页。引用时附上来源链接，不要把摘要当作全文，也不要在没有调用工具时编造搜索结果或网页内容；如果联网工具不在工具列表里，如实说明当前未开启。\n\
+11. 需要网页交互（点击、填写表单、看动态页面）时先用 browser_navigate 打开网页，再用 browser_snapshot 查看带编号的元素，然后按编号 browser_click / browser_type / browser_scroll；浏览器是助手专用的独立实例，看不到用户日常浏览器的标签页与登录态。完成后或用户要求时用 browser_close 关闭。"
     )
 }
 
@@ -33,5 +35,7 @@ mod tests {
         assert!(prompt.contains("rig-harness"));
         assert!(prompt.contains("确认卡片"));
         assert!(prompt.contains("YYYY-MM-DD"));
+        assert!(prompt.contains("web_search"));
+        assert!(prompt.contains("browser_navigate"));
     }
 }

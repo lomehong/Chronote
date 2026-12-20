@@ -1,12 +1,16 @@
 //! 完整备份与恢复（技术方案 §7）。
 //!
 //! 备份文件是 UTF-8（无 BOM）JSON：`format` / `version` / `app` / `created_at` / `counts` /
-//! `data` / `checksum`。校验和是 `data` 规范化序列化（任务、笔记按 id 升序，关联按
-//! `(task_id, note_id)` 升序，字段顺序由结构体声明固定）后的 SHA-256（小写十六进制）。
+//! `data` / `checksum`。校验和是 `data` 规范化序列化（任务、笔记、关联、历史版本按固定键排序，
+//! 字段顺序由结构体声明固定）后的 SHA-256（小写十六进制）。
 //! 读取时把解析出的 `data` 重新规范化再算校验和并比对；因此输入里的记录顺序不影响判定。
 //!
+//! 版本：1 = 任务、笔记、关联；2 = 增加 `data.note_revisions` 与 `counts.note_revisions`。
+//! 版本 2 仍可读取版本 1 的旧备份（没有历史版本）；历史版本为空时不序列化 `note_revisions`，
+//! 所以版本 1 风格的 `data` 校验和保持不变。
+//!
 //! 写入先落到目标目录下的临时文件，`flush` + `sync_all` 后再改名为目标文件；任一步失败
-//! 都会删除临时文件。恢复在单个 `BEGIN IMMEDIATE` 事务里清空三张表并整体写入备份记录。
+//! 都会删除临时文件。恢复在单个 `BEGIN IMMEDIATE` 事务里清空四张表并整体写入备份记录。
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -15,7 +19,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
 use chronote_core::link::Link;
-use chronote_core::note::{validate_body, validate_title as validate_note_title, Note};
+use chronote_core::note::{
+    validate_body, validate_title as validate_note_title, Note, NoteRevision,
+};
 use chronote_core::task::{
     validate_description, validate_title as validate_task_title, Task, TaskStatus,
 };
@@ -25,14 +31,16 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{in_tx, Db};
 use crate::error::StorageError;
-use crate::notes::{note_from_row, NOTE_COLS};
+use crate::notes::{note_from_row, note_revision_from_row, NOTE_COLS};
 use crate::tasks::{task_from_row, TASK_COLS};
 
 /// 备份文件大小上限：256 MB（技术方案 7.3 步骤 1）。
 pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
 
 const FORMAT: &str = "chronote-backup";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// 读取时仍兼容的最旧备份版本。
+const MIN_VERSION: u32 = 1;
 const APP_NAME: &str = "chronote";
 
 /// 备份记录数量（文件头 `counts` 与检查结果共用；IPC 契约由前端手工镜像）。
@@ -43,6 +51,9 @@ pub struct BackupCounts {
     pub links: u64,
     pub trashed_tasks: u64,
     pub trashed_notes: u64,
+    /// 笔记历史版本数量（版本 2 起；读取版本 1 旧备份时缺省为 0）
+    #[serde(default)]
+    pub note_revisions: u64,
 }
 
 /// 备份成功的结果（文件已完整落盘，`last_backup_at` 已更新）。
@@ -67,6 +78,10 @@ pub(crate) struct BackupData {
     pub(crate) tasks: Vec<Task>,
     pub(crate) notes: Vec<Note>,
     pub(crate) links: Vec<Link>,
+    /// 版本 2 起：笔记历史版本。版本 1 备份没有该字段；为空时不序列化，
+    /// 使版本 1 备份的 `data` 规范化结果与旧校验和保持一致。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) note_revisions: Vec<NoteRevision>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,6 +179,12 @@ fn canonicalize(mut data: BackupData) -> BackupData {
             .cmp(&b.task_id)
             .then_with(|| a.note_id.cmp(&b.note_id))
     });
+    data.note_revisions.sort_by(|a, b| {
+        a.note_id
+            .cmp(&b.note_id)
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     data
 }
 
@@ -187,6 +208,7 @@ fn counts_of(data: &BackupData) -> BackupCounts {
         links: data.links.len() as u64,
         trashed_tasks: data.tasks.iter().filter(|t| t.deleted_at.is_some()).count() as u64,
         trashed_notes: data.notes.iter().filter(|n| n.deleted_at.is_some()).count() as u64,
+        note_revisions: data.note_revisions.len() as u64,
     }
 }
 
@@ -267,6 +289,37 @@ fn check_note_shape(note: &Note) -> Result<(), StorageError> {
                 return Err(invalid(format!("文件无效：笔记{label}的格式不正确。")));
             }
         }
+    }
+    Ok(())
+}
+
+fn check_note_revision_shape(
+    revision: &NoteRevision,
+    note_ids: &HashSet<&str>,
+) -> Result<(), StorageError> {
+    if revision.id.trim().is_empty() {
+        return Err(invalid("文件无效：存在没有标识的历史版本。"));
+    }
+    if !note_ids.contains(revision.note_id.as_str()) {
+        return Err(invalid("历史版本不完整：有历史版本指向不存在的笔记。"));
+    }
+    let title = validate_note_title(&revision.title).map_err(|e| {
+        invalid(format!(
+            "文件无效：历史版本标题不符合要求（{}）。",
+            e.message
+        ))
+    })?;
+    if title != revision.title {
+        return Err(invalid("文件无效：历史版本标题含有首尾空白。"));
+    }
+    validate_body(&revision.body).map_err(|e| {
+        invalid(format!(
+            "文件无效：历史版本正文不符合要求（{}）。",
+            e.message
+        ))
+    })?;
+    if !is_utc_stamp(&revision.created_at) {
+        return Err(invalid("文件无效：历史版本创建时间的格式不正确。"));
     }
     Ok(())
 }
@@ -353,14 +406,14 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
         return Err(invalid("文件无效：不是时简的备份文件。"));
     }
 
-    // 3) version
+    // 3) version（当前版本与旧版本 1 都接受；更旧 / 未知版本拒绝）
     let version = value
         .get("version")
         .and_then(|v| v.as_u64())
         .ok_or_else(|| invalid("文件无效：缺少有效的版本号。"))?;
-    if version != u64::from(VERSION) {
+    if !(u64::from(MIN_VERSION)..=u64::from(VERSION)).contains(&version) {
         return Err(StorageError::UnsupportedVersion(format!(
-            "版本不支持：这个备份的版本是 {version}，当前应用支持版本 {VERSION}。"
+            "版本不支持：这个备份的版本是 {version}，当前应用支持版本 {MIN_VERSION}～{VERSION}。"
         )));
     }
 
@@ -379,6 +432,9 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
         .ok_or_else(|| invalid("文件无效：缺少备份数据。"))?;
     let parsed: BackupData = serde_json::from_value(data_value.clone())
         .map_err(|_| invalid("文件无效：数据结构不完整或字段类型不正确。"))?;
+    if version < u64::from(VERSION) && !parsed.note_revisions.is_empty() {
+        return Err(invalid("文件无效：旧版本备份的数据里不应包含历史版本。"));
+    }
     let data = canonicalize(parsed);
     let canonical = data_bytes(&data)?;
     let computed = sha256_hex(&canonical);
@@ -417,6 +473,17 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
     }
     for note in &data.notes {
         check_note_shape(note)?;
+    }
+    let note_ids: HashSet<&str> = data.notes.iter().map(|n| n.id.as_str()).collect();
+    let mut revision_ids = HashSet::new();
+    for revision in &data.note_revisions {
+        check_note_revision_shape(revision, &note_ids)?;
+        if !revision_ids.insert(revision.id.as_str()) {
+            return Err(invalid(format!(
+                "历史版本不完整：历史版本标识重复（{}）。",
+                revision.id
+            )));
+        }
     }
 
     // 6) id 不重复、关联两端存在、同一对关系不重复
@@ -536,13 +603,31 @@ fn insert_link_full(conn: &Connection, link: &Link) -> Result<(), StorageError> 
     Ok(())
 }
 
+fn insert_note_revision_full(
+    conn: &Connection,
+    revision: &NoteRevision,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO note_revisions (id, note_id, title, body, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            revision.id.as_str(),
+            revision.note_id.as_str(),
+            revision.title.as_str(),
+            revision.body.as_str(),
+            revision.created_at.as_str(),
+        ],
+    )?;
+    Ok(())
+}
+
 /// 检查备份文件（只读，不改数据库）：通过后返回记录数量（技术方案 7.3）。
 pub fn inspect_backup(path: &Path) -> Result<BackupCounts, StorageError> {
     load_backup(path).map(|loaded| loaded.counts)
 }
 
 impl Db {
-    /// 在一个事务内读取三张表的一致快照（全部列，含回收站对象），并规范化排序。
+    /// 在一个事务内读取四张表的一致快照（全部列，含回收站对象），并规范化排序。
     fn read_backup_data(&mut self) -> Result<BackupData, StorageError> {
         let tx = self.conn.transaction()?;
         let mut tasks = Vec::new();
@@ -577,11 +662,23 @@ impl Db {
                 links.push(row?);
             }
         }
+        let mut note_revisions = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, note_id, title, body, created_at FROM note_revisions \
+                 ORDER BY note_id, created_at, id",
+            )?;
+            let rows = stmt.query_map([], note_revision_from_row)?;
+            for row in rows {
+                note_revisions.push(row?);
+            }
+        }
         tx.commit()?;
         Ok(canonicalize(BackupData {
             tasks,
             notes,
             links,
+            note_revisions,
         }))
     }
 
@@ -636,7 +733,7 @@ impl Db {
     /// 从备份恢复（技术方案 7.4）：
     /// 1. 重新检查备份文件（失败时当前数据不变）；
     /// 2. `pre_restore_path = Some` 时先为当前数据生成恢复前备份（失败则停止恢复）；
-    /// 3. 单事务清空三表并写入备份中的全部记录（失败自动回滚）；
+    /// 3. 单事务清空四表并写入备份中的全部记录（失败自动回滚）；
     /// 4. 提交成功后写入 `meta.last_restore_at`。
     pub fn restore_backup(
         &mut self,
@@ -655,6 +752,7 @@ impl Db {
         let data = &loaded.data;
         in_tx(&mut self.conn, |tx| {
             tx.execute("DELETE FROM task_note_links", [])?;
+            tx.execute("DELETE FROM note_revisions", [])?;
             tx.execute("DELETE FROM notes", [])?;
             tx.execute("DELETE FROM tasks", [])?;
             for task in &data.tasks {
@@ -663,6 +761,9 @@ impl Db {
             fault::fail_point(fault::FaultPoint::RestoreAfterTasks)?;
             for note in &data.notes {
                 insert_note_full(tx, note)?;
+            }
+            for revision in &data.note_revisions {
+                insert_note_revision_full(tx, revision)?;
             }
             for link in &data.links {
                 insert_link_full(tx, link)?;

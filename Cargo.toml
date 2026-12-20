@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 
 # 依赖版本只在这里声明一次；成员 crate 一律 `{ workspace = true }`（scripts/structure-guards.sh 守着）。
@@ -40,6 +40,11 @@ tauri-plugin-updater = { version = "=2.10.1", default-features = false, features
 url = "2"
 tokio = { version = "1", features = ["time"] }
 tiny_http = "0.12"
+# 联网检索 / 网页读取（S13）：HTML 解析、字符集解码；本机浏览器 CDP 走回环 WebSocket。
+regex = "1"
+encoding_rs = "0.8"
+tungstenite = "0.29"
+base64 = "0.22"
 # Rig / Bevy（S11 harness，版本与 atoll 一致、精确锁死；升级 = 显式动作，跑全量测试）。
 rig-ecs = "=0.47.1"
 rig-harness = "=0.47.1"

@@ -5,6 +5,7 @@ mod links_test;
 mod locking_test;
 mod notes_test;
 mod perf_probe_test;
+mod revisions_test;
 mod search_test;
 mod snapshot_test;
 mod tasks_test;

@@ -285,7 +285,133 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 &["note_id"],
             ),
         },
+        ToolDef {
+            name: "list_note_revisions",
+            description: "查看一篇未在回收站笔记的历史版本列表（只读）。每次保存会自动把旧内容留作历史版本；返回按时间倒序的摘要（不含正文）。",
+            input_schema: schema(
+                json!({ "note_id": { "type": "string", "description": "笔记 ID" } }),
+                &["note_id"],
+            ),
+        },
+        ToolDef {
+            name: "get_note_revision",
+            description: "读取某个历史版本的完整标题与正文（只读）。先用 list_note_revisions 取得 revision_id。",
+            input_schema: schema(
+                json!({
+                    "note_id": { "type": "string", "description": "笔记 ID" },
+                    "revision_id": { "type": "string", "description": "历史版本 ID" }
+                }),
+                &["note_id", "revision_id"],
+            ),
+        },
+        ToolDef {
+            name: "restore_note_revision",
+            description: "把笔记恢复到某个历史版本；恢复前的当前内容会自动保存为新的历史版本，可再次恢复回来。",
+            input_schema: schema(
+                json!({
+                    "note_id": { "type": "string", "description": "笔记 ID" },
+                    "revision_id": { "type": "string", "description": "要恢复的历史版本 ID" }
+                }),
+                &["note_id", "revision_id"],
+            ),
+        },
+        ToolDef {
+            name: "web_search",
+            description: "联网搜索网页（只读，免密钥）：返回标题、链接与摘要（最多 10 条，默认 5 条）。适合查询最新信息、新闻、天气、资料线索；需要正文细节时再用 web_fetch 打开具体链接。",
+            input_schema: schema(
+                json!({
+                    "query": { "type": "string", "description": "搜索关键词（最多 300 字）" },
+                    "count": { "type": "integer", "description": "返回条数（1-10），默认 5" }
+                }),
+                &["query"],
+            ),
+        },
+        ToolDef {
+            name: "web_fetch",
+            description: "读取公开网页的正文（只读）：把 HTML 转为纯文本并返回标题、最终地址与正文节选（默认最多 8000 字，可设 max_chars 至 20000）。只能访问公网 http/https（80/443 端口），不能访问本机或内网地址；需脚本渲染的页面请改用 browser_* 工具。",
+            input_schema: schema(
+                json!({
+                    "url": { "type": "string", "description": "http 或 https 网页地址" },
+                    "max_chars": { "type": "integer", "description": "最多返回的正文字符数（500-20000），默认 8000" }
+                }),
+                &["url"],
+            ),
+        },
+        ToolDef {
+            name: "browser_navigate",
+            description: "在助手专用的本机浏览器（Microsoft Edge / Google Chrome）中打开一个 http/https 网页，返回标题、最终地址与正文节选。首次调用会在后台启动专用浏览器窗口（独立配置目录，看不到用户日常浏览器的登录态与标签页）；之后用 browser_snapshot 查看页面文字与带编号的元素。",
+            input_schema: schema(
+                json!({ "url": { "type": "string", "description": "要打开的 http/https 网页地址" } }),
+                &["url"],
+            ),
+        },
+        ToolDef {
+            name: "browser_snapshot",
+            description: "查看助手浏览器当前页面的标题、地址、正文节选与可见交互元素列表（带编号，格式如 [3] link \"名称\" -> 链接 / [4] input:text \"占位\"）。点击或输入前必须先调用它取得最新编号。",
+            input_schema: schema(json!({}), &[]),
+        },
+        ToolDef {
+            name: "browser_click",
+            description: "点击助手浏览器当前页面中指定编号的元素（编号来自最近一次 browser_snapshot），并等待页面稳定。",
+            input_schema: schema(
+                json!({ "index": { "type": "integer", "description": "browser_snapshot 返回的元素编号（从 1 开始）" } }),
+                &["index"],
+            ),
+        },
+        ToolDef {
+            name: "browser_type",
+            description: "在助手浏览器当前页面中指定编号的输入框 / 文本域里填写文字；submit=true 时提交（触发表单提交或回车），常用于搜索框。",
+            input_schema: schema(
+                json!({
+                    "index": { "type": "integer", "description": "browser_snapshot 返回的输入框编号（从 1 开始）" },
+                    "text": { "type": "string", "description": "要填写的文字（最多 2000 字）" },
+                    "submit": { "type": "boolean", "description": "填写后是否提交，默认 false" }
+                }),
+                &["index", "text"],
+            ),
+        },
+        ToolDef {
+            name: "browser_scroll",
+            description: "在助手浏览器当前页面中向上或向下滚动若干页，返回滚动位置与页面总高度。",
+            input_schema: schema(
+                json!({
+                    "direction": { "type": "string", "enum": ["up", "down"], "description": "滚动方向" },
+                    "pages": { "type": "integer", "description": "滚动页数（1-5），默认 1" }
+                }),
+                &["direction"],
+            ),
+        },
+        ToolDef {
+            name: "browser_close",
+            description: "关闭助手启动的专用浏览器窗口（只关闭助手自己启动的实例，不影响用户日常浏览器）。操作完成或用户要求时调用。",
+            input_schema: schema(json!({}), &[]),
+        },
     ]
+}
+
+/// 工具分组："web"（联网检索 / 网页读取）、"browser"（本机浏览器）、""（本机任务与笔记）。
+fn tool_group(name: &str) -> &'static str {
+    if name == "web_search" || name == "web_fetch" {
+        "web"
+    } else if name.starts_with("browser_") {
+        "browser"
+    } else {
+        ""
+    }
+}
+
+/// 根据设置开关过滤后的工具清单（供助手工具网关、MCP tools/list 使用）。
+pub fn visible_tool_defs(state: &AppState) -> Vec<ToolDef> {
+    let web = crate::agent::web_tools_enabled(state);
+    let browser = crate::agent::browser_tools_enabled(state);
+    tool_defs()
+        .into_iter()
+        .filter(|def| match tool_group(def.name) {
+            "web" => web,
+            "browser" => browser,
+            _ => true,
+        })
+        .collect()
 }
 
 // ---------- 参数解析 ----------
@@ -881,6 +1007,50 @@ fn restore_note(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     to_value(&note)
 }
 
+fn list_note_revisions(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let note_id = arg_str(args, "note_id")?;
+    let revisions = {
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| ToolError::new("数据库连接暂不可用"))?;
+        db.list_note_revisions(&note_id)
+            .map_err(|e| ToolError::from(IpcError::from(e)))?
+    };
+    let total = revisions.len();
+    Ok(json!({
+        "note_id": note_id,
+        "total": total,
+        "revisions": to_value(&revisions)?,
+    }))
+}
+
+fn get_note_revision(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let note_id = arg_str(args, "note_id")?;
+    let revision_id = arg_str(args, "revision_id")?;
+    let revision = {
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| ToolError::new("数据库连接暂不可用"))?;
+        db.get_note_revision(&note_id, &revision_id)
+            .map_err(|e| ToolError::from(IpcError::from(e)))?
+    };
+    to_value(&revision)
+}
+
+fn restore_note_revision(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let note_id = arg_str(args, "note_id")?;
+    let revision_id = arg_str(args, "revision_id")?;
+    let note = with_write(app, |db, now| {
+        let outcome = db.restore_note_revision(&note_id, &revision_id, now)?;
+        Ok((outcome.note, outcome.changed))
+    })?;
+    to_value(&note)
+}
+
 // ---------- 高风险工具（确认后执行） ----------
 
 fn trash_task(app: &AppHandle, args: &Value, source: &str) -> Result<Value, ToolError> {
@@ -997,6 +1167,80 @@ fn purge_note(app: &AppHandle, args: &Value, source: &str) -> Result<Value, Tool
     Ok(json!({ "purged": true, "note_id": id }))
 }
 
+// ---------- 联网与浏览器工具（S13） ----------
+
+fn web_search(_app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let query = arg_str(args, "query")?;
+    let count = args
+        .get("count")
+        .and_then(Value::as_u64)
+        .map(|n| usize::try_from(n).unwrap_or(10))
+        .unwrap_or(5)
+        .clamp(1, 10);
+    crate::web::web_search(&query, Some(count)).map_err(ToolError::new)
+}
+
+fn web_fetch(_app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let url = arg_str(args, "url")?;
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Value::as_u64)
+        .map(|n| usize::try_from(n).unwrap_or(8000));
+    crate::web::web_fetch(&url, max_chars).map_err(ToolError::new)
+}
+
+fn browser_navigate(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let url = arg_str(args, "url")?;
+    crate::web::browser_navigate(app, &url).map_err(ToolError::new)
+}
+
+fn browser_snapshot(app: &AppHandle, _args: &Value) -> Result<Value, ToolError> {
+    crate::web::browser_snapshot(app).map_err(ToolError::new)
+}
+
+fn browser_click(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let index = arg_index(args, "index")?;
+    crate::web::browser_click(app, index).map_err(ToolError::new)
+}
+
+fn browser_type(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let index = arg_index(args, "index")?;
+    let text = match args.get("text") {
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err(ToolError::new("参数 text 必须是字符串")),
+        None => return Err(ToolError::new("缺少参数 text")),
+    };
+    let submit = arg_opt_bool(args, "submit")?;
+    crate::web::browser_type(app, index, &text, submit).map_err(ToolError::new)
+}
+
+fn browser_scroll(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let direction = arg_str(args, "direction")?;
+    let pages = args
+        .get("pages")
+        .and_then(Value::as_u64)
+        .map(|n| usize::try_from(n).unwrap_or(5));
+    crate::web::browser_scroll(app, &direction, pages).map_err(ToolError::new)
+}
+
+fn browser_close(app: &AppHandle, _args: &Value) -> Result<Value, ToolError> {
+    let closed = crate::web::close_browser(app).map_err(ToolError::new)?;
+    Ok(json!({
+        "closed": closed,
+        "note": if closed { "助手浏览器已关闭" } else { "当前没有由助手启动的浏览器" },
+    }))
+}
+
+fn arg_index(args: &Value, key: &str) -> Result<u64, ToolError> {
+    match args.get(key) {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| ToolError::new(format!("参数 {key} 必须是非负整数"))),
+        Some(_) => Err(ToolError::new(format!("参数 {key} 必须是整数"))),
+        None => Err(ToolError::new(format!("缺少参数 {key}"))),
+    }
+}
+
 // ---------- 入口 ----------
 
 /// 只读工具（供助手进程动态工具注册时标注 read-only；不改变确认与写入语义）。
@@ -1008,8 +1252,12 @@ pub fn is_read_only(name: &str) -> bool {
             | "get_task"
             | "list_notes"
             | "get_note"
+            | "list_note_revisions"
+            | "get_note_revision"
             | "get_plan"
             | "get_review"
+            | "web_search"
+            | "web_fetch"
     )
 }
 
@@ -1025,6 +1273,20 @@ pub fn execute_tool(
     if !args.is_object() {
         return Err(ToolError::new("工具参数必须是 JSON 对象"));
     }
+    let state = app.state::<AppState>();
+    match tool_group(name) {
+        "web" if !crate::agent::web_tools_enabled(&state) => {
+            return Err(ToolError::new(
+                "联网工具已在 设置 → 助手 中关闭；请让用户在设置里开启「联网搜索与网页读取」",
+            ))
+        }
+        "browser" if !crate::agent::browser_tools_enabled(&state) => {
+            return Err(ToolError::new(
+                "浏览器工具已在 设置 → 助手 中关闭；请让用户在设置里开启「本机浏览器操作」",
+            ))
+        }
+        _ => {}
+    }
     match name {
         "get_today" => read_today(app),
         "list_tasks" => list_tasks(app, args),
@@ -1039,6 +1301,17 @@ pub fn execute_tool(
         "set_task_date" => set_task_date(app, args),
         "create_note" => create_note(app, args),
         "update_note" => update_note(app, args),
+        "list_note_revisions" => list_note_revisions(app, args),
+        "get_note_revision" => get_note_revision(app, args),
+        "restore_note_revision" => restore_note_revision(app, args),
+        "web_search" => web_search(app, args),
+        "web_fetch" => web_fetch(app, args),
+        "browser_navigate" => browser_navigate(app, args),
+        "browser_snapshot" => browser_snapshot(app, args),
+        "browser_click" => browser_click(app, args),
+        "browser_type" => browser_type(app, args),
+        "browser_scroll" => browser_scroll(app, args),
+        "browser_close" => browser_close(app, args),
         "link_task_note" => link_task_note(app, args),
         "unlink_task_note" => unlink_task_note(app, args),
         "create_task_linked" => create_task_linked(app, args),
@@ -1062,7 +1335,7 @@ mod tests {
         let defs = tool_defs();
         let names: HashSet<&str> = defs.iter().map(|d| d.name).collect();
         assert_eq!(names.len(), defs.len(), "工具名不得重复");
-        assert_eq!(defs.len(), 22);
+        assert_eq!(defs.len(), 33);
         for def in &defs {
             assert!(!def.description.is_empty(), "{} 缺少说明", def.name);
             assert_eq!(
@@ -1088,6 +1361,17 @@ mod tests {
             "set_task_date",
             "create_note",
             "update_note",
+            "list_note_revisions",
+            "get_note_revision",
+            "restore_note_revision",
+            "web_search",
+            "web_fetch",
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_click",
+            "browser_type",
+            "browser_scroll",
+            "browser_close",
             "link_task_note",
             "unlink_task_note",
             "create_task_linked",

@@ -36,6 +36,6 @@ fn exclusive_locking_blocks_second_connection_until_closed() {
 
     // 第一个连接关闭（进程退出）后，独占锁释放：可以重新打开并读到数据
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap().as_deref(), Some("1"));
+    assert_eq!(db.schema_version().unwrap().as_deref(), Some("2"));
     assert_eq!(db.list_tasks().unwrap().len(), 1);
 }

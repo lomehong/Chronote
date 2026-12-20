@@ -37,6 +37,10 @@ tauri-plugin-updater = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }
 tiny_http = { workspace = true }
+regex = { workspace = true }
+encoding_rs = { workspace = true }
+tungstenite = { workspace = true }
+base64 = { workspace = true }
 
 [lints]
 workspace = true

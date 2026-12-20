@@ -22,6 +22,8 @@ export interface SheetModel {
   autofocus?: string;
   /** 进行中面板（如正在备份 / 正在恢复）：点遮罩与 Esc 都不关闭，只能等操作结束 */
   staticBackdrop?: boolean;
+  /** 宽面板（如笔记历史版本：列表 + 预览两栏） */
+  wide?: boolean;
   /** 返回 false 表示保持打开（例如保存校验失败）；其余情况关闭 */
   onAction: (action: string) => boolean | void | Promise<boolean | void>;
 }
@@ -90,7 +92,7 @@ export function SheetView({
       <div className={closing ? "scrim is-out" : "scrim"} onClick={closing ? undefined : onScrim} />
       <div
         ref={sheetRef}
-        className={closing ? "sheet is-out" : "sheet"}
+        className={closing ? (model.wide ? "sheet sheet--wide is-out" : "sheet is-out") : model.wide ? "sheet sheet--wide" : "sheet"}
         role="dialog"
         aria-modal="true"
         aria-labelledby="sheet-title"

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::state::{AppState, McpRuntime};
-use crate::tools::{db_meta_get, db_meta_set, execute_tool, tool_defs};
+use crate::tools::{db_meta_get, db_meta_set, execute_tool, visible_tool_defs};
 
 pub const META_MCP_ENABLED: &str = "mcp_enabled";
 pub const META_MCP_PORT: &str = "mcp_port";
@@ -391,7 +391,8 @@ fn handle_jsonrpc(app: &AppHandle, request: &Value) -> Option<Value> {
         }
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let list: Vec<Value> = tool_defs()
+            let state = app.state::<AppState>();
+            let list: Vec<Value> = visible_tool_defs(&state)
                 .iter()
                 .map(|t| {
                     json!({

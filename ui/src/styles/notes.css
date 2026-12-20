@@ -153,3 +153,57 @@
   .note-limit { padding: var(--sp-2) var(--sp-4) 0; }
   .note-editor, .note-preview { padding: var(--sp-4) var(--sp-4) var(--sp-10); }
 }
+
+/* ---------- 历史版本（S12）：宽面板内左列表 + 右预览 ---------- */
+.note-history-empty { padding: var(--sp-6) var(--sp-2); text-align: center; color: var(--label-2); font-size: var(--fs-control); line-height: 20px; }
+.note-history {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  height: min(46vh, 360px);
+  min-height: 220px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  background: var(--fill);
+}
+.note-history-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-2);
+  border-right: 1px solid var(--sep);
+}
+.note-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: none;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+}
+.note-history-item.is-selected { background: var(--accent); color: var(--on-accent); }
+.note-history-item.is-selected .note-history-item-meta,
+.note-history-item.is-selected .note-history-item-excerpt { color: rgba(255, 255, 255, .85); }
+.note-history-item-title { font-size: var(--fs-control); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-history-item-meta { font-size: var(--fs-tag); color: var(--label-2); }
+.note-history-item-excerpt { font-size: var(--fs-small); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-history-preview { overflow-y: auto; padding: var(--sp-4) var(--sp-5); }
+.note-history-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--sep);
+  font-size: var(--fs-control);
+}
+.note-history-preview-head strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-history-preview-head span { font-size: var(--fs-tag); color: var(--label-2); white-space: nowrap; }
+.note-history-markdown { font-size: var(--fs-control); line-height: 1.65; user-select: text; overflow-wrap: anywhere; }
+.note-history-loading { color: var(--label-2); font-size: var(--fs-control); padding: var(--sp-4) 0; }
+@media (hover: hover) and (pointer: fine) {
+  .note-history-item:hover:not(.is-selected) { background: color-mix(in srgb, var(--label) 8%, transparent); }
+}

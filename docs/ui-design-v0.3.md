@@ -538,3 +538,46 @@ AC-37 走查路线：仅键盘完成「新建任务 → 编辑笔记 → 打开�
 ### S11.2 验收记录
 
 **S11 验收记录（2026-12-20）**：见 `docs/reports/S11-harness-runtime.md`——全 workspace Rust **130 项通过 + 1 忽略**（其中 chronote-agent 8 项）、前端 **60 项单测**、结构守卫 / clippy / fmt 通过；真机 CDP 走查 **21 / 21 断言通过**，覆盖流式气泡可见、工具轨迹、`trash_task` 确认卡片、重启恢复、清空会话；另独立验证 Anthropic mock 流式工具调用。
+
+## S12 界面扩展：笔记历史版本（2026-12-20）
+
+> 行为与数据语义见 `docs/technical-design-v0.1.md` §19；验收见 `docs/reports/S12-note-revisions.md`。不新增颜色 / 字阶令牌，沿用既有语义令牌。
+
+### S12.1 笔记工具栏入口
+
+- 笔记页工具栏在「编辑 / 预览」分段控件之后新增小号 plain 按钮「历史版本」（`.btn.btn--plain.btn--sm`，`data-action="note-history"`，左侧 `i-history` 线性时钟箭头图标 14px）。入口仅在已打开一篇笔记时可用（与工具栏其余笔记操作相同）；点击打开「历史版本」面板并读取当前笔记版本列表。
+
+### S12.2 历史版本面板（宽 Sheet）
+
+- `SheetModel` 新增 `wide?: boolean`；为真时面板附加 `sheet--wide`：宽度 `min(760px, calc(100% - 40px))`（普通 Sheet 仍为原宽），四角 16px 圆角、自顶滑下与遮罩行为不变。标题「历史版本」；底部按钮「关闭」（secondary）与「恢复此版本」（primary，`data-sheet-action="restore"`）。
+- 面板正文 `NoteHistoryBody`（`ui/src/notes/NoteHistory.tsx`）：
+  - **无版本空态**（`data-role="note-history-empty"`）：居中小字说明「还没有历史版本。修改并保存笔记后，保存前的内容会自动出现在这里；每篇笔记最多保留最近 50 个版本。」。
+  - **有版本**：两栏网格 `.note-history`（左 210px 列表 + 右自适应预览，高 `min(46vh, 360px)`，外框 1px `--sep`、圆角 12、`overflow: hidden`）。
+  - **左列表**（`role="listbox"`，`aria-label="历史版本列表"`，可滚动）：每项为按钮（`role="option"`，`data-revision-id`），内含标题（13/600，空标题显示「未命名笔记」）、元信息（11px `--label-3`：`M 月 D 日 HH:MM · N 字`）与单行摘要（12/18 `--label-2`，空正文显示「（空正文）」）。默认选中最新一条；选中态 `.is-selected` 使用 `--accent-tint` 底色 + 内侧强调色描边。
+  - **右预览** `.note-history-preview`（可滚动，内边距 16×18）：顶部标题 + 完整时间（`fmtStampFull`，12px `--label-2`），下方 `.note-history-markdown.md`（`data-role="note-history-preview"`）渲染该版本的受限 Markdown（经后端 `note_preview`，与笔记预览同一白名单）；切换选中项时显示「正在读取…」，失败显示 `role="alert"` 错误行。
+- 恢复交互：点击「恢复此版本」先 `flushNote()` 保存当前未保存草稿（失败则中止并提示），再调用 `note_revision_restore`；成功后关闭面板、清空保存定时器、递增版本号、把编辑器标题 / 正文 / 基线同步为恢复后的内容并刷新笔记列表摘要与排序，提示条显示「已恢复历史版本」+「恢复前的内容已自动保存为历史版本，可随时再次恢复。」。没有选中项时提示「没有可恢复的历史版本」。
+- 备份 / 恢复确认面板的数量清单在「关联」之前新增一项「历史版本 N 个」（`Icon check`）；数据管理卡「完整备份」说明改为包含笔记历史版本。
+
+### S12.3 验收记录
+
+**S12 验收记录（2026-12-20）**：见 `docs/reports/S12-note-revisions.md`——全 workspace Rust 测试 **149 通过 + 1 忽略**、前端单测 **62 项**（含 `NoteRevision` / `NoteRevisionSummary` 契约 2 项）、结构守卫 / clippy / fmt / UI 构建通过；真机 CDP 走查覆盖工具栏入口、宽面板、列表顺序、预览切换、恢复提示与恢复后编辑器 / 历史条目 / 备份计数 / 备份恢复链路（含在 Mock E2E 51 / 51 中）。截图未采集；未验：release 安装包复测、窄窗口（820×560）下宽面板布局、10 万字 × 50 版性能。
+
+## S13 界面扩展：设置 · 助手「联网与浏览器」（2026-12-20）
+
+> 行为、安全边界与工具说明见 `docs/agent-integration.md` 与 `docs/technical-design-v0.1.md` §20；验收见 `docs/reports/S13-web-browser.md`。复用 S9 / S10 样式，不新增令牌。
+
+### S13.1 设置窗口 · 助手分区新增卡片
+
+- 位置：模型配置卡与「本地 MCP 接入」卡之间，`.set-card[data-card="agent-tools"]`，标题「联网与浏览器」。
+- 说明文字：开启后内置助手可联网搜索、读取公开网页正文，并操作助手专用本机浏览器；浏览器使用独立配置目录，不读取日常浏览器的标签页、书签与登录态；关闭后助手不再看到对应工具，已启动的助手浏览器会立即关闭。
+- 两行复选行复用 `.update-auto` 布局（左侧 `.cb-hit` 内 18px `.cb` 圆形勾选，右侧 `.update-auto-copy` 内 `<strong>` 标题 + 12px `meta settings-note` 说明）：
+  - **联网搜索与网页读取**（`data-field="web-enabled"`，默认勾选，处理中禁用）：`web_search`（必应搜索摘要）与 `web_fetch`（读取公开网页正文）；联网请求跟随系统代理，不访问本机或内网地址。
+  - **本机浏览器操作**（`data-field="browser-enabled"`，默认勾选；未检测到本机浏览器时禁用且不勾选）：说明列出 `browser_navigate / snapshot / click / type / scroll / close`，检测到浏览器时显示「已检测到 Microsoft Edge / Google Chrome」，否则显示「未检测到本机 Microsoft Edge 或 Google Chrome，浏览器工具暂不可用。」。
+- 状态行（`meta settings-note`，`data-field="agent-tools-status"`）：「当前状态：联网工具已开启 / 已关闭 · 浏览器工具已开启 / 已关闭 / 已开启（未检测到浏览器）」。
+- 交互：切换复选框即调用 `agent_tools_set` 保存；按钮 / 复选框在保存期间禁用；成功后顶部提示条 info「已保存联网与浏览器设置」+「联网搜索与网页读取已开启 / 关闭；本机浏览器操作已开启 / 关闭。」，失败显示 error 并重新读取设置。后端同时停掉助手进程（保留会话）以便下次消息按新工具清单注册，并在关闭浏览器开关时立即关闭专用浏览器。
+- 模型配置卡说明改为「只有在这里保存配置并在助手页发送消息后才会向该端点发起请求；……联网搜索 / 网页读取与本机浏览器可在下方单独关闭。」；「关于」页数据说明补充联网搜索 / 网页读取仅在开启后发起。
+- 助手页无需新增或改动布局：`web_search` / `web_fetch` / `browser_*` 调用沿用既有流式气泡、`调用工具：<name>` 活动行与工具轨迹胶囊（结果摘要截断与 `title` 悬浮保留）。
+
+### S13.2 验收记录
+
+**S13 验收记录（2026-12-20）**：见 `docs/reports/S13-web-browser.md`——Rust 测试 **149 通过 + 1 忽略**（含 `web.rs` 7 项与工具 33 项定义校验）、前端 **62 项**、结构守卫 / clippy / fmt / UI 构建通过；真机 CDP 走查 **Mock 51 / 51**（设置卡片与两开关、关闭 → 工具栏清单 33→31→25→33 与调用拒绝、重新开启浏览器启动新实例、助手流式调用 `web_search` 与关闭后模型看不到该工具）、**真实必应 + 公网读取 4 / 4**、**可见窗口浏览器 5 / 5**。截图未采集；未验：真实模型端点与实时必应联调、Chrome 路径、点击 / 提交打开新标签页的自动切换、复杂站点交互（登录 / CAPTCHA / 单页应用）、release 安装包复测。

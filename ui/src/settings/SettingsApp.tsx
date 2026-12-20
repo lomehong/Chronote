@@ -473,6 +473,10 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
           </li>
           <li>
             <Icon name="check" small />
+            <span>{`历史版本 ${counts.note_revisions} 个`}</span>
+          </li>
+          <li>
+            <Icon name="check" small />
             <span>{`关联 ${counts.links} 条，全部完整`}</span>
           </li>
         </ul>
@@ -762,6 +766,28 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     await copyValue(text, "已复制 MCP 客户端配置（stdio）");
   };
 
+  const applyAgentTools = async (webEnabled: boolean, browserEnabled: boolean): Promise<void> => {
+    if (agentOpRef.current) return;
+    setNotice(null);
+    agentOpRef.current = true;
+    setAgentBusy("tools");
+    try {
+      const cfg = await ipc.agentToolsSet(webEnabled, browserEnabled);
+      applyAgentCfg(cfg, false);
+      setNotice({
+        kind: "info",
+        title: "已保存联网与浏览器设置",
+        body: `${cfg.web_enabled ? "联网搜索与网页读取已开启" : "联网搜索与网页读取已关闭"}；${cfg.browser_enabled ? "本机浏览器操作已开启" : "本机浏览器操作已关闭"}。`,
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "保存联网与浏览器设置失败", body: toIpcError(e).message });
+      await refreshAgentSettings(false);
+    } finally {
+      agentOpRef.current = false;
+      setAgentBusy("");
+    }
+  };
+
   // ---------- 在线升级 ----------
   const refreshUpdateStatus = async (): Promise<void> => {
     try {
@@ -835,7 +861,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
         </div>
         <div className="set-card">
           <h3>完整备份</h3>
-          <p>备份包含全部任务、笔记、关联与回收站，保存在你选择的位置。备份是手工操作，请妥善保管文件。</p>
+          <p>备份包含全部任务、笔记、历史版本、关联与回收站，保存在你选择的位置。备份是手工操作，请妥善保管文件。</p>
           <div className="actions">
             <button type="button" className="btn btn--primary" data-action="backup" onClick={() => void startBackup()}>
               <Icon name="backup" small />
@@ -1052,7 +1078,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
             <div className="set-card">
               <h3>模型配置</h3>
               <p>
-                内置助手通过你配置的模型端点对话并调用本机工具。应用默认离线；只有在这里保存配置并在助手页发送消息后才会联网，对话内容与工具结果会发送到该端点。
+                内置助手通过你配置的模型端点对话并调用本机工具。只有在这里保存配置并在助手页发送消息后才会向该端点发起请求；对话内容与工具结果会发送到该端点。联网搜索 / 网页读取与本机浏览器可在下方单独关闭。
               </p>
               <div className="set-form">
                 <div className="set-field">
@@ -1152,6 +1178,61 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
                 {agentCfg.configured
                   ? `当前状态：已配置（${providerLabel(agentCfg.provider)} · ${agentCfg.model}）`
                   : "当前状态：尚未配置（需要保存模型配置与 API Key）"}
+              </p>
+            </div>
+            <div className="set-card" data-card="agent-tools">
+              <h3>联网与浏览器</h3>
+              <p>
+                开启后，内置助手可以联网搜索、读取公开网页正文，并操作一个助手专用的本机浏览器。浏览器使用独立配置目录，不会读取你日常浏览器的标签页、书签与登录态；关闭后助手不再看到对应工具，已启动的助手浏览器会立即关闭。
+              </p>
+              <div className="set-form">
+                <label className="update-auto">
+                  <span className="cb-hit">
+                    <input
+                      type="checkbox"
+                      className="cb"
+                      data-field="web-enabled"
+                      checked={agentCfg.web_enabled}
+                      disabled={agentBusy !== ""}
+                      onChange={(e) => void applyAgentTools(e.target.checked, agentCfg.browser_enabled)}
+                    />
+                  </span>
+                  <span className="update-auto-copy">
+                    <strong>联网搜索与网页读取</strong>
+                    <span className="meta settings-note">
+                      web_search（必应搜索摘要）与 web_fetch（读取公开网页正文）；联网请求跟随系统代理，不访问本机或内网地址。
+                    </span>
+                  </span>
+                </label>
+                <label className="update-auto">
+                  <span className="cb-hit">
+                    <input
+                      type="checkbox"
+                      className="cb"
+                      data-field="browser-enabled"
+                      checked={agentCfg.browser_enabled && !!agentCfg.browser_available}
+                      disabled={agentBusy !== "" || !agentCfg.browser_available}
+                      onChange={(e) => void applyAgentTools(agentCfg.web_enabled, e.target.checked)}
+                    />
+                  </span>
+                  <span className="update-auto-copy">
+                    <strong>本机浏览器操作</strong>
+                    <span className="meta settings-note">
+                      {agentCfg.browser_available
+                        ? `browser_navigate / snapshot / click / type / scroll / close；已检测到 ${agentCfg.browser_available}。`
+                        : "未检测到本机 Microsoft Edge 或 Google Chrome，浏览器工具暂不可用。"}
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <p className="meta settings-note" data-field="agent-tools-status">
+                {`当前状态：${agentCfg.web_enabled ? "联网工具已开启" : "联网工具已关闭"} · ${
+                  !agentCfg.browser_enabled
+                    ? "浏览器工具已关闭"
+                    : agentCfg.browser_available
+                      ? "浏览器工具已开启"
+                      : "浏览器工具已开启（未检测到浏览器）"
+                }`}
               </p>
             </div>
             <div className="set-card">
@@ -1306,7 +1387,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
             <dt>版本</dt>
             <dd>{info ? `${info.app_version}（首版）` : "…"}</dd>
             <dt>数据</dt>
-            <dd>数据保存在本机。除你在「助手」里主动配置的模型端点外，应用不联网、不上传任务或笔记；本地 MCP 仅监听 127.0.0.1。</dd>
+            <dd>数据保存在本机。除你在「助手」里主动配置的模型端点，以及开启后才会发起的联网搜索 / 网页读取外，应用不联网、不上传任务或笔记；本地 MCP 仅监听 127.0.0.1。</dd>
           </dl>
           <p className="about-motto">记有所归，行有所序</p>
         </div>

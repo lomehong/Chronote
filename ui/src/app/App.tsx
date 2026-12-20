@@ -10,6 +10,7 @@ import type {
   AgentConfirmation,
   Note,
   NoteLinksView,
+  NoteRevisionSummary,
   NoteSearchHit,
   NoteSummary,
   NotesView,
@@ -45,6 +46,7 @@ import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
 import { UpdateToast } from "../shared/UpdateToast.tsx";
 import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
+import { NoteHistoryBody, type NoteHistorySelection } from "../notes/NoteHistory.tsx";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
 import { PlanPage, type PlanViewMode } from "../plan/PlanPage.tsx";
 import { TaskDetail } from "../tasks/TaskDetail.tsx";
@@ -148,6 +150,7 @@ export function App() {
   const notesSeqRef = useRef(0);
   const noteBusyRef = useRef(false);
   const noteOriginRef = useRef<{ taskId: string; noteId: string } | null>(null);
+  const noteHistoryRef = useRef<NoteHistorySelection | null>(null);
   const noteStashRef = useRef("");
   const linkPickerSeqRef = useRef(0);
   const linkCandidatesRef = useRef<Array<{ id: string; title: string; meta: string }>>([]);
@@ -300,6 +303,7 @@ export function App() {
     const restore = sheetRestoreRef.current;
     sheetRestoreRef.current = null;
     sheetRef.current = null;
+    noteHistoryRef.current = null;
     setSheet(null);
     if (current) {
       setSheetOut(current);
@@ -1128,6 +1132,86 @@ export function App() {
     if (r === "saved") return true;
     if (r === "superseded") return flushNote(attempt + 1);
     return false;
+  };
+
+  /** 把笔记恢复到历史版本：先把当前未保存草稿落盘（进入历史），再恢复；恢复前的内容也会自动记为历史版本。 */
+  const restoreNoteRevision = async (noteId: string, revisionId: string): Promise<boolean> => {
+    const saved = await flushNote();
+    if (!saved) {
+      showError("恢复历史版本失败", "当前笔记还有未能保存的修改，请先处理保存失败后重试。");
+      return false;
+    }
+    if (noteRef.current.id !== noteId) return false;
+    try {
+      const note = await ipc.noteRevisionRestore(noteId, revisionId);
+      if (noteRef.current.id !== noteId) return false;
+      clearNoteTimer();
+      noteVerRef.current++;
+      updateNote({
+        id: note.id,
+        loaded: true,
+        mode: "edit",
+        title: note.title,
+        body: note.body,
+        baseTitle: note.title,
+        baseBody: note.body,
+        save: "saved",
+        limit: "",
+        previewHtml: "",
+        previewFor: null,
+        previewError: "",
+        previewPending: false,
+      });
+      applyNoteSummary(note);
+      void refreshNotes();
+      setNotice({
+        kind: "info",
+        title: "已恢复历史版本",
+        body: "恢复前的内容已自动保存为历史版本，可随时再次恢复。",
+      });
+      return true;
+    } catch (e) {
+      showError("恢复历史版本失败", toIpcError(e).message);
+      return false;
+    }
+  };
+
+  /** 打开历史版本面板：拉取当前笔记的历史版本（按时间倒序），默认选中最新一条。 */
+  const openNoteHistory = async (): Promise<void> => {
+    const noteId = noteRef.current.id;
+    if (!noteId) return;
+    let items: NoteRevisionSummary[];
+    try {
+      items = await ipc.noteRevisions(noteId);
+    } catch (e) {
+      showError("读取历史版本失败", toIpcError(e).message);
+      return;
+    }
+    if (noteRef.current.id !== noteId) return;
+    noteHistoryRef.current = null;
+    openSheet({
+      title: "历史版本",
+      wide: true,
+      body: <NoteHistoryBody noteId={noteId} items={items} selectionRef={noteHistoryRef} />,
+      autofocus: "close",
+      actions: [
+        { label: "关闭", kind: "secondary", action: "close" },
+        { label: "恢复此版本", kind: "primary", action: "restore" },
+      ],
+      onAction: async (action) => {
+        if (action !== "restore") return;
+        const sel = noteHistoryRef.current;
+        if (!sel || sel.noteId !== noteId || !sel.selected) {
+          setNotice({
+            kind: "info",
+            title: "没有可恢复的历史版本",
+            body: "修改并保存笔记后，旧版本会自动留在这里。",
+          });
+          return false;
+        }
+        return await restoreNoteRevision(noteId, sel.selected.id);
+      },
+    });
   };
 
   const discardNoteEdits = (): void => {
@@ -2755,6 +2839,7 @@ export function App() {
         onModeChange={changeNoteMode}
         onRetry={() => void performSave()}
         onNoteMenu={openNoteMenu}
+        onOpenHistory={() => void openNoteHistory()}
         onPreviewClick={handlePreviewClick}
         onOriginBack={backToOriginTask}
         onOpenLinkedTask={(taskId) => {

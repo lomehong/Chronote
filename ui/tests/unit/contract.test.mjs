@@ -109,6 +109,8 @@ test("contract.ts 的字段与 Rust 夹具一致", () => {
   assert.deepEqual(interfaceFields("PlanDay"), ["date", "done", "open"]);
   assert.deepEqual(interfaceFields("PlanWeek"), ["days", "end", "start"]);
   assert.deepEqual(interfaceFields("Note"), ["body", "created_at", "deleted_at", "id", "title", "updated_at"]);
+  assert.deepEqual(interfaceFields("NoteRevision"), ["body", "created_at", "id", "note_id", "title"]);
+  assert.deepEqual(interfaceFields("NoteRevisionSummary"), ["chars", "created_at", "excerpt", "id", "note_id", "title"]);
   assert.deepEqual(interfaceFields("NoteListRow"), ["created_at", "excerpt", "id", "title", "updated_at"]);
   assert.deepEqual(interfaceFields("NotesView"), ["rows"]);
   assert.deepEqual(interfaceFields("NoteSearchHit"), ["note", "snippet"]);
@@ -121,7 +123,7 @@ test("contract.ts 的字段与 Rust 夹具一致", () => {
   assert.deepEqual(interfaceFields("SettingsOpenRequest"), ["trash_kind", "view"]);
   assert.deepEqual(interfaceFields("ReviewSummary"), ["completed_tasks", "created_notes", "pending_plans"]);
   assert.deepEqual(interfaceFields("ReviewView"), ["completed_tasks", "created_notes", "from", "pending_plans", "summary", "to"]);
-  assert.deepEqual(interfaceFields("BackupCounts"), ["links", "notes", "tasks", "trashed_notes", "trashed_tasks"]);
+  assert.deepEqual(interfaceFields("BackupCounts"), ["links", "note_revisions", "notes", "tasks", "trashed_notes", "trashed_tasks"]);
   assert.deepEqual(interfaceFields("BackupCreated"), ["counts", "created_at", "path"]);
   assert.deepEqual(interfaceFields("BackupRestored"), ["counts", "pre_restore_backup_path", "restored_at"]);
   assert.deepEqual(interfaceFields("StartupStatus"), ["quarantined_files", "recovery_required"]);
@@ -333,6 +335,8 @@ test("Agent 扩展接口字段集合与 IPC 约定一致（TS 手工镜像）", 
     "base_url",
     "bridge_command",
     "bridge_exe",
+    "browser_available",
+    "browser_enabled",
     "configured",
     "default_base_url",
     "default_model",
@@ -344,6 +348,7 @@ test("Agent 扩展接口字段集合与 IPC 约定一致（TS 手工镜像）", 
     "mcp_url",
     "model",
     "provider",
+    "web_enabled",
   ]);
   assert.deepEqual(interfaceFields("AgentDisplayMessage"), [
     "created_at",
@@ -384,4 +389,25 @@ test("UpdateStatus 接口字段集合与升级 IPC 约定一致", () => {
     "state",
     "total_bytes",
   ]);
+});
+
+test("note_revision.json 符合 NoteRevision 契约", () => {
+  const revision = loadFixture("note_revision.json");
+  assert.deepEqual(Object.keys(revision).sort(), interfaceFields("NoteRevision"));
+  assert.equal(revision.id, "r_sample");
+  assert.equal(revision.note_id, "n_sample");
+  assert.equal(typeof revision.title, "string");
+  assert.equal(typeof revision.body, "string");
+  assert.match(revision.created_at, UTC_STAMP);
+});
+
+test("note_revision_summary.json 符合 NoteRevisionSummary 契约", () => {
+  const summary = loadFixture("note_revision_summary.json");
+  assert.deepEqual(Object.keys(summary).sort(), interfaceFields("NoteRevisionSummary"));
+  assert.equal(summary.id, "r_sample");
+  assert.equal(summary.note_id, "n_sample");
+  assert.equal(typeof summary.excerpt, "string");
+  assert.ok(summary.excerpt.endsWith("…"), "摘录超长截断加省略号");
+  assert.ok(Number.isInteger(summary.chars) && summary.chars >= 0);
+  assert.match(summary.created_at, UTC_STAMP);
 });

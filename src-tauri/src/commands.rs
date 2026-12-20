@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use chrono::NaiveDate;
 use chronote_core::clock::{Clock, SystemClock};
-use chronote_core::note::{Note, NoteSummary};
+use chronote_core::note::{Note, NoteRevision, NoteRevisionSummary, NoteSummary};
 use chronote_core::task::{NewTask, Task};
 use chronote_core::views::links::{
     view_note_links as project_note_links, view_task_links as project_task_links, NoteLinksView,
@@ -434,6 +434,48 @@ pub async fn note_update(
             return Err(StorageError::Database("模拟写入失败（调试）".to_string()));
         }
         let outcome = db.update_note(&id, &title, &body, now)?;
+        Ok((outcome.note, outcome.changed))
+    })
+    .await
+}
+
+/// 某篇笔记的历史版本摘要列表（按时间倒序，不含正文）。
+#[tauri::command]
+pub fn note_revisions(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<NoteRevisionSummary>, IpcError> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+    db.list_note_revisions(&note_id).map_err(IpcError::from)
+}
+
+/// 读取某个历史版本的完整内容（标题、正文与当时时间）。
+#[tauri::command]
+pub fn note_revision_get(
+    state: State<'_, AppState>,
+    note_id: String,
+    revision_id: String,
+) -> Result<NoteRevision, IpcError> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+    db.get_note_revision(&note_id, &revision_id)
+        .map_err(IpcError::from)
+}
+
+/// 把笔记恢复到历史版本：恢复前的当前内容自动记为新的历史版本（可再次恢复回来）。
+#[tauri::command]
+pub async fn note_revision_restore(
+    app: AppHandle,
+    note_id: String,
+    revision_id: String,
+) -> Result<Note, IpcError> {
+    run_snapshot_write(app, move |db, now| {
+        let outcome = db.restore_note_revision(&note_id, &revision_id, now)?;
         Ok((outcome.note, outcome.changed))
     })
     .await

@@ -102,6 +102,7 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
             links: 2,
             trashed_tasks: 1,
             trashed_notes: 1,
+            note_revisions: 0,
         },
         "备份数量：含回收站任务 / 笔记与全部关联"
     );
@@ -118,7 +119,12 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
     assert!(!raw.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 无 BOM");
     let value: serde_json::Value = serde_json::from_slice(&raw).expect("解析备份 JSON");
     assert_eq!(value["format"], "chronote-backup");
-    assert_eq!(value["version"], 1);
+    assert_eq!(value["version"], 2);
+    assert_eq!(value["counts"]["note_revisions"], 0);
+    assert!(
+        value["data"].get("note_revisions").is_none(),
+        "没有历史版本时不写 data.note_revisions（保持旧校验和形状）"
+    );
     assert_eq!(value["app"]["name"], "chronote");
     assert_eq!(value["app"]["version"], VERSION);
     assert_eq!(value["created_at"], BACKUP_NOW);
@@ -227,6 +233,7 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
             links: 1,
             trashed_tasks: 2,
             trashed_notes: 1,
+            note_revisions: 1,
         }
     );
     let back =
@@ -258,6 +265,7 @@ fn backup_empty_dataset_and_restore_empty_overwrites() {
             links: 0,
             trashed_tasks: 0,
             trashed_notes: 0,
+            note_revisions: 0,
         }
     );
     assert_eq!(inspect_backup(&backup).expect("检查空备份"), created.counts);
@@ -321,16 +329,16 @@ fn inspect_checks_format_version_checksum_fields_and_links() {
 
     // 3) version 不支持
     let mut value: serde_json::Value = serde_json::from_slice(&good_bytes).expect("解析");
-    value["version"] = serde_json::Value::from(2);
-    let version2 = case("version2.json");
-    fs::write(&version2, serde_json::to_vec(&value).expect("序列化")).expect("写");
-    let err = inspect_backup(&version2).expect_err("版本 2 被拒");
+    value["version"] = serde_json::Value::from(3);
+    let version3 = case("version3.json");
+    fs::write(&version3, serde_json::to_vec(&value).expect("序列化")).expect("写");
+    let err = inspect_backup(&version3).expect_err("版本 3 被拒");
     assert!(
         matches!(err, StorageError::UnsupportedVersion(_)),
         "version 错误 → unsupported_version"
     );
     assert_eq!(err.code(), "unsupported_version");
-    assert!(err.to_string().contains("版本是 2"), "消息含版本号：{err}");
+    assert!(err.to_string().contains("版本是 3"), "消息含版本号：{err}");
 
     // 4) 校验和不匹配（篡改数据但不改 checksum）
     let corrupt = case("corrupt.json");
@@ -434,7 +442,7 @@ fn inspect_checks_format_version_checksum_fields_and_links() {
     // 6) 任何被拒的恢复（包括合法文件 + 无效文件混合）都不改当前数据、不生成恢复前备份
     let rejected = [
         "corrupt.json",
-        "version2.json",
+        "version3.json",
         "dangling-task.json",
         "dup-link.json",
         "too-long.json",
@@ -695,4 +703,157 @@ fn corrupt_database_is_detected_before_modification_and_quarantined() {
         garbage,
         "不覆盖此前保留的文件"
     );
+}
+
+#[test]
+fn backup_includes_note_revisions_and_restores_them() {
+    let mut t = TestDb::new();
+    let note = t.db.create_note("初稿", "第一版正文", NOW).unwrap();
+    t.db.update_note(&note.id, "二稿", "第二版正文", LATER)
+        .unwrap();
+    t.db.update_note(&note.id, "三稿", "第三版正文", LATER2)
+        .unwrap();
+    assert_eq!(t.db.list_note_revisions(&note.id).unwrap().len(), 2);
+
+    let backup = t.tmp.dir().join("with-revisions.json");
+    let created = t.db.create_backup(&backup, BACKUP_NOW, VERSION).unwrap();
+    assert_eq!(created.counts.note_revisions, 2);
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+    assert_eq!(value["version"], 2);
+    assert_eq!(value["data"]["note_revisions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        value["data"]["note_revisions"][0]["created_at"], NOW,
+        "历史版本按 note_id, created_at, id 升序规范化"
+    );
+    assert_eq!(
+        value["data"]["note_revisions"][0]["body"], "第一版正文",
+        "备份包含历史版本正文"
+    );
+
+    // 继续改当前笔记（多出一条历史），用备份恢复 → 历史回到备份时的状态
+    t.db.update_note(&note.id, "四稿", "第四版正文", "2026-12-20T05:10:00.000Z")
+        .unwrap();
+    assert_eq!(t.db.list_note_revisions(&note.id).unwrap().len(), 3);
+    let outcome =
+        t.db.restore_backup(&backup, None, RESTORE_NOW, VERSION)
+            .unwrap();
+    assert_eq!(outcome.counts.note_revisions, 2);
+    let restored = t.db.list_note_revisions(&note.id).unwrap();
+    assert_eq!(restored.len(), 2);
+    assert_eq!(restored[0].excerpt, "第二版正文");
+    assert_eq!(restored[1].excerpt, "第一版正文");
+    let rev = t.db.get_note_revision(&note.id, &restored[1].id).unwrap();
+    assert_eq!(rev.body, "第一版正文");
+
+    // 打乱 note_revisions 顺序后仍可通过检查与恢复
+    let mut shuffled: serde_json::Value =
+        serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+    shuffled["data"]["note_revisions"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let reordered = t.tmp.dir().join("revisions-reordered.json");
+    fs::write(&reordered, serde_json::to_vec(&shuffled).unwrap()).unwrap();
+    assert_eq!(
+        inspect_backup(&reordered).unwrap(),
+        created.counts,
+        "历史版本顺序不影响校验和"
+    );
+}
+
+#[test]
+fn backup_v1_without_revisions_restores_and_v1_with_revisions_is_rejected() {
+    let mut t = TestDb::new();
+    seed_full(&mut t.db);
+    let good = t.tmp.dir().join("good.json");
+    t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&good).unwrap()).unwrap();
+
+    // 模拟版本 1 旧备份：version=1、counts 不含 note_revisions（数据里本来也没有）
+    value["version"] = serde_json::Value::from(1);
+    value["counts"]
+        .as_object_mut()
+        .unwrap()
+        .remove("note_revisions");
+    let v1 = t.tmp.dir().join("v1.json");
+    fs::write(&v1, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let counts = inspect_backup(&v1).expect("版本 1 旧备份仍可检查");
+    assert_eq!(counts.note_revisions, 0);
+
+    // 改动当前数据后，用版本 1 旧备份恢复
+    let live =
+        t.db.list_notes()
+            .unwrap()
+            .into_iter()
+            .find(|n| n.deleted_at.is_none())
+            .unwrap();
+    t.db.update_note(&live.id, "现在的标题", "现在的正文", LATER)
+        .unwrap();
+    let outcome =
+        t.db.restore_backup(&v1, None, RESTORE_NOW, VERSION)
+            .unwrap();
+    assert_eq!(outcome.counts, counts);
+    let ws = t.db.load_workspace().unwrap();
+    assert_eq!(ws.notes.len(), 2);
+    let live_after = ws.notes.iter().find(|n| n.deleted_at.is_none()).unwrap();
+    assert_eq!(live_after.title, "笔记甲");
+    assert!(t.db.list_note_revisions(&live_after.id).unwrap().is_empty());
+
+    // 版本 1 的数据里出现 note_revisions → 拒绝
+    let w = t.db.create_note("带历史", "正文", NOW).unwrap();
+    t.db.update_note(&w.id, "带历史2", "正文2", LATER).unwrap();
+    let revs_backup = t.tmp.dir().join("revs.json");
+    t.db.create_backup(&revs_backup, BACKUP_NOW, VERSION)
+        .unwrap();
+    let mut bad: serde_json::Value =
+        serde_json::from_slice(&fs::read(&revs_backup).unwrap()).unwrap();
+    bad["version"] = serde_json::Value::from(1);
+    let bad_path = t.tmp.dir().join("v1-with-revisions.json");
+    fs::write(&bad_path, serde_json::to_vec_pretty(&bad).unwrap()).unwrap();
+    let err = inspect_backup(&bad_path).expect_err("版本 1 里带历史版本应被拒");
+    assert_eq!(err.code(), "invalid_backup");
+    assert!(err.to_string().contains("不应包含历史版本"), "{err}");
+}
+
+#[test]
+fn backup_rejects_bad_or_dangling_note_revisions() {
+    let mut t = TestDb::new();
+    let note = t.db.create_note("标题", "正文", NOW).unwrap();
+    t.db.update_note(&note.id, "标题2", "正文2", LATER).unwrap();
+    let good = t.tmp.dir().join("good.json");
+    t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
+
+    type Mutator = Box<dyn FnOnce(&mut BackupData)>;
+    let cases: Vec<(&str, Mutator, &str)> = vec![
+        (
+            "bad-time.json",
+            Box::new(|d| d.note_revisions[0].created_at = "2026-12-20 12:00:00".to_string()),
+            "历史版本创建时间的格式不正确",
+        ),
+        (
+            "dangling.json",
+            Box::new(|d| d.note_revisions[0].note_id = "no-such-note".to_string()),
+            "指向不存在的笔记",
+        ),
+        (
+            "dup.json",
+            Box::new(|d| {
+                let clone = d.note_revisions[0].clone();
+                d.note_revisions.push(clone);
+            }),
+            "历史版本标识重复",
+        ),
+        (
+            "bad-title.json",
+            Box::new(|d| d.note_revisions[0].title = " 带空白 ".to_string()),
+            "历史版本标题含有首尾空白",
+        ),
+    ];
+    for (name, mutate, expected) in cases {
+        let path = t.tmp.dir().join(name);
+        write_variant_for_test(&good, &path, mutate).expect("生成变体");
+        let err = inspect_backup(&path).expect_err("无效历史版本被拒");
+        assert_eq!(err.code(), "invalid_backup", "{name}");
+        assert!(err.to_string().contains(expected), "{name}: {err}");
+    }
 }

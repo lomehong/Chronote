@@ -54,6 +54,28 @@ export interface Note {
   deleted_at: string | null;
 }
 
+/** 笔记的历史版本（某一时刻保存过的标题与正文；当前内容在 `Note` 里，不重复保存） */
+export interface NoteRevision {
+  id: string;
+  note_id: string;
+  title: string;
+  body: string;
+  /** 这一版当时写入的时间（UTC RFC 3339 毫秒精度 Z 结尾） */
+  created_at: string;
+}
+
+/** 历史版本摘要（列表用，不含完整正文） */
+export interface NoteRevisionSummary {
+  id: string;
+  note_id: string;
+  title: string;
+  created_at: string;
+  /** 正文摘录：空白折叠、最多 40 标量、截断加省略号；空正文为空串 */
+  excerpt: string;
+  /** 正文长度（Unicode 标量） */
+  chars: number;
+}
+
 /** 笔记列表行（P-04）：摘要字段 + 正文摘录（不含完整正文） */
 export interface NoteListRow {
   id: string;
@@ -224,6 +246,8 @@ export interface BackupCounts {
   links: number;
   trashed_tasks: number;
   trashed_notes: number;
+  /** 笔记历史版本数量（v0.2.2 起；读取旧备份时后端补 0） */
+  note_revisions: number;
 }
 
 /** 完整备份成功的结果 */
@@ -272,6 +296,12 @@ export interface AgentSettings {
   bridge_exe: string;
   /** 复制给只支持命令的 MCP 客户端的启动命令 */
   bridge_command: string;
+  /** 联网搜索与网页读取工具（S13，默认开启） */
+  web_enabled: boolean;
+  /** 本机浏览器操作工具（S13，默认开启） */
+  browser_enabled: boolean;
+  /** 检测到的本机浏览器名称（Microsoft Edge / Google Chrome）；未检测到为 null */
+  browser_available: string | null;
 }
 
 /** 内置助手对话里的一条展示消息 */

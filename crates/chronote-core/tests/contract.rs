@@ -10,7 +10,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use chronote_core::note::Note;
+use chronote_core::note::{Note, NoteRevision, NoteRevisionSummary};
 use chronote_core::task::TaskStatus;
 use chronote_core::trash;
 use chronote_core::views::links::{view_note_links, view_task_links};
@@ -391,4 +391,35 @@ fn contract_note_links_view() {
     assert_eq!(view.hidden_tasks, 0);
     let value = serde_json::to_value(&view).expect("NoteLinksView → JSON");
     assert_fixture("note_links_view.json", &value);
+}
+
+#[test]
+fn contract_note_revision() {
+    let revision = NoteRevision {
+        id: "r_sample".to_string(),
+        note_id: "n_sample".to_string(),
+        title: "读书笔记".to_string(),
+        body: "# 第三章\n\n- 要点一\n- 要点二".to_string(),
+        created_at: "2026-12-18T02:00:00.000Z".to_string(),
+    };
+    let value = serde_json::to_value(&revision).expect("NoteRevision → JSON");
+    assert_fixture("note_revision.json", &value);
+}
+
+#[test]
+fn contract_note_revision_summary() {
+    let summary = NoteRevisionSummary {
+        id: "r_sample".to_string(),
+        note_id: "n_sample".to_string(),
+        title: "读书笔记".to_string(),
+        created_at: "2026-12-18T02:00:00.000Z".to_string(),
+        excerpt: excerpt_of("把第三章的要点抄下来，并标注页码；周末前整理成一篇短评，发给读书会的朋友一起看看，顺便听听大家的意见。"),
+        chars: 1234,
+    };
+    assert!(
+        summary.excerpt.ends_with('…'),
+        "摘录超过 40 标量时截断并加省略号"
+    );
+    let value = serde_json::to_value(&summary).expect("NoteRevisionSummary → JSON");
+    assert_fixture("note_revision_summary.json", &value);
 }

@@ -4,10 +4,10 @@
 
 ## 1. 项目速览
 
-- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）。`v0.2.1` 已发布（2026-12-20）。
+- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）、S12「笔记历史版本」（每次保存自动把旧内容留作历史版本，每篇最多 50 版，笔记工具栏「历史版本」弹层可预览 / 恢复，备份 v2 含历史版本并兼容 v1；见 §19）与 S13「联网搜索与本机浏览器」（内置助手与 MCP 共享 `web_search` / `web_fetch` 与助手专用 Edge / Chrome 的 `browser_*` 工具，设置 → 助手 可分别关闭；见 §20）。`v0.2.2` 发布（2026-12-21）：包含 S12 笔记历史版本与 S13 联网搜索 / 本机浏览器（`v0.2.1` 发布于 2026-12-20）。
 - **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
 - **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown / `chronote-agent` rig-harness headless 助手进程）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。Rust 工具链 1.98.1（`rust-toolchain.toml`；rig-harness 0.47.1 要求 ≥ 1.97.1）。
-- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL；`agent/` 下是助手进程日志与 rig 会话）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
+- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL，schema v2 含 `note_revisions`；`agent/` 下是助手进程日志、rig 会话 `sessions/` 与助手专用浏览器配置 `browser-profile/`）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
 - **界面**：macOS 风格、系统蓝强调色、深浅两套主题；取值以 `docs/ui-design-v0.3.md` 为准。
 
 ## 2. 权威文档
@@ -65,7 +65,8 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 - 时间通过 `chronote_core::clock::Clock` 注入（`SystemClock` / 测试用 `FixedClock`）；投影是「快照 + 参数 + 今天」的纯函数。
 - 写路径：每个写方法一个 `BEGIN IMMEDIATE` 事务；提交成功后才重建快照（`RwLock` 整体替换）；失败时快照不动。`chronote-storage` 的写方法接收调用方传入的 UTC 时间戳（`clock.stamp()` 格式，毫秒精度、`Z` 结尾）。
 - IPC：`ui/src/shared/contract.ts` 手工镜像 Rust 的 serde 类型；`fixtures/contract/*.json` 由 `chronote-core` 的 `tests/contract.rs` 产出/比对（`UPDATE_FIXTURES=1 cargo test -p chronote-core --jobs 2 --test contract` 更新），`ui/tests/unit/contract.test.mjs` 比对。
-- **网络代理**：外联 HTTP（更新器、助手连通性测试、模型请求）必须跟随系统代理——根 `Cargo.toml` 的 reqwest 显式启用 `system-proxy` feature（reqwest 0.13 起为可选；漏开即无视 Windows 系统代理直连，v0.1.0～v0.2.0 升级失败的根因）；访问 `127.0.0.1` 的回环客户端一律显式 `.no_proxy()`。两条都由 `scripts/structure-guards.sh` 第 7 条守着。
+- **网络代理**：外联 HTTP（更新器、助手连通性测试、模型请求、S13 的 `web_search` / `web_fetch`）必须跟随系统代理——根 `Cargo.toml` 的 reqwest 显式启用 `system-proxy` feature（reqwest 0.13 起为可选；漏开即无视 Windows 系统代理直连，v0.1.0～v0.2.0 升级失败的根因）；访问 `127.0.0.1` 的回环客户端（助手网关、模型 localhost、MCP 桥、浏览器 CDP 与 `/json/*` 探测）一律显式 `.no_proxy()`。两条都由 `scripts/structure-guards.sh` 第 7 条守着。
+- **S13 联网与浏览器边界**：`web_fetch` 只允许公网 http / https（80 / 443 端口；拒绝本机 / 内网 / 链路本地 / 非公网地址，DNS 解析后 pin 地址，重定向逐跳复核，最多 5 跳、2 MB 响应体）；`web_search` 请求必应搜索页（免密钥，调试构建可用 `CHRONOTE_WEB_SEARCH_ENDPOINT` 指向本地 mock）。本机浏览器只启动助手专用实例（`<dataDir>/agent/browser-profile`，不读取用户日常浏览器配置），通过本机回环 CDP（`tungstenite` WebSocket）操作；`CHRONOTE_BROWSER_PATH` 与 `CHRONOTE_BROWSER_HEADLESS=1` 仅调试构建有效。工具受 `meta.agent_web_enabled` / `meta.agent_browser_enabled` 开关（默认开启）控制：`visible_tool_defs` 过滤网关 `/tools` 与 MCP `tools/list`，`execute_tool` 二次拒绝已关闭的工具，关闭浏览器会立即关闭助手启动的实例并重启助手进程以刷新工具清单。
 
 ## 5. 硬约束（红线）
 
@@ -79,13 +80,14 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 8. Markdown 渲染只输出白名单元素（`chronote-markdown`）：受限 HTML、图片只留替代文字、链接仅 `http` / `https`、原始 HTML 整体丢弃。
 9. 不自动创建示例数据或欢迎笔记；界面不显示虚假的成功（保存成功前不显示“已保存”）。
 10. Rig / Bevy 版本只在根 `Cargo.toml` 精确锁版（`=0.47.1` / `=0.20.1`）；升级是显式动作，必须跑全量测试。助手进程回环接口与工具网关只监听 `127.0.0.1` 且校验 Bearer Token；模型 API Key 只经子进程环境变量传递，不写日志。
+11. 联网与浏览器工具（S13）：`web_fetch` 必须保留公网地址守卫（SSRF：拒绝本机 / 内网 / 链路本地 / 非常规端口，重定向逐跳复核）；浏览器只使用助手专用配置目录与独立实例，不读取、不附带用户日常浏览器配置；`ui/src` 仍保持零网络；备份恢复必须继续兼容旧版（v1）备份并拒绝格式 / 校验 / 关联不合法的备份。
 
 ## 6. 不要做
 
 - 不要改 `docs/product-design-v0.1.md`；不要恢复已作废的 `ui-design-v0.1/0.2`（纸墨 / 照搬 atoll 的紧凑数值）。
 - 不要在 `ui/src` 里引入路由库、状态库或网络请求；不引入不必要的依赖（先确认设计文档是否允许）。
 - 不要把界面取值改回 atoll 008 的紧凑数值；侧栏保持 22px 彩色圆角图标块 + 白色实心字形，通用线性图标线宽 2（见 `ui-design-v0.3.md` §12）。
-- 不要做拖拽排序 / 拖拽改期；不要加入提醒、账号、同步、云、协作、附件等首版排除的能力。Agent 结合仅限已批准的 S9 可选扩展及其 S11 rig-harness 运行时（内置助手 + 本地 MCP，默认关闭、需用户配置；在线升级仅访问固定 GitHub Releases 端点且必须验签；所有网络只在 Rust 侧，`ui/src` 仍保持零网络），不要扩展成其它 AI 能力。
+- 不要做拖拽排序 / 拖拽改期；不要加入提醒、账号、同步、云、协作、附件等首版排除的能力。Agent 结合仅限已批准的 S9 可选扩展及其 S11 rig-harness 运行时、S12 笔记历史版本与 S13 联网搜索 / 本机浏览器工具（内置助手 + 本地 MCP，默认关闭、需用户配置；联网工具可在设置里分别关闭；在线升级仅访问固定 GitHub Releases 端点且必须验签；所有网络只在 Rust 侧，`ui/src` 仍保持零网络），不要扩展成其它 AI 能力。
 - 不要 `git init`、提交、推送或发版，除非所有者明确要求。
 - 不要用 `pnpm`（本机 pnpm shim 不可用），用 `npm`。
 
@@ -102,6 +104,8 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 | S6 回收站与设置窗口 | 移入 / 恢复 / 永久删除、隐藏提示「前往回收站」入口、设置窗口（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化 | 已落地，验收记录见 `docs/reports/S6-trash-settings.md`（完整备份 / 恢复入口随 S7） |
 | S7 备份与恢复 | 备份、检查、恢复前备份、事务替换、恢复向导，含跨窗口 flushOrAsk() 与损坏数据保留 / 恢复向导 | 已落地，验收记录见 `docs/reports/S7-backup-restore.md` |
 | S8 打磨与验收 | 仅键盘、真实 820×560 窄窗口、性能实测（release 全部预算内）、窗口化列表 / 索引等优化、字体方案确认 | 已落地，验收记录见 `docs/reports/S8-polish-acceptance.md` |
-| S9 Agent 结合与体验增强（所有者批准扩展） | 内置 AI 助手（OpenAI 兼容 / Anthropic）、本地 MCP（Streamable HTTP + `--mcp-bridge` stdio 桥）、共享 22 工具与高风险确认卡片；CI / 社区文件；`?` 快捷键速查 + 回收站撤销；快速录入日期解析 / 内联高亮 | 已落地，验收记录见 `docs/reports/S9-agent-enhancements.md`；说明见 `docs/technical-design-v0.1.md` §16、`docs/ui-design-v0.3.md` S9 节、`docs/agent-integration.md` |
+| S9 Agent 结合与体验增强（所有者批准扩展） | 内置 AI 助手（OpenAI 兼容 / Anthropic）、本地 MCP（Streamable HTTP + `--mcp-bridge` stdio 桥）、共享工具与高风险确认卡片（当时 22 个；当前 33 个见 S12 / S13）；CI / 社区文件；`?` 快捷键速查 + 回收站撤销；快速录入日期解析 / 内联高亮 | 已落地，验收记录见 `docs/reports/S9-agent-enhancements.md`；说明见 `docs/technical-design-v0.1.md` §16、`docs/ui-design-v0.3.md` S9 节、`docs/agent-integration.md` |
 | S10 在线升级 | Tauri Updater（固定 GitHub Releases 端点 + 内置 minisign 公钥）、启动自动检查 / 每 6 小时 + 设置手动检查、自动下载校验、主窗口保存协调、passive NSIS 安装并自动重启；设置·更新分区、主窗口进度提示；签名密钥、Release workflow、`latest.json` 脚本 | 已落地，验收记录见 `docs/reports/S10-online-update.md`；说明见 `docs/technical-design-v0.1.md` §17、`docs/ui-design-v0.3.md` S10 节、`docs/release-update.md` |
-| S11 rig-harness 助手运行时 | 独立 headless `chronote-agent.exe`（rig-harness 0.47.1 / rig-ecs / rig-basics 压缩与效果日志 / rig-memory `DirStore` 会话恢复）；本机回环工具网关复用 22 工具与确认卡片；流式文字与活动事件；Rust 1.98.1；sidecar 打包与 CI / Release 接入 | 已落地，验收记录见 `docs/reports/S11-harness-runtime.md`；说明见 `docs/technical-design-v0.1.md` §18、`docs/ui-design-v0.3.md` S11 节、`docs/agent-integration.md` |
+| S11 rig-harness 助手运行时 | 独立 headless `chronote-agent.exe`（rig-harness 0.47.1 / rig-ecs / rig-basics 压缩与效果日志 / rig-memory `DirStore` 会话恢复）；本机回环工具网关复用共享工具（当时 22 个）与确认卡片；流式文字与活动事件；Rust 1.98.1；sidecar 打包与 CI / Release 接入 | 已落地，验收记录见 `docs/reports/S11-harness-runtime.md`；说明见 `docs/technical-design-v0.1.md` §18、`docs/ui-design-v0.3.md` S11 节、`docs/agent-integration.md` |
+| S12 笔记历史版本 | 每次保存自动保留旧版（每篇最多 50 版；空转与空白初始内容不记）、恢复可撤销且幂等、回收站隐藏 / 永久删除级联；schema v1→v2 自动迁移；备份 v2 含 `note_revisions` 并兼容 v1；笔记工具栏「历史版本」宽弹层（列表 + 安全预览 + 恢复）；IPC / 合约 / 工具 `list_note_revisions` / `get_note_revision` / `restore_note_revision` | 已落地（v0.2.2），验收记录见 `docs/reports/S12-note-revisions.md`；说明见 `docs/technical-design-v0.1.md` §19、`docs/ui-design-v0.3.md` S12 节 |
+| S13 联网搜索与本机浏览器 | `web_search`（必应摘要解析 / 免密钥）、`web_fetch`（SSRF 公网守卫 / 重定向逐跳 / 2 MB / HTML→文本）、助手专用 Edge / Chrome 的 `browser_navigate` / `snapshot` / `click` / `type` / `scroll` / `close`（本机回环 CDP，独立配置目录）；设置 → 助手「联网与浏览器」开关（默认开，可分别关闭并重启助手刷新工具清单）；助手提示词与工具可见性过滤 | 已落地（v0.2.2），验收记录见 `docs/reports/S13-web-browser.md`；说明见 `docs/technical-design-v0.1.md` §20、`docs/ui-design-v0.3.md` S13 节、`docs/agent-integration.md` |

@@ -20,7 +20,7 @@ use crate::agent::load_provider_settings;
 use crate::error::IpcError;
 use crate::mcp::generate_token;
 use crate::state::AppState;
-use crate::tools::{execute_tool, is_read_only, tool_defs};
+use crate::tools::{execute_tool, is_read_only, visible_tool_defs};
 
 const AGENT_EXE_NAME: &str = "chronote-agent.exe";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -154,7 +154,8 @@ fn handle_gateway_request(mut request: Request, app: &AppHandle, token: &str) {
             respond_gateway_json(request, 200, &json!({ "ok": true }));
         }
         (Method::Get, "/tools") => {
-            let tools: Vec<Value> = tool_defs()
+            let state = app.state::<AppState>();
+            let tools: Vec<Value> = visible_tool_defs(&state)
                 .iter()
                 .map(|def| {
                     json!({
@@ -254,11 +255,18 @@ fn agent_data_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn remove_agent_sessions(app: &AppHandle) {
-    let dir = agent_data_dir(app);
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => eprintln!("[chronote] 清理助手会话目录失败：{error}"),
+    // 只清 rig 会话目录（<dataDir>/agent/sessions），保留 agent 日志与助手浏览器配置目录；
+    // Windows 上进程刚退出时句柄可能晚一拍释放，短暂重试几次。
+    let dir = agent_data_dir(app).join("sessions");
+    for attempt in 0..8 {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if attempt == 7 => {
+                eprintln!("[chronote] 清理助手会话目录失败：{error}");
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
     }
 }
 

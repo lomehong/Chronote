@@ -9,6 +9,7 @@ mod mcp;
 mod state;
 mod tools;
 mod updater;
+mod web;
 
 use chronote_storage::Db;
 use tauri::Manager;
@@ -39,6 +40,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
+                    web::shutdown(window.app_handle());
                     agent_process::stop(window.app_handle());
                     window.app_handle().exit(0);
                 }
@@ -108,6 +110,9 @@ pub fn run() {
         commands::note_search,
         commands::note_create,
         commands::note_update,
+        commands::note_revisions,
+        commands::note_revision_get,
+        commands::note_revision_restore,
         commands::note_trash,
         commands::note_preview,
         commands::open_external_link,
@@ -143,6 +148,7 @@ pub fn run() {
         agent::agent_test_connection,
         agent::mcp_config_set,
         agent::mcp_regenerate_token,
+        agent::agent_tools_set,
         updater::updates_get_status,
         updater::updates_set_auto,
         updater::updates_check,
@@ -176,6 +182,9 @@ pub fn run() {
         commands::note_search,
         commands::note_create,
         commands::note_update,
+        commands::note_revisions,
+        commands::note_revision_get,
+        commands::note_revision_restore,
         commands::note_trash,
         commands::note_preview,
         commands::open_external_link,
@@ -211,6 +220,7 @@ pub fn run() {
         agent::agent_test_connection,
         agent::mcp_config_set,
         agent::mcp_regenerate_token,
+        agent::agent_tools_set,
         updater::updates_get_status,
         updater::updates_set_auto,
         updater::updates_check

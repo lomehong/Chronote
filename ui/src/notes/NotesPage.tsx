@@ -69,6 +69,7 @@ export interface NotesPageProps {
   onModeChange: (mode: "edit" | "preview") => void;
   onRetry: () => void;
   onNoteMenu: (anchor: HTMLElement) => void;
+  onOpenHistory: () => void;
   onPreviewClick: (e: MouseEvent<HTMLDivElement>) => void;
   onOriginBack: () => void;
   onOpenLinkedTask: (taskId: string, trigger: HTMLElement) => void;
@@ -291,6 +292,15 @@ export function NotesPage(props: NotesPageProps) {
               </div>
               <div className="note-toolbar" id="note-toolbar">
                 <Segmented label="编辑或预览" options={MODE_OPTIONS} value={session.mode} onChange={props.onModeChange} />
+                <button
+                  type="button"
+                  className="btn btn--plain btn--sm"
+                  data-action="note-history"
+                  onClick={props.onOpenHistory}
+                >
+                  <Icon name="history" small />
+                  历史版本
+                </button>
                 <span className="spacer" />
                 <span
                   className={status.cls}

@@ -29,6 +29,30 @@ pub struct NoteSummary {
     pub deleted_at: Option<String>,
 }
 
+/// 笔记的历史版本（保存前的标题与正文）。当前内容始终在 `notes` 表里，不在历史表里重复保存。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRevision {
+    pub id: String,
+    pub note_id: String,
+    pub title: String,
+    pub body: String,
+    /// 这一版当时写入的时间（UTC RFC 3339 毫秒精度 `Z` 结尾）
+    pub created_at: String,
+}
+
+/// 历史版本摘要（列表用，不含完整正文）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRevisionSummary {
+    pub id: String,
+    pub note_id: String,
+    pub title: String,
+    pub created_at: String,
+    /// 正文摘录：空白折叠、最多 40 标量、截断加省略号；空正文为空串
+    pub excerpt: String,
+    /// 正文长度（Unicode 标量）
+    pub chars: u32,
+}
+
 /// 校验笔记标题：去首尾空白；可空；最多 200 个标量。返回规范化后的标题。
 pub fn validate_title(raw: &str) -> Result<String, FieldError> {
     let trimmed = raw.trim();

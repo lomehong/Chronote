@@ -22,6 +22,8 @@ const META_BASE_URL: &str = "agent_base_url";
 const META_MODEL: &str = "agent_model";
 const META_API_KEY: &str = "agent_api_key";
 const META_SESSION: &str = "agent_session";
+pub const META_WEB_ENABLED: &str = "agent_web_enabled";
+pub const META_BROWSER_ENABLED: &str = "agent_browser_enabled";
 const MAX_MESSAGE_CHARS: usize = 8000;
 const MAX_DISPLAY_MESSAGES: usize = 200;
 
@@ -37,6 +39,18 @@ fn default_model(provider: &str) -> &'static str {
         "anthropic" => "claude-sonnet-4-5",
         _ => "gpt-4o-mini",
     }
+}
+
+/// 联网检索与网页读取工具是否启用（默认启用；设置里关掉写 "0"）。
+pub(crate) fn web_tools_enabled(state: &AppState) -> bool {
+    let raw = db_meta_get(state, META_WEB_ENABLED).ok().flatten();
+    raw.as_deref() != Some("0")
+}
+
+/// 本机浏览器操作工具是否启用（默认启用；设置里关掉写 "0"）。
+pub(crate) fn browser_tools_enabled(state: &AppState) -> bool {
+    let raw = db_meta_get(state, META_BROWSER_ENABLED).ok().flatten();
+    raw.as_deref() != Some("0")
 }
 
 fn normalize_provider(raw: Option<&str>) -> String {
@@ -117,6 +131,10 @@ pub struct AgentSettingsView {
     pub mcp_url: String,
     pub bridge_exe: String,
     pub bridge_command: String,
+    pub web_enabled: bool,
+    pub browser_enabled: bool,
+    /// 检测到的本机浏览器名称（Microsoft Edge / Google Chrome）；未找到为 null
+    pub browser_available: Option<String>,
 }
 
 fn build_settings_view(state: &AppState) -> Result<AgentSettingsView, IpcError> {
@@ -145,6 +163,9 @@ fn build_settings_view(state: &AppState) -> Result<AgentSettingsView, IpcError> 
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "chronote.exe".to_string());
     let bridge_command = format!("\"{bridge_exe}\" --mcp-bridge");
+    let web_enabled = web_tools_enabled(state);
+    let browser_enabled = browser_tools_enabled(state);
+    let browser_available = crate::web::browser_availability();
     Ok(AgentSettingsView {
         default_base_url: default_base_url(&settings.provider).to_string(),
         default_model: default_model(&settings.provider).to_string(),
@@ -161,6 +182,9 @@ fn build_settings_view(state: &AppState) -> Result<AgentSettingsView, IpcError> 
         mcp_token,
         bridge_exe,
         bridge_command,
+        web_enabled,
+        browser_enabled,
+        browser_available,
     })
 }
 
@@ -444,6 +468,37 @@ pub async fn mcp_regenerate_token(app: AppHandle) -> Result<AgentSettingsView, I
     })
     .await
     .map_err(|e| agent_err(format!("后台更新 Token 失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn agent_tools_set(
+    app: AppHandle,
+    web_enabled: bool,
+    browser_enabled: bool,
+) -> Result<AgentSettingsView, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        db_meta_set(
+            &state,
+            META_WEB_ENABLED,
+            if web_enabled { "1" } else { "0" },
+        )?;
+        db_meta_set(
+            &state,
+            META_BROWSER_ENABLED,
+            if browser_enabled { "1" } else { "0" },
+        )?;
+        if !browser_enabled {
+            let _ = crate::web::close_browser(&app);
+        }
+        // 工具清单在助手进程启动时读取：停掉旧进程，下次发消息按新清单重新注册（会话保留）。
+        crate::agent_process::restart_on_settings_changed(&app, false);
+        let view = build_settings_view(&state)?;
+        let _ = app.emit("agent-settings-changed", ());
+        Ok(view)
+    })
+    .await
+    .map_err(|e| agent_err(format!("后台保存联网工具设置失败：{e}")))?
 }
 
 // ---------- HTTP 提供方调用 ----------
