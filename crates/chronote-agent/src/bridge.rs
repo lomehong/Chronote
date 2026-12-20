@@ -222,6 +222,8 @@ impl EventSink {
                 let client = reqwest::blocking::Client::builder()
                     .connect_timeout(Duration::from_secs(2))
                     .timeout(Duration::from_secs(5))
+                    // 回环请求不走系统代理。
+                    .no_proxy()
                     .build();
                 let Ok(client) = client else {
                     eprintln!("[chronote-agent] 无法初始化事件推送客户端");

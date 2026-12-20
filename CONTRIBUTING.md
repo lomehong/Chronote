@@ -31,7 +31,7 @@ npm --prefix ui run build
 
 1. 全仓不写 `unsafe`；非测试 Rust 代码不使用 `unwrap` / `expect`（用 `?` 与结构化错误）。
 2. `chronote-core` / `chronote-storage` / `chronote-markdown` 是纯逻辑 / 存储层，不依赖 Tauri；`chronote-agent` 是独立 rig-harness 助手进程，不依赖 Tauri、不直接访问 SQLite，工具经本机回环交回应用壳。Rig / Bevy 版本只在根 `Cargo.toml` 精确锁版。
-3. `ui/src` 不直接读写数据库或文件系统，不发网络请求，不出现 `fetch(`、`XMLHttpRequest` 或 URL 字面量；网络调用只能放在 Rust 后端并在用户明确配置后发生。
+3. `ui/src` 不直接读写数据库或文件系统，不发网络请求，不出现 `fetch(`、`XMLHttpRequest` 或 URL 字面量；网络调用只能放在 Rust 后端并在用户明确配置后发生。Rust 侧的外联 HTTP（更新、模型）必须跟随系统代理：根 `Cargo.toml` 的 reqwest 保持启用 `system-proxy`，访问 `127.0.0.1` 的回环客户端显式 `.no_proxy()`（`scripts/structure-guards.sh` 第 7 条）。
 4. 依赖版本只在根 `Cargo.toml` 的 `[workspace.dependencies]` 声明一次；成员 crate 只写 `{ workspace = true }`。
 5. `src-tauri/capabilities/` 权限逐项列出，不使用默认集合、通配或 `:deny-`。
 6. 数据不变量（`status = 'done'` 当且仅当 `completed_at` 非空；同一对任务 / 笔记至多一条关联；回收站只改 `deleted_at`；UTC RFC 3339 毫秒精度 `Z` 结尾）不得破坏。

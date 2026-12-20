@@ -123,3 +123,52 @@
   - **真实自动升级全链路**：本版本即当前最新版，客户端对真实端点只会得到「已是最新」；从已安装的 `v0.1.0` 自动升级到更高版本（例如将三处版本号升到 `0.1.1` 并推送 `v0.1.1` tag 后，在已安装旧版的机器上验证自动检测 → 下载验签 → passive NSIS 覆盖安装 → 自动重启后版本变化）**未验**。
   - 真实 NSIS 安装器对已安装应用的 passive 覆盖安装与 `/R` 自动重启**未验**（本机未执行实际安装以免改动系统）。
   - 6 小时周期自动检查、非 Windows 平台**未验**。
+
+## 8. 追加：应用内更新器不读取系统代理（v0.1.0～v0.2.0）与修复（2026-12-20）
+
+本节追加于 §7 之后，不改写上文历史结论。
+
+### 8.1 现象
+
+所有者在已安装 `v0.1.0` 的机器上等待自动升级到 `v0.2.0`：清单检查成功（发现 v0.2.0、取到更新说明），下载阶段失败——「下载或校验更新失败：error sending request for url (https://github.com/lomehong/Chronote/releases/download/v0.2.0/Chronote_0.2.0_x64-setup.exe)」。该机开启了 Windows 系统代理（`127.0.0.1:7897`）。
+
+### 8.2 根因
+
+- `reqwest 0.13` 起「读取系统代理」是可选 feature `system-proxy`（经 `hyper-util/client-proxy-system` 读取 Windows 注册表 `Internet Settings`），根 `Cargo.toml` 未启用。`cargo tree -p chronote -e features -i reqwest` 显示发布构建里 `chronote.exe` 链接的 reqwest 只有 `blocking / json / native-tls / stream`。
+- 因此应用壳的更新器与助手连通性测试只认环境变量代理，**不读取 Windows 系统代理**，直连 GitHub。`chronote-agent.exe` 因 rig-core 自带该 feature 不受影响。
+- 发布包本身无误：v0.2.0 的 `latest.json`、`.sig`、安装包取回后校验一致（见 §8.5）。
+- 该网络实测：直连 GitHub 资源 CDN（`release-assets.githubusercontent.com`）约 50 KB/s 且会停顿，14.9 MB 安装包在更新器原有的 300 秒总超时内下不完；经系统代理约 0.9～2.2 MB/s，数秒到十几秒下完。717 字节的 `latest.json` 直连能挤过去，于是表现为「检查成功、下载失败」。
+- 次要问题：原错误文案只有 reqwest 顶层一句话，根因（超时 / 连接被重置）在 `source()` 链里未展示；下载没有重试。
+
+### 8.3 修复（代码在工作树，本节记录时尚未提交、未发布）
+
+| 落点 | 改动 |
+| --- | --- |
+| 根 `Cargo.toml` | reqwest features 增加 `system-proxy`（应用壳与助手进程共用同一声明） |
+| `src-tauri/src/agent_process.rs`、`crates/chronote-agent/src/remote_tools.rs`、`crates/chronote-agent/src/bridge.rs` | 4 处访问 `127.0.0.1` 的回环客户端显式 `.no_proxy()`，避免启用系统代理后被代理接管 |
+| `src-tauri/src/updater.rs` | 连接超时 20 秒、连续 60 秒无数据判卡死、总时长 30 分钟兜底（替代 300 秒硬上限）；下载遇网络层错误最多 3 次尝试（间隔 2 / 4 秒，状态显示「下载中断，正在重试（n/3）…」），签名类错误不重试；错误文案展开根因链（`顶层 ← 原因 ← 根因`），网络类错误附「请检查网络或系统代理后重试…」，签名类错误附「安装包未通过内置公钥的签名校验，已拒绝安装…」 |
+| `scripts/structure-guards.sh` | 新增第 7 条守卫：`cargo tree` 断言应用壳依赖图里 reqwest 启用 `system-proxy`；回环文件里 `Client::builder()` 与 `.no_proxy()` 数量一致 |
+| 单测 | `updater::tests` 新增 `error_chain_lists_each_cause_once`、`network_errors_are_retryable_and_carry_a_hint`、`signature_errors_are_not_retried_and_say_so` |
+
+### 8.4 验证
+
+| 项 | 结果 |
+| --- | --- |
+| 守卫反向验证 | 临时去掉 `"system-proxy"` → `FAIL: 应用壳（chronote）的 reqwest 未启用 system-proxy…`；恢复后通过 |
+| 系统代理路径 A/B（同一探针、不带任何代理环境变量、访问无法解析的 `.invalid` 域名，各重复 2 次） | 修复前的测试二进制：`请求失败：error sending request for url (…)`（直连、DNS 失败，与截图报文一致）；修复后：`502`（请求已交给系统代理，由代理返回） |
+| 应用内实测 · 系统代理 | 临时应用标识的调试构建（避免与已安装实例的单实例冲突）、临时数据目录、本地清单指向 GitHub 上的真实 v0.2.0 安装包：真实更新流程两次分别用 **15.2 秒 / 28.2 秒**（含启动与检查）下完全部 14,906,009 字节，止步于签名校验（探针公钥 + 故意破坏的签名双重保险，确保不进入安装），无重试 |
+| 应用内实测 · 自动重试 | 本地服务器前两次响应在 256 KB 处断流：状态依次出现「下载中断，正在重试（1/3）…」「（2/3）…」，第 3 次下完 4,194,304 字节，止步于签名校验；服务器恰好收到 3 次请求 |
+| 自动化门 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2` **133 通过 + 1 忽略**（`chronote` 11、`chronote-agent` 8、core 53、markdown 14、storage 47）、`bash scripts/structure-guards.sh`、`npm --prefix ui run check`（60 项）与 `npm --prefix ui run build` 全部通过 |
+
+> 关于回归测试的说明：曾尝试用「环境变量代理 + 本地假代理」做自动化回归，但核对 `hyper-util` 源码后发现环境变量代理无论是否开启 feature 都会被读取，该测试无法区分缺陷是否修复，已删除、不入库；系统代理（注册表）路径无法在不修改用户系统设置的前提下自动化，故由结构守卫（feature 断言）与上表的 A/B、应用内实测覆盖。
+
+### 8.5 发布资产复核（补 §7 遗留的下载类未验项）
+
+- 经系统代理取回 v0.2.0 的 `Chronote_0.2.0_x64-setup.exe`（14,906,009 字节）与 `.sig`（436 字节），SHA-256 与 GitHub API 给出的资产摘要一致（`952fdd92…79c3` / `135b48a6…7e93`）。
+- 用 `src-tauri/tauri.conf.json` 内置公钥做 minisign 验签：`verified = true`，密钥 ID 一致，受信注释含 `file:Chronote_0.2.0_x64-setup.exe`、`version:0.2.0`。
+- `7z l` 确认发布安装包内同时含 `chronote.exe`（20,184,576 字节）与 `chronote-agent.exe`。
+
+### 8.6 未验与后续
+
+- 修复尚未提交、未发布；v0.1.0 / v0.2.0 已安装客户端的更新器不会读取系统代理，需手动下载安装一次修复版本（或改用代理工具的 TUN / 增强模式）后，后续更新才会跟随系统代理。
+- 修复后的「真实下载 → 验签通过 → 安装 → 重启」在线升级全链路**未验**（本轮为不改动本机安装环境，止步于验签）；需在修复版本发布后由已安装旧版的机器实测。

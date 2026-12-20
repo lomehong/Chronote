@@ -78,6 +78,11 @@
   - 任务详情或笔记有未保存编辑 → 弹出保存 / 取消三选（与备份 / 恢复相同）；保存成功则继续安装；若用户取消或保存失败 → **中止本次安装**，状态变为 error（「更新未安装：主窗口还有未保存的修改未被处理」），不丢草稿、不启动安装器。
 - **安装**：Windows NSIS 安装器以 `passive` 模式运行（`/P /R /UPDATE /ARGS …`，仅显示进度条、完成后自动重启）；`tauri-plugin-updater` 在启动安装器后退出当前进程。
 - **恢复向导期间不自动升级**：数据无法打开进入恢复向导时跳过自动检查，避免在恢复数据前重启。
+- **网络**：
+  - 更新请求跟随系统代理（Windows 系统代理设置及其绕过列表，或 `HTTP_PROXY` 等环境变量）。**v0.2.0 及之前的版本不读取 Windows 系统代理**，只认环境变量，会直连 GitHub（见 §5）。
+  - 超时：连接 20 秒、连续 60 秒收不到数据判定卡死；总时长仅以 30 分钟兜底——慢速但持续推进的下载不会被掐断（旧版为 300 秒总时长硬上限）。
+  - 下载遇到网络层错误（连接失败 / 超时 / 被重置 / 非 2xx）自动重试，最多 3 次，状态显示「下载中断，正在重试（n/3）…」；签名校验失败不重试。
+  - 错误详情展开根因（如 `… ← operation timed out`）；网络类错误附排查提示，签名校验失败会明确说明安装包已被拒绝安装。
 - **调试专用环境变量（仅 `debug_assertions` 构建生效，发布构建不读取）**：
   - `CHRONOTE_UPDATE_ENDPOINT`：覆盖检查端点（调试构建允许本地 `http://127.0.0.1` mock）；
   - `CHRONOTE_UPDATE_PUBKEY`：覆盖校验公钥；
@@ -120,7 +125,10 @@ node scripts/make-latest-json.mjs --version 0.1.0 --tag v0.1.0 `
 | --- | --- |
 | 启动后无更新提示，设置里显示「检查更新失败」 | 尚未发布任何 GitHub Release（`latest.json` 404）、无网络或代理问题；自动检查失败不弹主窗口提示，只看设置 → 更新 |
 | 检查成功但没装 | 远端 `version` 不高于当前版本（semver 比较）；确认三处版本号与 tag 一致 |
-| 「下载或校验更新失败」 | 安装包与 `latest.json` 的 `signature` 不匹配（私钥不一致 / 发布资产被替换 / 上传了旧 `.sig`）；检查 GitHub secret 与 `tauri.conf.json` 公钥 |
+| 「下载或校验更新失败」且提到签名（`signature` / key / 签名校验） | 安装包与 `latest.json` 的 `signature` 不匹配，或与内置公钥不匹配（私钥不一致 / 发布资产被替换 / 上传了旧 `.sig`）；检查 GitHub secret 与 `tauri.conf.json` 公钥 |
+| 开着系统代理，仍然「下载或校验更新失败：error sending request for url (…)」 | **v0.1.0 / v0.2.0 的应用内更新器不读取 Windows 系统代理**（`reqwest 0.13` 的 `system-proxy` feature 未启用），会直连 GitHub；直连慢或被重置时安装包下不完。处理：手动下载安装一次修复版本（见下两行），之后的更新会跟随系统代理 |
+| 旧版（v0.1.0 / v0.2.0）想直接在线升级 | 开启代理工具的 TUN / 增强模式（接管全部流量，等价于透明代理）后再点「检查更新」；或从 [Releases](https://github.com/lomehong/Chronote/releases) 手动下载安装包覆盖安装（数据目录不受影响） |
+| 状态显示「下载中断，正在重试（n/3）…」 | 网络层错误后的自动重试，属正常现象；连续 3 次失败才报错，错误详情末尾会给出根因与排查提示 |
 | Release workflow 在版本校验失败 | tag 与 `Cargo.toml` / `tauri.conf.json` / `ui/package.json` 版本不一致 |
 | Release workflow 报缺少签名 | 未设置 GitHub secret `TAURI_SIGNING_PRIVATE_KEY` |
 | 安装前被中止并提示未保存修改 | 主窗口有未保存的任务详情或笔记草稿，保存或放弃后重新检查更新即可 |

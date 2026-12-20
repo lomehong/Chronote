@@ -488,6 +488,8 @@ fn post_json(
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(2))
         .timeout(timeout)
+        // 回环请求不走系统代理。
+        .no_proxy()
         .build()
         .map_err(|e| format!("无法初始化本机客户端：{e}"))?;
     let mut request = client.post(url).json(body);

@@ -30,6 +30,15 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// 启动后首次自动检查延迟；避免与首屏加载抢时间。
 const INITIAL_DELAY: Duration = Duration::from_secs(4);
 
+/// 更新请求建立连接的上限。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// 更新请求连续收不到数据的上限（卡死即失败，不拖到总超时）。
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// 单次更新请求总时长兜底：慢速链路上只要持续推进就能下完，不再用 300 秒硬上限掐断。
+const REQUEST_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// 下载遇到网络层错误（连接失败 / 超时 / 被重置 / 非 2xx）时的总尝试次数。
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateStatus {
     pub current_version: String,
@@ -75,6 +84,53 @@ fn update_error(message: impl Into<String>) -> IpcError {
         field: None,
         rule: None,
     }
+}
+
+/// 把错误链每一层的原因串起来。reqwest 的顶层文案只有「error sending request for url (…)」，
+/// 真正原因（连接超时 / 连接被重置 / DNS 失败）在 `source()` 里，不展开用户无从判断。
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(current) = source {
+        let text = current.to_string();
+        if !parts.contains(&text) {
+            parts.push(text);
+        }
+        source = current.source();
+    }
+    parts.join(" ← ")
+}
+
+/// 是否为网络层错误（请求没发出去 / 没读完 / 非 2xx）：可以重试，并给用户网络提示；
+/// 签名、解析类错误不重试、不提示网络。
+fn is_network_error(error: &tauri_plugin_updater::Error) -> bool {
+    matches!(
+        error,
+        tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_)
+    )
+}
+
+/// 是否为签名校验错误（签名与内置公钥不匹配 / 签名格式不对）：不重试，提示用户安装包未被安装。
+fn is_signature_error(error: &tauri_plugin_updater::Error) -> bool {
+    matches!(
+        error,
+        tauri_plugin_updater::Error::Minisign(_)
+            | tauri_plugin_updater::Error::Base64(_)
+            | tauri_plugin_updater::Error::SignatureUtf8(_)
+    )
+}
+
+/// 面向用户的更新错误文案：展开根因；网络层错误与签名错误分别附带说明。
+fn describe_update_error(prefix: &str, error: &tauri_plugin_updater::Error) -> String {
+    let mut text = format!("{prefix}：{}", error_chain(error));
+    if is_network_error(error) {
+        text.push_str(
+            "（请检查网络或系统代理后重试；仍失败可到 GitHub Releases 页面手动下载安装包）",
+        );
+    } else if is_signature_error(error) {
+        text.push_str("（安装包未通过内置公钥的签名校验，已拒绝安装；请稍后重试或从 GitHub Releases 重新下载）");
+    }
+    text
 }
 
 fn status_snapshot(state: &AppState) -> UpdateStatus {
@@ -163,7 +219,17 @@ pub fn init(app: &AppHandle) {
 }
 
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, IpcError> {
-    let builder = app.updater_builder().timeout(Duration::from_secs(300));
+    // 代理：更新请求用 reqwest 的默认代理策略，跟随系统 / 环境代理
+    // （由根 Cargo.toml 里 reqwest 的 `system-proxy` feature 提供，结构守卫盯着）。
+    // 超时不设单一总时长：连不上或卡死尽快失败，慢速但持续推进的下载允许慢慢下完。
+    let builder = app
+        .updater_builder()
+        .timeout(REQUEST_TOTAL_TIMEOUT)
+        .configure_client(|client| {
+            client
+                .connect_timeout(CONNECT_TIMEOUT)
+                .read_timeout(STALL_TIMEOUT)
+        });
     #[cfg(debug_assertions)]
     let builder = {
         let mut builder = builder;
@@ -248,7 +314,7 @@ async fn run_cycle_inner(app: &AppHandle, manual: bool) -> Result<UpdateStatus, 
     let checked = updater
         .check()
         .await
-        .map_err(|e| update_error(format!("检查更新失败：{e}")))?;
+        .map_err(|e| update_error(describe_update_error("检查更新失败", &e)))?;
     let checked_at = SystemClock.stamp();
     let state = app.state::<AppState>();
     let _ = db_meta_set(&state, META_LAST_CHECK, &checked_at);
@@ -284,36 +350,7 @@ async fn run_cycle_inner(app: &AppHandle, manual: bool) -> Result<UpdateStatus, 
         status.message = format!("正在下载更新 v{version}…");
     });
 
-    let mut downloaded: u64 = 0;
-    let mut last_emit = Instant::now();
-    let mut last_pct: i64 = -1;
-    let bytes = update
-        .download(
-            |chunk_len, total| {
-                downloaded = downloaded.saturating_add(chunk_len as u64);
-                let pct = total
-                    .filter(|total| *total > 0)
-                    .map(|total| ((downloaded as f64 / total as f64) * 100.0).floor() as i64)
-                    .unwrap_or(-1);
-                let done = total.map(|total| downloaded >= total).unwrap_or(false);
-                if done || pct != last_pct || last_emit.elapsed() >= Duration::from_millis(120) {
-                    last_pct = pct;
-                    last_emit = Instant::now();
-                    publish(app, |status| {
-                        status.state = "downloading".to_string();
-                        status.downloaded_bytes = downloaded;
-                        status.total_bytes = total;
-                        status.progress = total
-                            .filter(|total| *total > 0)
-                            .map(|total| (downloaded as f64 / total as f64).clamp(0.0, 1.0));
-                        status.message = format!("正在下载更新 v{version}…");
-                    });
-                }
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| update_error(format!("下载或校验更新失败：{e}")))?;
+    let bytes = download_with_retry(app, &update, &version).await?;
 
     let total_bytes = bytes.len() as u64;
     publish(app, |status| {
@@ -353,6 +390,67 @@ async fn run_cycle_inner(app: &AppHandle, manual: bool) -> Result<UpdateStatus, 
         status.message = "更新已安装，正在重启…".to_string();
     });
     app.restart();
+}
+
+/// 下载更新包。网络层错误自动重试（每次从头下载）；仍失败则返回带根因与排查提示的错误。
+async fn download_with_retry(
+    app: &AppHandle,
+    update: &tauri_plugin_updater::Update,
+    version: &str,
+) -> Result<Vec<u8>, IpcError> {
+    let mut attempt = 1;
+    loop {
+        let mut downloaded: u64 = 0;
+        let mut last_emit = Instant::now();
+        let mut last_pct: i64 = -1;
+        let outcome = update
+            .download(
+                |chunk_len, total| {
+                    downloaded = downloaded.saturating_add(chunk_len as u64);
+                    let pct = total
+                        .filter(|total| *total > 0)
+                        .map(|total| ((downloaded as f64 / total as f64) * 100.0).floor() as i64)
+                        .unwrap_or(-1);
+                    let done = total.map(|total| downloaded >= total).unwrap_or(false);
+                    if done || pct != last_pct || last_emit.elapsed() >= Duration::from_millis(120)
+                    {
+                        last_pct = pct;
+                        last_emit = Instant::now();
+                        publish(app, |status| {
+                            status.state = "downloading".to_string();
+                            status.downloaded_bytes = downloaded;
+                            status.total_bytes = total;
+                            status.progress = total
+                                .filter(|total| *total > 0)
+                                .map(|total| (downloaded as f64 / total as f64).clamp(0.0, 1.0));
+                            status.message = format!("正在下载更新 v{version}…");
+                        });
+                    }
+                },
+                || {},
+            )
+            .await;
+        match outcome {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) if attempt < DOWNLOAD_ATTEMPTS && is_network_error(&error) => {
+                publish(app, |status| {
+                    status.downloaded_bytes = 0;
+                    status.total_bytes = None;
+                    status.progress = None;
+                    status.message =
+                        format!("下载中断，正在重试（{attempt}/{DOWNLOAD_ATTEMPTS}）…");
+                });
+                tokio::time::sleep(Duration::from_secs(2 * u64::from(attempt))).await;
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(update_error(describe_update_error(
+                    "下载或校验更新失败",
+                    &error,
+                )));
+            }
+        }
+    }
 }
 
 // ---------- IPC 命令 ----------
@@ -401,5 +499,60 @@ mod tests {
     fn delays_default_and_debug_overrides_are_bounded() {
         assert!(check_interval() >= Duration::from_secs(1));
         assert!(initial_delay() <= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn error_chain_lists_each_cause_once() {
+        #[derive(Debug)]
+        struct Layer(&'static str, Option<Box<dyn std::error::Error>>);
+        impl std::fmt::Display for Layer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Layer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.1.as_deref()
+            }
+        }
+
+        let nested = Layer("middle", Some(Box::new(Layer("root cause", None))));
+        assert_eq!(
+            error_chain(&Layer("top", Some(Box::new(nested)))),
+            "top ← middle ← root cause"
+        );
+        assert_eq!(
+            error_chain(&Layer("same", Some(Box::new(Layer("same", None))))),
+            "same"
+        );
+        assert_eq!(error_chain(&Layer("alone", None)), "alone");
+    }
+
+    #[test]
+    fn network_errors_are_retryable_and_carry_a_hint() {
+        let network = tauri_plugin_updater::Error::Network("503".to_string());
+        assert!(is_network_error(&network));
+        let text = describe_update_error("下载或校验更新失败", &network);
+        assert!(text.starts_with("下载或校验更新失败：`503`"));
+        assert!(text.contains("请检查网络或系统代理"));
+        assert!(!text.contains("签名校验"));
+    }
+
+    #[test]
+    fn signature_errors_are_not_retried_and_say_so() {
+        let signature = tauri_plugin_updater::Error::SignatureUtf8("x".to_string());
+        assert!(is_signature_error(&signature));
+        assert!(!is_network_error(&signature));
+        let text = describe_update_error("下载或校验更新失败", &signature);
+        assert!(text.contains("未通过内置公钥的签名校验"));
+        assert!(!text.contains("请检查网络或系统代理"));
+
+        let other = tauri_plugin_updater::Error::ReleaseNotFound;
+        assert!(!is_network_error(&other));
+        assert!(!is_signature_error(&other));
+        assert_eq!(
+            describe_update_error("检查更新失败", &other),
+            "检查更新失败：Could not fetch a valid release JSON from the remote"
+        );
     }
 }

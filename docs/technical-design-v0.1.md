@@ -934,6 +934,15 @@ chronote-storage（Db 事务 + 快照） → chronote-core（投影 / 校验 / �
 - 真机 E2E：22 / 22 断言通过（本地 mock 更新源 + 用项目私钥签名的假安装器 exe + `CHRONOTE_DATA_DIR` 隔离）：自动检查 → 进度提示（截图）→ 下载 → 签名通过 → 保存协调 → passive `/P /R /UPDATE` 启动安装器 → 应用退出、安装器写入参数；错误签名被拒绝、应用继续运行、自动错误不弹主窗口、设置显示错误；手动检查最新版、自动更新开关关闭重启持久化；有未保存任务详情时安装前弹保存三选，取消后不安装、不丢草稿。
 - 未验：真实 GitHub Release 的端到端在线升级（尚未发布任何 Release；需所有者配置 secret 并打新版本 tag）；真实 NSIS 安装器覆盖安装并重启新版本（本地仅验证批量产物与参数，不把安装器实际安装到测试机）；GitHub Actions Release workflow 云端首次运行；6 小时周期循环的长期运行；非 Windows 平台（产品仅 Windows 10 / 11 x64）。
 
+### 17.6 网络代理、超时与重试（2026-12-20 修复）
+
+- **背景**：v0.1.0～v0.2.0 的应用内更新器不读取 Windows 系统代理——`reqwest 0.13` 起该能力是可选 feature `system-proxy`，根 `Cargo.toml` 未启用，更新器直连 GitHub，慢速网络下安装包下载失败（现象、根因与验证记录见 `docs/reports/S10-online-update.md` §8）。
+- **代理策略**：外联 HTTP（更新器、助手连通性测试）走 reqwest 默认代理策略，跟随系统代理（Windows 注册表 `Internet Settings`，含 `ProxyOverride` 绕过列表）与环境变量。根 `Cargo.toml` 的 reqwest 显式启用 `system-proxy`；`scripts/structure-guards.sh` 第 7 条用 `cargo tree -e features` 断言应用壳自己的依赖图里该 feature 生效（`cargo test --workspace` 会跨 crate 合并 feature，单看测试发现不了漏开）。访问 `127.0.0.1` 的回环客户端（应用壳 → 助手 `/say`；助手 → 网关 `/tools` `/tool` `/event`）一律显式 `.no_proxy()`，由同一守卫静态检查。
+- **超时**：`UpdaterBuilder::timeout(30 分钟)` 只作总时长兜底；经 `configure_client` 设 `connect_timeout(20 秒)` 与 `read_timeout(60 秒)`（连续无数据即判卡死）。慢速但持续推进的下载不再被 300 秒硬上限掐断。
+- **重试**：`download_with_retry` 对网络层错误（`Error::Reqwest` / `Error::Network`）最多尝试 3 次（间隔 2 / 4 秒，每次从头下载），状态文案「下载中断，正在重试（n/3）…」；签名 / 解析类错误不重试。
+- **错误文案**：`error_chain` 展开 `source()` 链（`顶层 ← 原因 ← 根因`，去重）；`describe_update_error` 对网络类错误附「请检查网络或系统代理后重试…」，对签名类错误附「安装包未通过内置公钥的签名校验，已拒绝安装…」。
+- **测试**：`updater::tests` 3 项（错误链、网络错误可重试并带提示、签名错误不重试并带说明）。系统代理路径没有自动化回归：环境变量代理无论是否开启 feature 都会被读取，无法区分缺陷；注册表设置不能在测试里修改。由结构守卫（feature 断言）与应用内实测覆盖。
+
 ## 18. S11 扩展：rig-harness 助手运行时（2026-12-20）
 
 > 背景：所有者希望引入 harness 框架增强内置 Agent，并指明参考 `atoll` 项目的 `rig-harness` 用法。`rig-harness` 是 Bevy/ECS 终端编码 Agent 运行时，不能直接嵌进 Tauri 事件循环；参照 `atoll-mind` 的成熟做法，采用**独立 headless 助手进程 + 本机回环 HTTP 桥**。`docs/product-design-v0.1.md` 未修改；实现记录见 `docs/agent-integration.md`、验收见 `docs/reports/S11-harness-runtime.md`。

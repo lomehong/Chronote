@@ -6,7 +6,8 @@
 # 3) ui/src 不出现 fetch(、XMLHttpRequest、http:// / https:// 字面量（无允许名单）；
 # 4) capability 文件不含 :deny-，权限逐项列出（不用 *:default 默认集合，窗口逐项列出、不用通配）；
 # 5) 依赖版本只在根 Cargo.toml 的 [workspace.dependencies] 声明一次，成员 crate 只写 workspace = true；
-# 6) 字体：fonts.css 引用的每个分片都在 ui/public/fonts，两份 OFL 许可证随字体入库，tokens.css 引用字体族。
+# 6) 字体：fonts.css 引用的每个分片都在 ui/public/fonts，两份 OFL 许可证随字体入库，tokens.css 引用字体族；
+# 7) 外联 HTTP 跟随系统代理（应用壳依赖图里 reqwest 启用 system-proxy），回环客户端显式 no_proxy()。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -116,4 +117,22 @@ if (unnamed.length) problems.push("tokens.css 的 --font-ui 没有引用字体�
 if (problems.length) { console.log(problems.join("\n")); process.exit(1); }
 ' 2>&1) || fail "字体资源不完整（ui-design §4）："$'\n'"$font_report"
 
-echo "结构守卫全部通过（unsafe / 依赖方向 / 前端零网络 / capabilities / 依赖版本 / 字体）"
+# 7) 外联 HTTP（更新器、模型连通性测试）跟随系统代理：reqwest 0.13 起「读取系统代理」是可选 feature，
+#    必须在应用壳自己的依赖图里启用；访问 127.0.0.1 的回环客户端必须显式 no_proxy()。
+#    （v0.1.0～v0.2.0 的更新器无视系统代理直连 GitHub，慢速网络下升级失败的回归守卫）
+if ! cargo tree -p chronote -e features -i reqwest --depth 1 2>/dev/null | grep -q 'reqwest feature "system-proxy"'; then
+  fail "应用壳（chronote）的 reqwest 未启用 system-proxy：应用内更新与助手连通性测试会无视系统代理"
+fi
+loopback_report=$(node -e '
+const fs = require("fs");
+const bad = [];
+for (const file of ["src-tauri/src/agent_process.rs", "crates/chronote-agent/src/remote_tools.rs", "crates/chronote-agent/src/bridge.rs"]) {
+  const text = fs.readFileSync(file, "utf8");
+  const builders = (text.match(/reqwest::blocking::Client::builder\(\)/g) || []).length;
+  const noProxy = (text.match(/\.no_proxy\(\)/g) || []).length;
+  if (builders === 0 || builders !== noProxy) bad.push(`${file}: 回环 reqwest 客户端 ${builders} 个，显式 no_proxy() ${noProxy} 个`);
+}
+if (bad.length > 0) { console.log(bad.join("\n")); process.exit(1); }
+' 2>&1) || fail "回环客户端必须显式 no_proxy()（启用系统代理后不得把 127.0.0.1 的请求送进代理）："$'\n'"$loopback_report"
+
+echo "结构守卫全部通过（unsafe / 依赖方向 / 前端零网络 / capabilities / 依赖版本 / 字体 / 系统代理）"

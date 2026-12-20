@@ -65,6 +65,7 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 - 时间通过 `chronote_core::clock::Clock` 注入（`SystemClock` / 测试用 `FixedClock`）；投影是「快照 + 参数 + 今天」的纯函数。
 - 写路径：每个写方法一个 `BEGIN IMMEDIATE` 事务；提交成功后才重建快照（`RwLock` 整体替换）；失败时快照不动。`chronote-storage` 的写方法接收调用方传入的 UTC 时间戳（`clock.stamp()` 格式，毫秒精度、`Z` 结尾）。
 - IPC：`ui/src/shared/contract.ts` 手工镜像 Rust 的 serde 类型；`fixtures/contract/*.json` 由 `chronote-core` 的 `tests/contract.rs` 产出/比对（`UPDATE_FIXTURES=1 cargo test -p chronote-core --jobs 2 --test contract` 更新），`ui/tests/unit/contract.test.mjs` 比对。
+- **网络代理**：外联 HTTP（更新器、助手连通性测试、模型请求）必须跟随系统代理——根 `Cargo.toml` 的 reqwest 显式启用 `system-proxy` feature（reqwest 0.13 起为可选；漏开即无视 Windows 系统代理直连，v0.1.0～v0.2.0 升级失败的根因）；访问 `127.0.0.1` 的回环客户端一律显式 `.no_proxy()`。两条都由 `scripts/structure-guards.sh` 第 7 条守着。
 
 ## 5. 硬约束（红线）
 

@@ -76,6 +76,8 @@ fn fetch_manifest(config: &AgentConfig) -> Result<Vec<ManifestTool>, String> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(20))
+        // 回环请求不走系统代理。
+        .no_proxy()
         .build()
         .map_err(|e| format!("无法初始化工具网关客户端：{e}"))?;
     let url = format!("{}/tools", config.gateway_url);
@@ -114,6 +116,8 @@ async fn call_gateway_tool(
             .connect_timeout(Duration::from_secs(5))
             // 高危工具会在应用壳等待主窗口确认（最长 180 秒），留足余量。
             .timeout(Duration::from_secs(600))
+            // 回环请求不走系统代理。
+            .no_proxy()
             .build()
             .map_err(|e| ToolExecutionError::network(format!("无法初始化工具网关客户端：{e}")))?;
         let response = client
