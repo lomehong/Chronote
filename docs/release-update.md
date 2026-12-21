@@ -63,6 +63,7 @@
 - 确保该 Release 不是 draft / prerelease（`/releases/latest/` 只解析最新正式版）。推送 tag 自动创建的 Release 默认即为正式版。
 - 已安装且开启自动更新的客户端会在下次启动后（或最多 6 小时内 / 手动检查时）发现新版本并自动升级。
 - 验证发布：打开 `https://github.com/lomehong/Chronote/releases/latest/download/latest.json` 应返回 JSON，且 `platforms.windows-x86_64.url` 指向的安装包可下载。
+- 资产复核（2026-12-21 起）：`gh release download vX.Y.Z --dir <空目录>` 后运行 `node scripts/verify-release.mjs X.Y.Z <空目录>`——校验安装包 minisign 签名（Ed25519 over BLAKE2b-512，公钥取自 `tauri.conf.json`）与 trusted comment 全局签名、`latest.json` 的版本 / 签名 / 下载地址，以及安装包内是否含 `chronote.exe` 与 `chronote-agent.exe`（需要 7z，没有则跳过这一项）；任何一项失败退出码为 1。
 
 ---
 

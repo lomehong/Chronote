@@ -4,7 +4,7 @@
 
 ## 1. 项目速览
 
-- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）、S12「笔记历史版本」（每次保存自动把旧内容留作历史版本，每篇最多 50 版，笔记工具栏「历史版本」弹层可预览 / 恢复，备份 v2 含历史版本并兼容 v1；见 §19）与 S13「联网搜索与本机浏览器」（内置助手与 MCP 共享 `web_search` / `web_fetch` 与助手专用 Edge / Chrome 的 `browser_*` 工具，设置 → 助手 可分别关闭；见 §20）。`v0.2.2` 发布（2026-12-21）：包含 S12 笔记历史版本与 S13 联网搜索 / 本机浏览器（`v0.2.1` 发布于 2026-12-20）。
+- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）、S12「笔记历史版本」（每次保存自动把旧内容留作历史版本，每篇最多 50 版，笔记工具栏「历史版本」弹层可预览 / 恢复，备份 v2 含历史版本并兼容 v1；见 §19）与 S13「联网搜索与本机浏览器」（内置助手与 MCP 共享 `web_search` / `web_fetch` 与助手专用 Edge / Chrome 的 `browser_*` 工具，设置 → 助手 可分别关闭；见 §20）。`v0.2.3` 发布（2026-12-21）：性能优化 P0～P6 与中文字体单文件根因修复、关于页去掉「（首版）」（`v0.2.2` 发布于 2026-12-21，包含 S12 笔记历史版本与 S13 联网搜索 / 本机浏览器；`v0.2.1` 发布于 2026-12-20）。
 - **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
 - **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown / `chronote-agent` rig-harness headless 助手进程）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。Rust 工具链 1.98.1（`rust-toolchain.toml`；rig-harness 0.47.1 要求 ≥ 1.97.1）。
 - **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL，schema v2 含 `note_revisions`；`agent/` 下是助手进程日志、rig 会话 `sessions/` 与助手专用浏览器配置 `browser-profile/`）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
@@ -42,6 +42,9 @@ cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --
 # UI 性能冒烟（debug 构建写种子 + release 构建经 WebView2 CDP 测 p95，只用临时数据目录）；
 # 需先构建 debug 与 release 两套双 exe，不要和其它 cargo 命令并行。预算未达标时退出码为 1。
 node scripts/perf-ui-smoke.mjs
+
+# 发布资产验证（先 gh release download vX.Y.Z --dir <空目录>；校验签名 / latest.json / 安装包内容）
+node scripts/verify-release.mjs X.Y.Z <空目录>
 ```
 
 ### Cargo 资源红线（必须遵守）
@@ -117,4 +120,4 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 | S11 rig-harness 助手运行时 | 独立 headless `chronote-agent.exe`（rig-harness 0.47.1 / rig-ecs / rig-basics 压缩与效果日志 / rig-memory `DirStore` 会话恢复）；本机回环工具网关复用共享工具（当时 22 个）与确认卡片；流式文字与活动事件；Rust 1.98.1；sidecar 打包与 CI / Release 接入 | 已落地，验收记录见 `docs/reports/S11-harness-runtime.md`；说明见 `docs/technical-design-v0.1.md` §18、`docs/ui-design-v0.3.md` S11 节、`docs/agent-integration.md` |
 | S12 笔记历史版本 | 每次保存自动保留旧版（每篇最多 50 版；空转与空白初始内容不记）、恢复可撤销且幂等、回收站隐藏 / 永久删除级联；schema v1→v2 自动迁移；备份 v2 含 `note_revisions` 并兼容 v1；笔记工具栏「历史版本」宽弹层（列表 + 安全预览 + 恢复）；IPC / 合约 / 工具 `list_note_revisions` / `get_note_revision` / `restore_note_revision` | 已落地（v0.2.2），验收记录见 `docs/reports/S12-note-revisions.md`；说明见 `docs/technical-design-v0.1.md` §19、`docs/ui-design-v0.3.md` S12 节 |
 | S13 联网搜索与本机浏览器 | `web_search`（必应摘要解析 / 免密钥）、`web_fetch`（SSRF 公网守卫 / 重定向逐跳 / 2 MB / HTML→文本）、助手专用 Edge / Chrome 的 `browser_navigate` / `snapshot` / `click` / `type` / `scroll` / `close`（本机回环 CDP，独立配置目录）；设置 → 助手「联网与浏览器」开关（默认开，可分别关闭并重启助手刷新工具清单）；助手提示词与工具可见性过滤 | 已落地（v0.2.2），验收记录见 `docs/reports/S13-web-browser.md`；说明见 `docs/technical-design-v0.1.md` §20、`docs/ui-design-v0.3.md` S13 节、`docs/agent-integration.md` |
-| 性能优化 P0～P6（所有者批准） | 存储层摘录 / 历史摘要缓存、流式摘录、任务空转检测、`search_notes_limited`；投影单次扫描；UI 搜索防抖 + 单在途、笔记列表虚拟化、编辑器原生自适应高度、助手流式增量合并（EventSink + rAF）；备份锁外写入；**中文字体由 unicode-range 切片合并为单文件（长中文布局超线性变慢的根因）**。P4-B / P5 余项 / P7 结构性优化证据门控未实施 | 已落地（随 v0.2.3 发布），验收记录见 `docs/reports/perf-optimization-2026-12-21.md`；方案 `docs/performance-optimization-plan.md`；说明见 `docs/technical-design-v0.1.md` §21、`docs/ui-design-v0.3.md` S14 节 |
+| 性能优化 P0～P6（所有者批准） | 存储层摘录 / 历史摘要缓存、流式摘录、任务空转检测、`search_notes_limited`；投影单次扫描；UI 搜索防抖 + 单在途、笔记列表虚拟化、编辑器原生自适应高度、助手流式增量合并（EventSink + rAF）；备份锁外写入；**中文字体由 unicode-range 切片合并为单文件（长中文布局超线性变慢的根因）**。P4-B / P5 余项 / P7 结构性优化证据门控未实施 | 已落地（v0.2.3），验收记录见 `docs/reports/perf-optimization-2026-12-21.md`；方案 `docs/performance-optimization-plan.md`；说明见 `docs/technical-design-v0.1.md` §21、`docs/ui-design-v0.3.md` S14 节 |

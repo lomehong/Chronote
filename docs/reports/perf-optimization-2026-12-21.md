@@ -145,3 +145,12 @@
   - C3 1,000 篇 × 50 版的备份大小 / 峰值内存 / 恢复耗时。
   - 不支持 `field-sizing` 的旧 WebView2 运行时（脚本回退路径未在真机复测）。
   - 真实模型长输出下的事件堆积（未实现有界缓冲的前提是未观测到堆积）。
+
+## 8. v0.2.3 发布验证（2026-12-21）
+
+- 提交与发布：`28c115c`（perf: P0～P6 性能优化与中文字体单文件）；main CI 通过（3 分 11 秒）；tag `v0.2.3` 触发 Release workflow 成功（23 分 48 秒，run `50819982564`）；GitHub Release 正式发布于 2026-12-21T14:39:07Z，非 draft / prerelease。
+- 资产：`Chronote_0.2.3_x64-setup.exe` 14,947,898 字节（v0.2.2 为 15,525,501，字体合并后小了约 0.58 MB），SHA-256 `1effde42b9de6b1d9303604f2feb542b07c0a7ea1233dd191b075acc4d2ff3d8`；`.sig` 436 字节；`latest.json` 717 字节。
+- `node scripts/verify-release.mjs 0.2.3 <下载目录>` 7 / 7 通过：安装包 minisign 签名（Ed25519 over BLAKE2b-512，公钥取自 `tauri.conf.json`）与 trusted comment 全局签名、`latest.json` 版本 / 平台 / 签名一致 / 下载地址指向该 tag、安装包含 `chronote.exe` 与 `chronote-agent.exe`。公网 `releases/latest/download/latest.json` 返回 `0.2.3`。
+- 安装包解包版冒烟（Actions 构建的发布件解包到临时目录，临时数据目录 + WebView2 CDP）**9 / 9**：版本 0.2.3 / schema 2；数据目录为临时目录；Noto Sans SC Variable 已加载且 9 万字单段布局 15 ms（字体单文件修复在发布件中）；151 行笔记列表虚拟化（DOM 21 行、`aria-setsize` 151）；9 万字笔记输入到绘制 10 次 26–35 ms；历史版本面板列表 + 预览完整绘制 72 ms；备份文件写出；设置 → 关于显示 `0.2.3` 且不含「（首版）」。
+- 真实用户数据目录未被触碰（`chronote.db` 修改时间仍为 2026-12-20）；测试进程与临时目录已清理。
+- 未验：真实 NSIS 安装向导运行与从 v0.2.2 的应用内自动升级（代码路径与 v0.2.1～v0.2.2 相同，本次未改动更新器）。
