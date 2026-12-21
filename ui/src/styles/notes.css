@@ -26,6 +26,9 @@
   gap: 2px;
 }
 .notes-list .empty { padding: var(--sp-10) var(--sp-3); }
+.notes-list.is-virtual { gap: 0; }
+.notes-list.is-virtual .note-item { height: var(--row-note); min-height: var(--row-note); margin-bottom: 2px; }
+.note-list-spacer { flex: none; }
 
 .note-item {
   position: relative;
@@ -99,6 +102,8 @@
 .note-editor, .note-preview { display: block; width: 100%; max-width: 760px; margin: 0 auto; padding: var(--sp-5) 32px 80px; }
 .note-editor {
   min-height: 100%;
+  /* 高度随内容原生变化（每次输入只触发一次布局）；不支持时由 NotesPage 的脚本回退。 */
+  field-sizing: content;
   border: 0;
   background: transparent;
   resize: none;

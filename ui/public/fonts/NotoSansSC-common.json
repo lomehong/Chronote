@@ -1,0 +1,24 @@
+{
+  "fontsourceVersion": "5.3.2",
+  "weight": "100 900",
+  "codepoints": 9431,
+  "glyphs": 9695,
+  "sha256": "138a0c6cd742c81a370c7f550a693330beb6270d79077f0c0912e41a8e8582ec",
+  "bytes": 2370192,
+  "sourceCommit": "2894aab31764f10f29c421bdfd2340d3b382d384",
+  "sourceSha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+  "layoutFeatures": [
+    "ccmp",
+    "halt",
+    "kern",
+    "liga",
+    "locl",
+    "mark",
+    "palt",
+    "vert",
+    "vhal",
+    "vkrn",
+    "vpal",
+    "vrt2"
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 title: 时简 Chronote 界面设计系统（macOS 风格 · v0.3 重新设计）
-status: v0.3（2026-12-20，重新设计 + 图标修订——不照搬 atoll 的紧凑取值：字号 / 间距 / 行高重定；图标按主人反馈定为彩色圆角图标块 + 加粗线性图标；原型已按本版重做；S0 已落地令牌、控件基础、外壳与今日空状态（docs/reports/S0-foundation.md）；S1 已落地今日内联新建与三分组、任务页、任务详情栏与宽窄两态、sheet / 菜单 / 日历（docs/reports/S1-tasks-today.md）；S2 已落地计划页日 / 周视图、日期切换、新建任务表单与安排已有任务选择器（docs/reports/S2-plan.md）；S3 已落地笔记三栏、编辑 / 预览、保存状态机与离开保护、搜索、上限（docs/reports/S3-notes.md）；S4 已落地双向关联：任务详情关联笔记区、笔记来源返回与关联条、关联选择器、新建关联任务弹层、两个方向的新建并关联、解除关联、笔记页独立详情层（docs/reports/S4-links.md）；S5 已落地回顾页：最近七天 / 自然周范围切换、三张统计卡、三节分组卡、待继续计划改期 / 取消安排（docs/reports/S5-review.md）；S6 已落地回收站恢复 / 永久删除、隐藏提示「前往回收站」入口、独立设置窗口四节（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化（docs/reports/S6-trash-settings.md）；S7 已落地数据管理「完整备份… / 从备份恢复…」卡片与向导面板、跨窗口保存协调、恢复后回到今日与提示、数据无法正常打开恢复向导（docs/reports/S7-backup-restore.md）；S8 已落地仅键盘走查、真实 820×560 窄窗口核对、性能实测与预算达标、字体方案确认（docs/reports/S8-polish-acceptance.md）；S9 可选扩展已落地并验（docs/reports/S9-agent-enhancements.md）：助手页、设置·助手、确认卡片、`?` 快捷键面板、快速录入日期高亮 / 胶囊；S10 在线升级已落地并验（docs/reports/S10-online-update.md）：设置·更新分区、主窗口下载 / 安装进度提示；全部切片已落地、已验）
+status: v0.3（2026-12-20，重新设计 + 图标修订——不照搬 atoll 的紧凑取值：字号 / 间距 / 行高重定；图标按主人反馈定为彩色圆角图标块 + 加粗线性图标；原型已按本版重做；S0 已落地令牌、控件基础、外壳与今日空状态（docs/reports/S0-foundation.md）；S1 已落地今日内联新建与三分组、任务页、任务详情栏与宽窄两态、sheet / 菜单 / 日历（docs/reports/S1-tasks-today.md）；S2 已落地计划页日 / 周视图、日期切换、新建任务表单与安排已有任务选择器（docs/reports/S2-plan.md）；S3 已落地笔记三栏、编辑 / 预览、保存状态机与离开保护、搜索、上限（docs/reports/S3-notes.md）；S4 已落地双向关联：任务详情关联笔记区、笔记来源返回与关联条、关联选择器、新建关联任务弹层、两个方向的新建并关联、解除关联、笔记页独立详情层（docs/reports/S4-links.md）；S5 已落地回顾页：最近七天 / 自然周范围切换、三张统计卡、三节分组卡、待继续计划改期 / 取消安排（docs/reports/S5-review.md）；S6 已落地回收站恢复 / 永久删除、隐藏提示「前往回收站」入口、独立设置窗口四节（数据管理 / 回收站 / 外观 / 关于）与主题三选持久化（docs/reports/S6-trash-settings.md）；S7 已落地数据管理「完整备份… / 从备份恢复…」卡片与向导面板、跨窗口保存协调、恢复后回到今日与提示、数据无法正常打开恢复向导（docs/reports/S7-backup-restore.md）；S8 已落地仅键盘走查、真实 820×560 窄窗口核对、性能实测与预算达标、字体方案确认（docs/reports/S8-polish-acceptance.md）；S9 可选扩展已落地并验（docs/reports/S9-agent-enhancements.md）：助手页、设置·助手、确认卡片、`?` 快捷键面板、快速录入日期高亮 / 胶囊；S10 在线升级已落地并验（docs/reports/S10-online-update.md）：设置·更新分区、主窗口下载 / 安装进度提示；性能优化已落地（2026-12-21，docs/reports/perf-optimization-2026-12-21.md）：笔记列表虚拟化、编辑器原生自适应高度、中文字体单文件；全部切片已落地、已验）
 created: 2026-12-20
 parent: docs/product-design-v0.1.md
 related: docs/technical-design-v0.1.md、docs/ui-design-v0.2.md（已作废）、docs/ui-design-v0.1.md（已作废）、原型/chronote-主界面.html
@@ -130,7 +130,8 @@ related: docs/technical-design-v0.1.md、docs/ui-design-v0.2.md（已作废）�
 
 ## 4. 字体
 
-- **捆绑**：Inter Variable（拉丁）+ Noto Sans SC Variable（中文，unicode-range 子集），SIL OFL 1.1，
+- **捆绑**：Inter Variable（拉丁）+ Noto Sans SC Variable（中文，**单个子集文件**：覆盖按字频切片编号 ≥ 50 的全部码点，
+  2026-12-21 起不再按 unicode-range 分片——分片会让长中文的布局超线性变慢，见技术方案 §21.3），SIL OFL 1.1，
   许可证原文随字体文件入库（照 atoll 的 gen-fonts 流程做子集，不沿用其数值）。
 - **回退**：`"Segoe UI Variable Text"`、`"Microsoft YaHei UI"` 接住子集外字符，再到 `system-ui`。
 - **字重**：只用 400（正文）、500（控件 / 行标题 / 强调）、600（标题 / 标签）；不用 350 以下轻字重。
@@ -581,3 +582,28 @@ AC-37 走查路线：仅键盘完成「新建任务 → 编辑笔记 → 打开�
 ### S13.2 验收记录
 
 **S13 验收记录（2026-12-20）**：见 `docs/reports/S13-web-browser.md`——Rust 测试 **149 通过 + 1 忽略**（含 `web.rs` 7 项与工具 33 项定义校验）、前端 **62 项**、结构守卫 / clippy / fmt / UI 构建通过；真机 CDP 走查 **Mock 51 / 51**（设置卡片与两开关、关闭 → 工具栏清单 33→31→25→33 与调用拒绝、重新开启浏览器启动新实例、助手流式调用 `web_search` 与关闭后模型看不到该工具）、**真实必应 + 公网读取 4 / 4**、**可见窗口浏览器 5 / 5**。截图未采集；未验：真实模型端点与实时必应联调、Chrome 路径、点击 / 提交打开新标签页的自动切换、复杂站点交互（登录 / CAPTCHA / 单页应用）、release 安装包复测。
+
+## S14 界面补充：性能优化落地后的呈现约束（2026-12-21）
+
+> 实施与数据见 `docs/reports/perf-optimization-2026-12-21.md`，设计约束见 `docs/technical-design-v0.1.md` §21。本节不新增任何控件或令牌，只记录为性能而定的呈现约束；截图未采集。
+
+### S14.1 笔记列表（P3-B 虚拟化）
+
+- 列表超过 120 行时只挂载视口上下各多 10 行（行高固定 66 px = 64 px 行 + 2 px 间距，上下用占位块撑出完整滚动高度）；≤120 行时行为与之前完全相同。
+- 可见差异：无。行的内容、选中态、`今日` 标记、摘录单行截断都不变；虚拟模式下行的 `aria-posinset` / `aria-setsize` 仍描述完整列表，读屏与键盘语义不变。
+- 滚动与焦点：新查询回到列表顶部；保存 / 新建 / 删除导致的行数变化**不**重置滚动位置（长列表删除一篇后不跳回顶部）。方向键在列表内逐行移动焦点；越过已挂载窗口时先扩展窗口再聚焦，焦点行保持在视口内。
+- 搜索结果（通常远少于 120 行）不进入虚拟模式。
+
+### S14.2 笔记编辑器（P3-A）
+
+- 正文高度随内容原生变化（CSS `field-sizing: content`），不再由脚本在帧回调里测量 `scrollHeight`；不支持该属性的旧 WebView2 运行时回退到脚本测量。外观与最大宽度 / 内边距不变；超过一屏仍由编辑器所在列滚动。
+- 输入到绘制（10 万字笔记）p95 由 125–171 ms 降到 41–48 ms；约 5k 字普通笔记 34 ms（≈两帧下限）。
+
+### S14.3 字体交付（根因修复）
+
+- 中文字体由 65 个 unicode-range 切片改为单个 `NotoSansSC-common.woff2`（码点集合、字形、排版完全相同；不再按需分片加载）。原因与实验数据见技术方案 §21.3。
+- 可见差异：无（同一字体、同一码点集合；生僻字仍由 `"Microsoft YaHei UI"` 兜底）。历史版本列表出现由「被长布局阻塞到 ~950 ms」降到约 10 ms，9 万字完整预览绘制 85–124 ms；10 万字笔记首次打开由 148 ms 降到 51–62 ms。
+
+### S14.4 验收记录
+
+**性能优化验收（2026-12-21）**：见 `docs/reports/perf-optimization-2026-12-21.md`——release 应用（WebView2 CDP，10k 任务 / 1k 笔记）全部性能预算达标；笔记列表虚拟化脚本化走查 **9 / 9**；自动化门见该报告 §7。未验：不支持 `field-sizing` 的旧 WebView2 运行时、真实模型长输出下的流式负载、release 安装包复测（随 v0.2.3 发布验证）。

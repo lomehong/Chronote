@@ -1,9 +1,13 @@
 //! 数据库连接与 PRAGMA（技术方案 2.1、5.6-2）。
 
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+
+use chronote_core::note::NoteRevisionSummary;
 
 use crate::error::StorageError;
 use crate::schema;
@@ -12,6 +16,12 @@ use crate::schema;
 pub struct Db {
     pub(crate) conn: Connection,
     path: Option<PathBuf>,
+    /// 笔记正文摘录的派生缓存（`note_id → excerpt`，规则仍由 core `excerpt_of` 决定）。
+    /// 只缓存短摘录，不缓存正文；写事务提交后更新/失效，完整恢复时清空。
+    pub(crate) note_excerpts: RefCell<HashMap<String, String>>,
+    /// 历史版本摘要缓存（`revision_id → 摘要`，最多 1000 条 LRU）；不缓存历史正文。
+    pub(crate) revision_summaries: RefCell<HashMap<String, NoteRevisionSummary>>,
+    pub(crate) revision_summary_order: RefCell<VecDeque<String>>,
 }
 
 impl Db {
@@ -44,6 +54,9 @@ impl Db {
         Ok(Db {
             conn,
             path: Some(path.to_path_buf()),
+            note_excerpts: RefCell::new(HashMap::new()),
+            revision_summaries: RefCell::new(HashMap::new()),
+            revision_summary_order: RefCell::new(VecDeque::new()),
         })
     }
 
@@ -51,7 +64,13 @@ impl Db {
     pub fn open_in_memory() -> Result<Db, StorageError> {
         let mut conn = Connection::open_in_memory()?;
         configure(&mut conn, false)?;
-        Ok(Db { conn, path: None })
+        Ok(Db {
+            conn,
+            path: None,
+            note_excerpts: RefCell::new(HashMap::new()),
+            revision_summaries: RefCell::new(HashMap::new()),
+            revision_summary_order: RefCell::new(VecDeque::new()),
+        })
     }
 
     pub fn path(&self) -> Option<&Path> {

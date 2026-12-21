@@ -48,6 +48,8 @@ import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
 import { NoteHistoryBody, type NoteHistorySelection } from "../notes/NoteHistory.tsx";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
+import { reuseNoteRows } from "../notes/listRows.ts";
+import { NoteSearchScheduler } from "../notes/searchScheduler.ts";
 import { PlanPage, type PlanViewMode } from "../plan/PlanPage.tsx";
 import { TaskDetail } from "../tasks/TaskDetail.tsx";
 import { TasksPage } from "../tasks/TasksPage.tsx";
@@ -143,6 +145,9 @@ export function App() {
   // 笔记会话以 ref 为同步真相（保存状态机在 await 之间读写），同时镜像到 state 供渲染。
   const noteRef = useRef<NoteSessionView>(EMPTY_NOTE_SESSION);
   const notesQueryRef = useRef("");
+  const notesComposingRef = useRef(false);
+  const runNotesSearchRef = useRef<(query: string) => Promise<void>>(async () => {});
+  const notesSearchSchedulerRef = useRef<NoteSearchScheduler | null>(null);
   const noteTimerRef = useRef<number | null>(null);
   const noteVerRef = useRef(0);
   const noteLoadSeqRef = useRef(0);
@@ -935,7 +940,9 @@ export function App() {
     const seq = ++notesSeqRef.current;
     try {
       const v = await ipc.viewNotes();
-      if (seq === notesSeqRef.current) setNotesView(v);
+      if (seq === notesSeqRef.current) {
+        setNotesView((prev) => ({ rows: reuseNoteRows(prev?.rows ?? [], v.rows) }));
+      }
     } catch (e) {
       if (seq === notesSeqRef.current) showError("读取笔记列表失败", toIpcError(e).message);
     }
@@ -952,24 +959,55 @@ export function App() {
   };
 
   /** 列表刷新：默认按核心顺序的未删除笔记；有搜索条件时刷新搜索结果（不改变查询）。 */
+  runNotesSearchRef.current = runNotesSearch;
+  if (!notesSearchSchedulerRef.current) {
+    notesSearchSchedulerRef.current = new NoteSearchScheduler(
+      (query) => runNotesSearchRef.current(query),
+    );
+  }
+
+  useEffect(() => {
+    if (page !== "notes") {
+      notesSearchSchedulerRef.current?.cancel();
+      notesSeqRef.current += 1;
+    }
+  }, [page]);
+
   const refreshNotes = async (): Promise<void> => {
     const q = notesQueryRef.current;
+    const scheduler = notesSearchSchedulerRef.current;
     if (q.trim() === "") {
+      scheduler?.cancel();
       setNoteHits(null);
       await loadNotesDefault();
     } else {
-      await runNotesSearch(q);
+      await scheduler?.runNow(q);
     }
   };
 
   const applyNotesQuery = (value: string): void => {
     notesQueryRef.current = value;
     setNotesQuery(value);
+    // 立即让旧响应失效；新查询由调度器防抖 / 排队。
+    notesSeqRef.current += 1;
+    const scheduler = notesSearchSchedulerRef.current;
     if (value.trim() === "") {
+      scheduler?.cancel();
       setNoteHits(null);
+      if (!notesComposingRef.current) void loadNotesDefault();
+    } else if (!notesComposingRef.current) {
+      scheduler?.schedule(value);
+    }
+  };
+
+  const setNotesComposing = (composing: boolean): void => {
+    notesComposingRef.current = composing;
+    if (composing) return;
+    const q = notesQueryRef.current;
+    if (q.trim() === "") {
       void loadNotesDefault();
     } else {
-      void runNotesSearch(value);
+      void notesSearchSchedulerRef.current?.runNow(q);
     }
   };
 
@@ -2831,6 +2869,7 @@ export function App() {
         links={noteLinksView}
         onCloseNotice={closeNotice}
         onQueryChange={applyNotesQuery}
+        onCompositionChange={setNotesComposing}
         onClearSearch={clearNotesSearch}
         onNewNote={createNote}
         onSelectNote={selectNote}

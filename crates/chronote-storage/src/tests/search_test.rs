@@ -132,3 +132,25 @@ fn search_snippet_is_bounded_and_marks_truncation() {
     // 让 new_task_helper 不报未使用
     assert_eq!(new_task_helper("x").title, "x");
 }
+
+#[test]
+fn limited_search_matches_full_search_total_and_prefix() {
+    let mut t = TestDb::new();
+    for i in 0..5 {
+        t.db.create_note(&format!("关键字标题 {i}"), "关键字正文", NOW)
+            .unwrap();
+    }
+    let full = t.db.search_notes("关键字").unwrap();
+    assert_eq!(full.len(), 5);
+    for limit in [1usize, 3, 5, 100] {
+        let (total, shown) = t.db.search_notes_limited("关键字", limit).unwrap();
+        assert_eq!(total, 5, "total 与全量搜索一致");
+        assert_eq!(shown.len(), limit.min(5));
+        for (limited, full_hit) in shown.iter().zip(full.iter()) {
+            assert_eq!(limited.note.id, full_hit.note.id);
+            assert_eq!(limited.snippet, full_hit.snippet);
+        }
+    }
+    let (empty_total, empty) = t.db.search_notes_limited("   ", 10).unwrap();
+    assert_eq!((empty_total, empty.len()), (0, 0));
+}

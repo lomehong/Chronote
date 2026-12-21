@@ -201,6 +201,8 @@ impl Db {
             }
             Ok(())
         })?;
+        self.clear_note_excerpt_cache();
+        self.clear_revision_summary_cache();
 
         Ok(SeedReport {
             tasks: task_count,

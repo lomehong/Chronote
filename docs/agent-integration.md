@@ -64,6 +64,7 @@
 - 模型配置（提供方 / Base URL / 模型 / API Key）由应用壳通过子进程环境变量传入；OpenAI 兼容提供方固定走 `/chat/completions`（不默认切 Responses API），Anthropic 走 `/messages` 并在自定义模型上设置 `max_tokens = 4096`。
 - 工具清单由应用壳 `GET /tools` 提供（按联网 / 浏览器开关过滤后的 `visible_tool_defs`），助手进程动态注册成 rig 工具；每次工具执行 `POST /tool` 回到应用壳 `tools::execute_tool(..., "assistant")`，因此 33 个工具的校验、SQLite 事务、快照刷新、联网守卫与高风险确认卡片语义与 S9 完全一致。S12 新增 3 个笔记历史版本工具（25 个），S13 新增 2 个联网工具与 6 个浏览器工具（33 个）。
 - 流式文字与活动事件由助手进程 `POST /event` 回应用壳网关，再转为 Tauri 事件 `agent-activity` / `agent-stream` 给前端；前端仍然零网络。
+- 流式增量合并（2026-12-21 性能优化）：助手进程的 `EventSink` 把文字增量按 30 ms / 8 KiB 合并后再 `POST /event`（活动 / 工具事件作为屏障，先冲刷文字；断开时冲刷）；`AgentPage` 把增量写入缓冲、每帧最多提交一次 React 状态。`agent-stream` 事件的形状不变，用户看到的仍是逐段出现的文字。**未实现**（证据门控，未观测到对应问题）：`turn_id` / `segment_id` / 递增 `seq` 的迟到片段校验、有界事件缓冲与降级标记、网关 `/event` 有限处理通道；触发条件见 `docs/reports/perf-optimization-2026-12-21.md` §6。
 - 助手进程日志：`<数据目录>/agent/agent.log`；rig 会话与 scratch：`<数据目录>/agent/sessions/`、`<数据目录>/agent/rig/`；助手浏览器专用配置：`<数据目录>/agent/browser-profile/`。清空对话会停进程并删除 `<数据目录>/agent/sessions/`（日志与浏览器配置保留）。
 
 ### 与模型共享的数据

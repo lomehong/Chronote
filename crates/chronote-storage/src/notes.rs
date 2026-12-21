@@ -6,6 +6,8 @@ use chronote_core::ids::new_id;
 use chronote_core::limits::NOTE_REVISIONS_MAX;
 use chronote_core::note::{Note, NoteRevision, NoteRevisionSummary, NoteSummary};
 use chronote_core::trash;
+use std::collections::{HashMap, HashSet};
+
 use chronote_core::views::notes::excerpt_of;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -114,9 +116,12 @@ pub(crate) fn insert_note_revision(
 }
 
 /// 把「保存前的那一版」记入历史并淘汰超出上限的旧版本；空白初始内容不记。
-fn record_previous_revision(conn: &Connection, previous: &Note) -> Result<(), StorageError> {
+fn record_previous_revision(
+    conn: &Connection,
+    previous: &Note,
+) -> Result<Option<NoteRevisionSummary>, StorageError> {
     if previous.title.trim().is_empty() && previous.body.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let revision = NoteRevision {
         id: new_id(),
@@ -125,6 +130,7 @@ fn record_previous_revision(conn: &Connection, previous: &Note) -> Result<(), St
         body: previous.body.clone(),
         created_at: previous.updated_at.clone(),
     };
+    let summary = summary_of_revision(revision.clone());
     insert_note_revision(conn, &revision)?;
     conn.execute(
         "DELETE FROM note_revisions WHERE note_id = ?1 AND id NOT IN ( \
@@ -132,7 +138,7 @@ fn record_previous_revision(conn: &Connection, previous: &Note) -> Result<(), St
            ORDER BY created_at DESC, id DESC LIMIT ?2)",
         params![previous.id.as_str(), NOTE_REVISIONS_MAX as i64],
     )?;
-    Ok(())
+    Ok(Some(summary))
 }
 
 fn summary_of_revision(revision: NoteRevision) -> NoteRevisionSummary {
@@ -165,8 +171,10 @@ impl Db {
         let note = Note::new(new_id(), title, body, now)?;
         in_tx(&mut self.conn, |tx| {
             insert_note_row(tx, &note)?;
-            Ok(note)
-        })
+            Ok(())
+        })?;
+        self.cache_note_excerpt(&note.id, &note.body);
+        Ok(note)
     }
 
     /// 读取笔记全文（含正文）；不存在返回 `None`。
@@ -193,12 +201,13 @@ impl Db {
                 changed: false,
             });
         }
-        in_tx(&mut self.conn, |tx| {
+        let (outcome, revision_summary) = in_tx(&mut self.conn, |tx| {
             let mut current = require_live_note(tx, id)?;
             let previous = current.clone();
             let changed = current.edit(title, body, now)?;
+            let mut revision_summary = None;
             if changed {
-                record_previous_revision(tx, &previous)?;
+                revision_summary = record_previous_revision(tx, &previous)?;
                 tx.execute(
                     "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
                     params![
@@ -209,11 +218,21 @@ impl Db {
                     ],
                 )?;
             }
-            Ok(NoteSaveOutcome {
-                note: current,
-                changed,
-            })
-        })
+            Ok((
+                NoteSaveOutcome {
+                    note: current,
+                    changed,
+                },
+                revision_summary,
+            ))
+        })?;
+        if outcome.changed {
+            self.cache_note_excerpt(id, &outcome.note.body);
+        }
+        if let Some(summary) = revision_summary {
+            self.cache_revision_summary(summary);
+        }
+        Ok(outcome)
     }
 
     /// 某篇未在回收站笔记的历史版本摘要（按创建时间倒序，同时间按 id 倒序）；不含正文。
@@ -222,16 +241,120 @@ impl Db {
         note_id: &str,
     ) -> Result<Vec<NoteRevisionSummary>, StorageError> {
         require_live_note(&self.conn, note_id)?;
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {NOTE_REVISION_COLS} FROM note_revisions \
-             WHERE note_id = ?1 ORDER BY created_at DESC, id DESC"
-        ))?;
-        let mapped = stmt.query_map([note_id], note_revision_from_row)?;
-        let mut out = Vec::new();
-        for row in mapped {
-            out.push(summary_of_revision(row?));
+        let ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id FROM note_revisions WHERE note_id = ?1 \
+                 ORDER BY created_at DESC, id DESC",
+            )?;
+            let rows = stmt.query_map([note_id], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        let mut summaries: HashMap<String, NoteRevisionSummary> = HashMap::new();
+        let mut missing: Vec<String> = Vec::new();
+        let mut cached_ids: Vec<String> = Vec::new();
+        match self.revision_summaries.try_borrow() {
+            Ok(cache) => {
+                for id in &ids {
+                    if let Some(summary) = cache.get(id) {
+                        summaries.insert(id.clone(), summary.clone());
+                        cached_ids.push(id.clone());
+                    } else {
+                        missing.push(id.clone());
+                    }
+                }
+            }
+            Err(_) => missing.extend(ids.iter().cloned()),
         }
-        Ok(out)
+        for id in &cached_ids {
+            self.touch_revision_summary(id);
+        }
+        for chunk in missing.chunks(400) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, note_id, title, body, created_at FROM note_revisions \
+                 WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter()))?;
+            while let Some(row) = rows.next()? {
+                let revision = note_revision_from_row(row)?;
+                let id = revision.id.clone();
+                let summary = summary_of_revision(revision);
+                summaries.insert(id.clone(), summary.clone());
+                self.cache_revision_summary(summary);
+            }
+        }
+        let live_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        if let Ok(mut cache) = self.revision_summaries.try_borrow_mut() {
+            cache
+                .retain(|id, summary| summary.note_id != note_id || live_ids.contains(id.as_str()));
+        }
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| summaries.remove(&id))
+            .collect())
+    }
+
+    /// 历史摘要缓存上限：20 篇 × 50 版。
+    const REVISION_SUMMARY_CACHE_MAX: usize = 1_000;
+
+    pub(crate) fn cache_revision_summary(&self, summary: NoteRevisionSummary) {
+        let id = summary.id.clone();
+        if let Ok(mut cache) = self.revision_summaries.try_borrow_mut() {
+            let inserted = cache.insert(id.clone(), summary).is_none();
+            if let Ok(mut order) = self.revision_summary_order.try_borrow_mut() {
+                if inserted {
+                    order.push_back(id);
+                } else if let Some(pos) = order.iter().position(|x| x == &id) {
+                    if let Some(moved) = order.remove(pos) {
+                        order.push_back(moved);
+                    }
+                }
+                while cache.len() > Self::REVISION_SUMMARY_CACHE_MAX {
+                    match order.pop_front() {
+                        Some(old) => {
+                            cache.remove(&old);
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    }
+
+    fn touch_revision_summary(&self, id: &str) {
+        if let Ok(mut order) = self.revision_summary_order.try_borrow_mut() {
+            if let Some(pos) = order.iter().position(|x| x == id) {
+                if let Some(moved) = order.remove(pos) {
+                    order.push_back(moved);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn remove_note_revision_summaries(&self, note_id: &str) {
+        if let Ok(mut cache) = self.revision_summaries.try_borrow_mut() {
+            cache.retain(|_, summary| summary.note_id != note_id);
+            if let Ok(mut order) = self.revision_summary_order.try_borrow_mut() {
+                let keys: Vec<String> = cache.keys().cloned().collect();
+                *order = keys.into();
+            }
+        }
+    }
+
+    pub(crate) fn clear_revision_summary_cache(&self) {
+        if let Ok(mut cache) = self.revision_summaries.try_borrow_mut() {
+            cache.clear();
+        }
+        if let Ok(mut order) = self.revision_summary_order.try_borrow_mut() {
+            order.clear();
+        }
     }
 
     /// 读取某个历史版本全文（笔记须未在回收站）；不存在返回 `NotFound`。
@@ -261,15 +384,16 @@ impl Db {
                 changed: false,
             });
         }
-        in_tx(&mut self.conn, |tx| {
+        let (outcome, revision_summary) = in_tx(&mut self.conn, |tx| {
             let current = require_live_note(tx, note_id)?;
             let revision =
                 find_note_revision(tx, note_id, revision_id)?.ok_or(StorageError::NotFound)?;
             let previous = current.clone();
             let mut updated = current;
             let changed = updated.edit(&revision.title, &revision.body, now)?;
+            let mut revision_summary = None;
             if changed {
-                record_previous_revision(tx, &previous)?;
+                revision_summary = record_previous_revision(tx, &previous)?;
                 tx.execute(
                     "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
                     params![
@@ -280,11 +404,21 @@ impl Db {
                     ],
                 )?;
             }
-            Ok(NoteSaveOutcome {
-                note: updated,
-                changed,
-            })
-        })
+            Ok((
+                NoteSaveOutcome {
+                    note: updated,
+                    changed,
+                },
+                revision_summary,
+            ))
+        })?;
+        if outcome.changed {
+            self.cache_note_excerpt(note_id, &outcome.note.body);
+        }
+        if let Some(summary) = revision_summary {
+            self.cache_revision_summary(summary);
+        }
+        Ok(outcome)
     }
 
     /// 全部笔记摘要（含回收站），按更新时间倒序；笔记列表用。
@@ -302,17 +436,77 @@ impl Db {
 
     /// 全部笔记的正文摘录（id → 摘录，规则见 core `views::notes::excerpt_of`）。
     /// 正文不入快照：只供笔记列表按核心顺序拼装展示；本身不做过滤与排序（口径在 core）。
+    /// 暖缓存只读取缺失项的正文；永久删除的缓存项在读取时清理。
     pub fn list_note_excerpts(&self) -> Result<Vec<(String, String)>, StorageError> {
-        let mut stmt = self.conn.prepare("SELECT id, body FROM notes")?;
-        let mapped = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut out = Vec::new();
-        for row in mapped {
-            let (id, body) = row?;
-            out.push((id, excerpt_of(&body)));
+        let ids: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT id FROM notes")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        let mut excerpts: HashMap<String, String> = HashMap::new();
+        let mut missing: Vec<String> = Vec::new();
+        match self.note_excerpts.try_borrow() {
+            Ok(cache) => {
+                for id in &ids {
+                    if let Some(excerpt) = cache.get(id) {
+                        excerpts.insert(id.clone(), excerpt.clone());
+                    } else {
+                        missing.push(id.clone());
+                    }
+                }
+            }
+            Err(_) => missing.extend(ids.iter().cloned()),
         }
-        Ok(out)
+        for chunk in missing.chunks(400) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!("SELECT id, body FROM notes WHERE id IN ({placeholders})");
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter()))?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let body: String = row.get(1)?;
+                let excerpt = excerpt_of(&body);
+                excerpts.insert(id.clone(), excerpt.clone());
+                if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
+                    cache.insert(id, excerpt);
+                }
+            }
+        }
+        let live_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
+            cache.retain(|id, _| live_ids.contains(id.as_str()));
+        }
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| excerpts.remove(&id).map(|excerpt| (id, excerpt)))
+            .collect())
+    }
+
+    /// 写路径提交后更新单篇笔记的摘录缓存（规则仍由 core 决定）。
+    pub(crate) fn cache_note_excerpt(&self, id: &str, body: &str) {
+        if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
+            cache.insert(id.to_string(), excerpt_of(body));
+        }
+    }
+
+    /// 永久删除笔记后移除其摘录缓存。
+    pub(crate) fn remove_note_excerpt(&self, id: &str) {
+        if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
+            cache.remove(id);
+        }
+    }
+
+    /// 完整恢复 / 重新种子后清空摘录缓存，下一次列表冷读重建。
+    pub(crate) fn clear_note_excerpt_cache(&self) {
+        if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
+            cache.clear();
+        }
     }
 
     /// 移入回收站：只写 `deleted_at`，不动 `updated_at`、不动关系。
@@ -352,7 +546,10 @@ impl Db {
                 return Err(StorageError::NotFound);
             }
             Ok(())
-        })
+        })?;
+        self.remove_note_excerpt(id);
+        self.remove_note_revision_summaries(id);
+        Ok(())
     }
 }
 

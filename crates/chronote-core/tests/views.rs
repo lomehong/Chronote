@@ -779,6 +779,17 @@ fn excerpt_collapses_whitespace_and_truncates_by_scalars() {
     // 增补平面字符按 1 个标量计
     let emoji = "😀".repeat(NOTE_EXCERPT_MAX + 1);
     assert_eq!(excerpt_of(&emoji).chars().count(), NOTE_EXCERPT_MAX + 1);
+    // 40 个标量后只有空白：不截断；空白后再有内容：截断
+    let exact_then_space = format!("{exact}   \n\t");
+    assert_eq!(excerpt_of(&exact_then_space), exact);
+    let exact_then_more = format!("{exact}   尾");
+    assert_eq!(
+        excerpt_of(&exact_then_more).chars().count(),
+        NOTE_EXCERPT_MAX + 1
+    );
+    // 超长空白段不应导致额外输出
+    let long_blank = format!("开头{}结尾", " ".repeat(10_000));
+    assert_eq!(excerpt_of(&long_blank), "开头 结尾");
 }
 
 // ---------- 关联区（4.8、AC-20、AC-21、AC-28） ----------

@@ -6,9 +6,12 @@ export const NOTE_BODY_MAX = 100_000;
 
 export type NoteSaveState = "saved" | "dirty" | "saving" | "failed";
 
-/** 按 Unicode 标量计数（与 Rust `chars().count()` 一致；增补平面字符算 1 个）。 */
+/** 按 Unicode 标量计数（与 Rust `chars().count()` 一致；增补平面字符算 1 个）。
+ * 直接遍历，不为整篇正文分配字符数组（P3）。 */
 export function charCount(text: string): number {
-  return Array.from(text).length;
+  let count = 0;
+  for (const _char of text) count += 1;
+  return count;
 }
 
 /** 本地上限提示：正文优先于标题；空串表示未超限。口径与后端校验一致（标题去首尾空白后计）。 */

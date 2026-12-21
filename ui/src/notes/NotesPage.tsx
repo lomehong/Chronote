@@ -1,7 +1,7 @@
 // 笔记页（P-04，ui-design v0.3 §7.4）：三栏 = 侧栏 | 笔记列表 280 | 编辑器（占满余宽）。
 // 列表、搜索、保存状态机、离开保护与关联操作由 App 编排；这里只负责呈现与输入。
 
-import { memo, useEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { NoteLinksView, NoteSearchHit, NotesView, Task } from "../shared/contract.ts";
 import { autoGrow } from "../shared/dom.ts";
 import { localDateOf, relDay } from "../shared/format.ts";
@@ -9,6 +9,9 @@ import { Icon } from "../shared/icons.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { charCount, saveStatusInfo, type NoteSaveState } from "./autosave.ts";
+
+/** WebView2（Chromium 123+）支持 CSS `field-sizing: content`：textarea 高度随内容原生变化，不再用脚本测量。 */
+const NATIVE_FIELD_SIZING = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
 
 /** 当前选中笔记的编辑会话（草稿 + 保存状态 + 预览缓存）。 */
 export interface NoteSessionView {
@@ -61,6 +64,7 @@ export interface NotesPageProps {
   links: NoteLinksView | null;
   onCloseNotice: () => void;
   onQueryChange: (q: string) => void;
+  onCompositionChange: (composing: boolean) => void;
   onClearSearch: () => void;
   onNewNote: () => void;
   onSelectNote: (id: string) => void;
@@ -93,30 +97,21 @@ interface ListRow {
 }
 
 /** ↑ / ↓ 在同一列表的笔记行之间移动焦点（不选中；Enter 才打开）。 */
-function moveNoteFocus(e: KeyboardEvent<HTMLButtonElement>): void {
-  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const list = e.currentTarget.parentElement;
-  if (!list) return;
-  const items = Array.from(list.querySelectorAll<HTMLElement>(":scope > .note-item"));
-  const index = items.indexOf(e.currentTarget);
-  const next = items[index + (e.key === "ArrowDown" ? 1 : -1)];
-  if (next) {
-    e.preventDefault();
-    next.focus();
-  }
-}
-
 /** 笔记列表的一行：memo 化，选中 / 输入 / 自动保存时不重渲染上千行无关笔记。 */
 const NoteListItem = memo(
   function NoteListItem({
     row,
     selected,
     today,
+    index,
+    total,
     onSelect,
   }: {
     row: ListRow;
     selected: boolean;
     today: string;
+    index: number;
+    total: number;
     onSelect: (id: string) => void;
   }) {
     const untitled = row.title.trim() === "";
@@ -125,9 +120,11 @@ const NoteListItem = memo(
         type="button"
         className={untitled ? "note-item is-untitled" : "note-item"}
         data-note-id={row.id}
+        data-note-index={index}
         aria-current={selected ? "true" : undefined}
+        aria-posinset={index + 1}
+        aria-setsize={total}
         onClick={() => onSelect(row.id)}
-        onKeyDown={moveNoteFocus}
       >
         <span className="note-item-title">{untitled ? "未命名笔记" : row.title}</span>
         <span className="note-item-meta">{row.meta}</span>
@@ -135,7 +132,12 @@ const NoteListItem = memo(
       </button>
     );
   },
-  (prev, next) => prev.row === next.row && prev.selected === next.selected && prev.today === next.today,
+  (prev, next) =>
+    prev.row === next.row &&
+    prev.selected === next.selected &&
+    prev.today === next.today &&
+    prev.index === next.index &&
+    prev.total === next.total,
 );
 
 export function NotesPage(props: NotesPageProps) {
@@ -143,11 +145,14 @@ export function NotesPage(props: NotesPageProps) {
   const searching = props.query.trim() !== "";
   const note = session.id && session.loaded ? session : null;
   const bodyRef = useRef<HTMLTextAreaElement>(null);
-
   // 编辑模式下正文随内容增高（超过一屏由 .note-body 滚动）。
+  // 支持 field-sizing 的 WebView2 由 CSS 原生自适应高度：每次输入只做一次布局；
+  // 旧运行时回退到 rAF 里量 scrollHeight（强制同步布局，每帧最多测量一次）。
   useEffect(() => {
-    if (session.mode === "edit") autoGrow(bodyRef.current);
-  }, [session.id, session.mode, session.body]);
+    if (session.mode !== "edit" || NATIVE_FIELD_SIZING) return;
+    const raf = requestAnimationFrame(() => autoGrow(bodyRef.current));
+    return () => cancelAnimationFrame(raf);
+  }, [session.mode, session.body]);
 
   const rows: ListRow[] | null = useMemo(
     () =>
@@ -171,14 +176,91 @@ export function NotesPage(props: NotesPageProps) {
     [searching, props.hits, props.view],
   );
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowCount = rows?.length ?? 0;
+  const virtual = rowCount > 120;
+  const [range, setRange] = useState({ start: 0, end: Math.min(rowCount, 40) });
+
+  // 新查询回到列表顶部并重置窗口；行数变化（保存 / 新建 / 删除）不重置，避免长列表跳动。
+  // 滚动时只挂载视口附近行（P3-B）。
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = 0;
+    setRange({ start: 0, end: Math.min(rowCount, 40) });
+  }, [props.query]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !virtual) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const first = Math.max(0, Math.floor(el.scrollTop / 66) - 10);
+      const last = Math.min(rowCount, Math.ceil((el.scrollTop + el.clientHeight) / 66) + 10);
+      setRange((prev) =>
+        prev.start === first && prev.end === last ? prev : { start: first, end: last },
+      );
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    update();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onScroll) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [virtual, rowCount]);
+
+  const onListKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" || !rows) return;
+    const item = (e.target as HTMLElement).closest<HTMLElement>(".note-item");
+    if (!item) return;
+    const index = Number(item.dataset.noteIndex);
+    const next = index + (e.key === "ArrowDown" ? 1 : -1);
+    if (next < 0 || next >= rows.length) return;
+    e.preventDefault();
+    const el = listRef.current;
+    if (el) {
+      const top = next * 66;
+      if (top < el.scrollTop || top + 66 > el.scrollTop + el.clientHeight) {
+        el.scrollTop = Math.max(0, top - Math.floor(el.clientHeight / 2));
+      }
+    }
+    const focus = () =>
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-note-index="${next}"]`)
+        ?.focus();
+    const target = listRef.current?.querySelector<HTMLElement>(
+      `[data-note-index="${next}"]`,
+    );
+    if (target) {
+      target.focus();
+    } else {
+      setRange({
+        start: Math.max(0, next - 10),
+        end: Math.min(rows.length, next + 20),
+      });
+      requestAnimationFrame(focus);
+    }
+  };
+
+
   let listBody: ReactNode = null;
   if (rows && rows.length > 0) {
-    listBody = rows.map((row) => (
+    const visible = virtual ? rows.slice(range.start, range.end) : rows;
+    const startIndex = virtual ? range.start : 0;
+    listBody = visible.map((row, i) => (
       <NoteListItem
         key={row.id}
         row={row}
         selected={session.id === row.id}
         today={props.today}
+        index={startIndex + i}
+        total={rows.length}
         onSelect={props.onSelectNote}
       />
     ));
@@ -213,7 +295,10 @@ export function NotesPage(props: NotesPageProps) {
   }
 
   const status = saveStatusInfo(session.save, session.limit !== "");
-  const countText = charCount(session.body).toLocaleString("zh-CN");
+  const countText = useMemo(
+    () => charCount(session.body).toLocaleString("zh-CN"),
+    [session.body],
+  );
   const linkedTasks = props.links?.tasks ?? [];
   const hiddenTasks = props.links?.hidden_tasks ?? 0;
 
@@ -244,6 +329,8 @@ export function NotesPage(props: NotesPageProps) {
                 autoComplete="off"
                 value={props.query}
                 onChange={(e) => props.onQueryChange(e.target.value)}
+                onCompositionStart={() => props.onCompositionChange(true)}
+                onCompositionEnd={() => props.onCompositionChange(false)}
               />
               <button
                 type="button"
@@ -257,8 +344,16 @@ export function NotesPage(props: NotesPageProps) {
               </button>
             </span>
           </div>
-          <div className="notes-list" id="notes-list" aria-label="笔记列表">
+          <div
+            ref={listRef}
+            className={virtual ? "notes-list is-virtual" : "notes-list"}
+            id="notes-list"
+            aria-label="笔记列表"
+            onKeyDown={onListKeyDown}
+          >
+            {virtual ? <div className="note-list-spacer" style={{ height: range.start * 66 }} aria-hidden="true" /> : null}
             {listBody}
+            {virtual ? <div className="note-list-spacer" style={{ height: (rowCount - range.end) * 66 }} aria-hidden="true" /> : null}
           </div>
         </div>
 

@@ -248,3 +248,31 @@ INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at)
     };
     assert!(err.to_string().contains("不支持的数据库版本：3"), "{err}");
 }
+
+#[test]
+fn revision_summary_cache_warms_and_invalidates() {
+    let mut t = TestDb::new();
+    let note = t.db.create_note("标题", "v0", NOW).unwrap();
+    t.db.update_note(&note.id, "标题", "v1", LATER).unwrap();
+    t.db.update_note(&note.id, "标题", "v2", LATER2).unwrap();
+    let cold = t.db.list_note_revisions(&note.id).unwrap();
+    assert_eq!(cold.len(), 2);
+    assert_eq!(t.db.revision_summaries.borrow().len(), 2);
+    let warm = t.db.list_note_revisions(&note.id).unwrap();
+    assert_eq!(cold, warm);
+    assert_eq!(t.db.revision_summaries.borrow().len(), 2);
+
+    // 历史恢复会新增一条摘要
+    let first = cold[0].id.clone();
+    t.db.restore_note_revision(&note.id, &first, "2026-12-21T00:00:00.000Z")
+        .unwrap();
+    let after_restore = t.db.list_note_revisions(&note.id).unwrap();
+    assert_eq!(after_restore.len(), 3);
+    assert_eq!(t.db.revision_summaries.borrow().len(), 3);
+
+    // 永久删除笔记后清掉该笔记的摘要
+    t.db.trash_note(&note.id, "2026-12-21T01:00:00.000Z")
+        .unwrap();
+    t.db.purge_note(&note.id).unwrap();
+    assert!(t.db.revision_summaries.borrow().is_empty());
+}

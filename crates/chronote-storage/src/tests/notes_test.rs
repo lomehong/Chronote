@@ -173,3 +173,50 @@ fn list_note_excerpts_returns_flattened_body_preview_per_note() {
         ]
     );
 }
+
+#[test]
+fn note_excerpt_cache_updates_on_save_and_clears_on_restore() {
+    let mut t = TestDb::new();
+    let a = t.db.create_note("A", "旧正文", NOW).unwrap();
+    let b = t.db.create_note("B", "另一篇", NOW).unwrap();
+
+    // 冷读填充缓存；暖读仍返回全部笔记
+    let first = t.db.list_note_excerpts().unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(t.db.note_excerpts.borrow().len(), 2);
+
+    // 保存后只更新对应缓存项，列表反映新正文
+    t.db.update_note(&a.id, "A", "新正文", LATER).unwrap();
+    let after_save = t.db.list_note_excerpts().unwrap();
+    let a_excerpt = after_save
+        .iter()
+        .find(|(id, _)| id == &a.id)
+        .map(|(_, excerpt)| excerpt.as_str())
+        .unwrap();
+    assert_eq!(a_excerpt, "新正文");
+    assert_eq!(t.db.note_excerpts.borrow().len(), 2);
+
+    // 备份包含 A/B；备份后再永久删除 B
+    let backup = t.tmp.dir().join("cache-backup.json");
+    t.db.create_backup(&backup, LATER, "0.2.2").unwrap();
+    t.db.trash_note(&b.id, LATER).unwrap();
+    t.db.purge_note(&b.id).unwrap();
+    let after_purge = t.db.list_note_excerpts().unwrap();
+    assert_eq!(after_purge.len(), 1);
+    assert_eq!(t.db.note_excerpts.borrow().len(), 1);
+
+    // 完整恢复替换笔记后清空缓存，下一次读取按备份内容重建（B 回来）
+    t.db.update_note(&a.id, "A", "恢复前正文", LATER2).unwrap();
+    t.db.restore_backup(&backup, None, LATER2, "0.2.2").unwrap();
+    assert!(t.db.note_excerpts.borrow().is_empty());
+    let restored = t.db.list_note_excerpts().unwrap();
+    assert_eq!(restored.len(), 2);
+    assert_eq!(
+        restored
+            .iter()
+            .find(|(id, _)| id == &a.id)
+            .map(|(_, excerpt)| excerpt.as_str())
+            .unwrap(),
+        "新正文"
+    );
+}

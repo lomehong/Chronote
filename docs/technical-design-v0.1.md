@@ -1,6 +1,6 @@
 ---
 title: 时简 Chronote 技术方案
-status: v0.1（2026-12-19，首版评审稿；选型已由所有者确认“Tauri 2 + React 19 + TS”；界面设计已改为 macOS 风格，见 docs/ui-design-v0.3.md；S0 已落地，验收见 docs/reports/S0-foundation.md；S1 已落地，验收见 docs/reports/S1-tasks-today.md；S2 已落地，验收见 docs/reports/S2-plan.md；S3 已落地，验收见 docs/reports/S3-notes.md；S4 已落地，验收见 docs/reports/S4-links.md；S5 已落地，验收见 docs/reports/S5-review.md；S6 已落地，验收见 docs/reports/S6-trash-settings.md；S7 已落地，验收见 docs/reports/S7-backup-restore.md；S8 已落地，验收见 docs/reports/S8-polish-acceptance.md；S0～S8 全部切片已落地；S9 Agent 结合与体验增强已落地（2026-12-20，所有者批准的可选扩展，验收见 docs/reports/S9-agent-enhancements.md）；S10 在线升级已落地（2026-12-20，验收见 docs/reports/S10-online-update.md））
+status: v0.1（2026-12-19，首版评审稿；选型已由所有者确认“Tauri 2 + React 19 + TS”；界面设计已改为 macOS 风格，见 docs/ui-design-v0.3.md；S0 已落地，验收见 docs/reports/S0-foundation.md；S1 已落地，验收见 docs/reports/S1-tasks-today.md；S2 已落地，验收见 docs/reports/S2-plan.md；S3 已落地，验收见 docs/reports/S3-notes.md；S4 已落地，验收见 docs/reports/S4-links.md；S5 已落地，验收见 docs/reports/S5-review.md；S6 已落地，验收见 docs/reports/S6-trash-settings.md；S7 已落地，验收见 docs/reports/S7-backup-restore.md；S8 已落地，验收见 docs/reports/S8-polish-acceptance.md；S0～S8 全部切片已落地；S9 Agent 结合与体验增强已落地（2026-12-20，所有者批准的可选扩展，验收见 docs/reports/S9-agent-enhancements.md）；S10 在线升级已落地（2026-12-20，验收见 docs/reports/S10-online-update.md）；性能优化 P0～P6 已落地（2026-12-21，所有者批准，验收见 docs/reports/perf-optimization-2026-12-21.md））
 created: 2026-12-19
 parent: docs/product-design-v0.1.md
 related: docs/ui-design-v0.3.md、原型/chronote-主界面.html
@@ -1123,3 +1123,46 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
   - **Chrome CDP 兼容**：`browser_navigate` / `browser_snapshot` / `browser_close` 在 Chrome 上正常工作，可见窗口标题为 `新标签页测试首页 - Google Chrome` / `结果页 - Google Chrome`；设置视图 `browser_available` 显示「本机浏览器」（环境变量指定路径的显示名）。
   - **新标签页自动切换**：点击 `target="_blank"` 链接返回 `new_tab=true`，后续 `browser_snapshot` 已作用于新标签页（标题「第二页」、地址 `/page2`）；`browser_type(submit=true)` 提交 `target="_blank"` 表单同样返回 `new_tab=true` 并切换到「结果页」，正文含提交的关键词。
 - 结果：**13 / 13 断言通过**，0 未捕获异常 / `console.error`；详见 `docs/reports/S13-web-browser.md` §6。release 安装版（Actions 构建）未单独复测 Chrome 路径（同一份 `web.rs` 代码）。
+
+## 21. 性能优化 P0～P6（2026-12-21，所有者批准）
+
+方案见 `docs/performance-optimization-plan.md`（含 §15 评审修订）；实施记录、数据与未验项见 `docs/reports/perf-optimization-2026-12-21.md`。本节只记落地后的设计约束。
+
+### 21.1 存储层：派生缓存与一致性
+
+- `Db` 增加两个进程内派生缓存（`RefCell`，随 `Db` 生命周期，不落盘）：`note_excerpts`（`note_id → 摘录`）与 `revision_summaries`（`revision_id → 摘要`，1,000 条 LRU）。它们只是 `chronote-core` 投影函数结果的缓存：写路径（`create_note` / `update_note` / `restore_note_revision`）在事务提交后同步更新，`purge_note` 移除，`backup_restore` / `seed_perf_data` 清空；读路径只为缓存缺失的行查询正文。
+- 一致性：摘录 / 摘要随快照一起被读取，所以 `view_notes`、`list_notes`（Agent）持有 DB 锁直到快照读取完成；写路径仍是「DB 锁 → `BEGIN IMMEDIATE` → 提交 → 重建 / 替换快照」。缓存损坏的最坏结果是摘录短暂过期，下一次保存或恢复即自愈。
+- 空转检测：任务写方法新增 `TaskSaveOutcome { task, changed }`（`update_task_outcome` / `set_task_status_outcome` / `set_task_date_outcome` / `trash_task_outcome` / `restore_task_outcome`；旧方法委托并保持兼容）。应用壳与工具网关只在 `changed` 时重建快照并广播 `workspace-changed`；`link_task_note` 以 `LinkOutcome::Linked` 判断 dirty。
+
+### 21.2 查询：搜索请求整形
+
+- UI 搜索经 `NoteSearchScheduler`（150 ms 尾沿防抖、单在途、`runNow`、可取消）；`App.applyNotesQuery` 立即递增序号使旧响应失效；IME 组合期间不发起查询。语义不变：仍是全量 `LIKE` 搜索。
+- `note_search` / `note_preview` 命令为 `async + spawn_blocking`，SQL 与 Markdown 渲染不占主线程。
+- `search_notes_limited(query, limit)`：同一读事务返回准确 `total` 与至多 L 条片段，供 Agent `list_notes` 使用；UI 全量搜索不用它。
+
+### 21.3 前端：编辑、列表与流式
+
+- 笔记正文 `textarea` 用 CSS `field-sizing: content` 原生自适应高度（每次输入一次布局）；不支持时回退到 rAF 内量 `scrollHeight`。字符数 `useMemo`。
+- 笔记列表虚拟化：超过 120 行时只挂载视口 ± 10 行（行高 66 px，上下占位撑起滚动高度），`aria-posinset` / `aria-setsize` 保持完整列表语义；方向键越过已挂载窗口时先扩展窗口再聚焦。查询变化回到顶部，行数变化不重置滚动位置。默认列表按 `id + 展示字段` 复用未变的行对象（`notes/listRows.ts`）。
+- 助手流式：`chronote-agent` 的 `EventSink` 把文字增量按 30 ms / 8 KiB 合并，活动 / 工具事件作为屏障先冲刷；`AgentPage` 把增量写入 ref、每帧最多提交一次 React 状态。**未实现**（证据门控，未观测到对应问题）：`turn_id` / `segment_id` / 递增 `seq` 的迟到片段校验、有界事件缓冲与降级 UI 标记、网关 `/event` 有限处理通道。
+- **字体约束（最重要）**：`Noto Sans SC` 必须保持**单个字体文件**（`ui/public/fonts/NotoSansSC-common.woff2`，由 `scripts/gen-fonts-noto.py` 子集化），`@font-face` 不带 `unicode-range`。按字频切成多个 unicode-range 子集会让自然中文每隔几个字切换字体，Blink 行布局代价 ≈ 行数 × 字体运行段数，几万字的长段落 / 预览呈超线性变慢（9 万字预览一次布局 ~750 ms；单文件 ~10–60 ms）。改字体版本走 `node scripts/gen-fonts.mjs --regen-noto`。
+
+### 21.4 备份与恢复的锁边界
+
+- `Db::capture_backup()` 在 DB 锁内读取一致数据并返回 `BackupCapture`；`BackupCapture::write()` 在锁外序列化、计算 SHA-256、原子写文件。`commands::backup_create` 据此把文件 I/O 移出 DB 锁，再用短锁写 `last_backup_at`。
+- `AppState.backup_epoch`：`backup_restore` 在开始与成功后递增；仍在进行的旧备份结束后若 epoch 已变化，不覆盖 `last_backup_at`。恢复前备份文件写入仍在锁内（低频维护操作，未再拆）。
+- 备份格式（v1 / v2）、校验和与事务替换语义不变。
+
+### 21.5 性能预算复核（release，本机）
+
+| 指标 | 预算 | 结果 |
+| --- | --- | --- |
+| 快照重建 | ≤20 ms | 11.73 ms |
+| 笔记搜索 SQL | ≤100 ms | 77.91 ms |
+| 输入到绘制（10 万字） | ≤50 ms | 41–48 ms |
+| 搜索（含防抖） | ≤300 ms | 265 ms |
+| 历史版本列表暖打开 | ≤100 ms | 9–11 ms |
+| 历史版本完整预览绘制（9 万字） | 记录值（计划冷打开拟议 ≤200 ms） | 85–124 ms |
+| 页面切换 | ≤300 ms | 59 ms（中位 15 ms） |
+
+未触发因此未实施：增量快照、FTS5、历史摘要持久化、CodeMirror / 结构化编辑器、P4-B generation / 刷新协调。

@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rig_harness::prelude::Wake;
 use serde::Deserialize;
@@ -20,6 +20,8 @@ use crate::config::AgentConfig;
 
 pub const MAX_MESSAGE_CHARS: usize = 8000;
 const SAY_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+const DELTA_BATCH_MS: u64 = 30;
+const DELTA_BATCH_BYTES: usize = 8 * 1024;
 
 pub struct SayRequest {
     pub text: String,
@@ -229,8 +231,60 @@ impl EventSink {
                     eprintln!("[chronote-agent] 无法初始化事件推送客户端");
                     return;
                 };
-                while let Ok(event) = rx.recv() {
-                    let _ = client.post(&url).bearer_auth(&token).json(&event).send();
+                // 文字增量按 30ms / 8KiB 合并；活动/工具事件作为屏障，先冲刷文字再发送。
+                let mut delta_buf = String::new();
+                let mut first_delta: Option<Instant> = None;
+                let post = |value: &Value| {
+                    let _ = client.post(&url).bearer_auth(&token).json(value).send();
+                };
+                let flush = |buf: &mut String, first: &mut Option<Instant>| {
+                    if !buf.is_empty() {
+                        post(&json!({ "kind": "delta", "text": buf.as_str() }));
+                        buf.clear();
+                    }
+                    *first = None;
+                };
+                loop {
+                    let received = if delta_buf.is_empty() {
+                        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        let deadline = first_delta.unwrap_or_else(Instant::now)
+                            + Duration::from_millis(DELTA_BATCH_MS);
+                        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    };
+                    match received {
+                        Ok(event) => {
+                            if event.get("kind").and_then(Value::as_str) == Some("delta") {
+                                let text = event
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                if delta_buf.is_empty() {
+                                    first_delta = Some(Instant::now());
+                                }
+                                if !delta_buf.is_empty()
+                                    && delta_buf.len() + text.len() > DELTA_BATCH_BYTES
+                                {
+                                    flush(&mut delta_buf, &mut first_delta);
+                                    first_delta = Some(Instant::now());
+                                }
+                                delta_buf.push_str(text);
+                                if delta_buf.len() >= DELTA_BATCH_BYTES {
+                                    flush(&mut delta_buf, &mut first_delta);
+                                }
+                            } else {
+                                flush(&mut delta_buf, &mut first_delta);
+                                post(&event);
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) => {
+                            flush(&mut delta_buf, &mut first_delta);
+                        }
+                        Err(RecvTimeoutError::Disconnected) => {
+                            flush(&mut delta_buf, &mut first_delta);
+                            break;
+                        }
+                    }
                 }
             });
         if spawned.is_err() {
@@ -251,5 +305,56 @@ impl EventSink {
         if !text.is_empty() {
             self.send(json!({ "kind": "delta", "text": text }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    #[test]
+    fn event_sink_batches_delta_posts() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("test server");
+        let port = server
+            .server_addr()
+            .to_ip()
+            .map(|addr| addr.port())
+            .unwrap_or(0);
+        let posts = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let posts_thread = Arc::clone(&posts);
+        let stop_thread = Arc::clone(&stop);
+        thread::spawn(move || loop {
+            if stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(50)) {
+                posts_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = request.respond(Response::from_string("ok"));
+            }
+        });
+        let config = AgentConfig {
+            data_dir: std::env::temp_dir(),
+            gateway_url: format!("http://127.0.0.1:{port}"),
+            gateway_token: "test-token-1234567890".to_string(),
+            provider: "openai".to_string(),
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "mock".to_string(),
+            api_key: "key".to_string(),
+            parent_pipe: false,
+        };
+        let sink = EventSink::start(&config);
+        for _ in 0..10_000 {
+            sink.delta("字");
+        }
+        sink.activity("done");
+        thread::sleep(Duration::from_millis(500));
+        let count = posts.load(std::sync::atomic::Ordering::SeqCst);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            count < 1_000,
+            "10,000 个文字片段应被合并为远少于 1,000 次 POST，实际 {count}"
+        );
     }
 }

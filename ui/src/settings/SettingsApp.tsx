@@ -1385,7 +1385,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
           </div>
           <dl className="kv about-kv">
             <dt>版本</dt>
-            <dd>{info ? `${info.app_version}（首版）` : "…"}</dd>
+            <dd>{info ? info.app_version : "…"}</dd>
             <dt>数据</dt>
             <dd>数据保存在本机。除你在「助手」里主动配置的模型端点，以及开启后才会发起的联网搜索 / 网页读取外，应用不联网、不上传任务或笔记；本地 MCP 仅监听 127.0.0.1。</dd>
           </dl>

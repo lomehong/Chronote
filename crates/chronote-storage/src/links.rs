@@ -169,7 +169,7 @@ impl Db {
         body: &str,
         now: &str,
     ) -> Result<CreatedNote, StorageError> {
-        in_tx(&mut self.conn, |tx| {
+        let created = in_tx(&mut self.conn, |tx| {
             require_live_task_row(tx, task_id)?;
             let note = Note::new(new_id(), title, body, now)?;
             crate::notes::insert_note_row(tx, &note)?;
@@ -181,7 +181,9 @@ impl Db {
             };
             insert_link_row(tx, &link)?;
             Ok(CreatedNote { note, link })
-        })
+        })?;
+        self.cache_note_excerpt(&created.note.id, &created.note.body);
+        Ok(created)
     }
 
     /// 从笔记新建任务并关联（7.3）：计划日期可选（`None` = 不选日期，默认无日期，AC-19），
@@ -242,9 +244,9 @@ impl Db {
         }
         let pattern = format!("%{}%", escape_like(q));
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, created_at, updated_at, body FROM notes \
-             WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\') \
-             ORDER BY updated_at DESC, id DESC",
+            r#"SELECT id, title, created_at, updated_at, body FROM notes
+             WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')
+             ORDER BY updated_at DESC, id DESC"#,
         )?;
         let mapped = stmt.query_map([&pattern], |row| {
             let summary = NoteSummary {
@@ -266,13 +268,60 @@ impl Db {
         Ok(hits)
     }
 
+    /// 限量搜索（Agent 工具用）：同一读事务内返回准确总数与至多 `limit` 条带片段的命中，
+    /// 只为返回的片段生成正文片段，避免为全部命中构造摘要。
+    pub fn search_notes_limited(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<(usize, Vec<NoteSearchHit>), StorageError> {
+        let q = search::normalize_query(query);
+        if q.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let pattern = format!("%{}%", escape_like(q));
+        let limit = limit.max(1);
+        let tx = self.conn.unchecked_transaction()?;
+        let total: i64 = tx.query_row(
+            r#"SELECT count(*) FROM notes
+             WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')"#,
+            params![&pattern],
+            |row| row.get(0),
+        )?;
+        let mut stmt = tx.prepare(
+            r#"SELECT id, title, created_at, updated_at, body FROM notes
+             WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')
+             ORDER BY updated_at DESC, id DESC LIMIT ?2"#,
+        )?;
+        let mapped = stmt.query_map(params![&pattern, limit as i64], |row| {
+            let summary = NoteSummary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+                deleted_at: None,
+            };
+            let body: String = row.get(4)?;
+            Ok((summary, body))
+        })?;
+        let mut hits = Vec::new();
+        for row in mapped {
+            let (note, body) = row?;
+            let snippet = make_snippet(&body, q);
+            hits.push(NoteSearchHit { note, snippet });
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok((total.max(0) as usize, hits))
+    }
+
     /// 读取笔记摘要（供其他模块使用）。
     pub fn get_note_summary(&self, id: &str) -> Result<Option<NoteSummary>, StorageError> {
         find_note_summary(&self.conn, id)
     }
 }
 
-/// LIKE 字面量转义：`\`、`%`、`_` 前加反斜杠（配合 `ESCAPE '\'`）。
+/// LIKE 字面量转义：`\`、`%`、`_` 前加反斜杠（配合 `ESCAPE '\'\'`）。
 fn escape_like(q: &str) -> String {
     let mut out = String::with_capacity(q.len());
     for ch in q.chars() {

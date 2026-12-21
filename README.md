@@ -168,8 +168,10 @@ chronote/
 
 版本 `0.2.2`：GitHub Release [v0.2.2](https://github.com/lomehong/Chronote/releases/tag/v0.2.2) 已于 2026-12-21（UTC 2026-12-20T23:03:30Z）发布，包含 **S12 笔记历史版本**与 **S13 联网搜索 / 本机浏览器**（S12 见 `docs/reports/S12-note-revisions.md`，S13 见 `docs/reports/S13-web-browser.md`；在 `v0.2.1` 更新器代理修复与 `v0.2.0` S11 rig-harness 助手运行时基础上；安装包解包版真机冒烟 15 / 15 通过）。`v0.2.1` 发布于 2026-12-20，修复了应用内更新器不读取 Windows 系统代理导致慢速网络下升级失败的问题（reqwest 启用 `system-proxy`、错误根因展开、下载自动重试最多 3 次、连接 / 卡死超时替代 300 秒硬上限、回环客户端 `no_proxy()`；详见 `docs/reports/S10-online-update.md` §8–§9）。
 
-实施切片 **S0～S13 全部落地并验收**。自动化：Rust **149 项测试通过**（+1 手动性能探针忽略项）、前端 **62 项单测**、结构守卫、fmt / clippy 与真机自动化走查（S12/S13 Mock 51 / 51、真实必应 + 公网读取 4 / 4、可见窗口浏览器 5 / 5）全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实模型端点在线调用、实际 NSIS 安装向导运行、上下文压缩真机触发、真实 NSIS 安装重启、真实模型 + 实时必应联调、安装版 S12/S13 复测等）已在 S9～S13 报告中列明。
+实施切片 **S0～S13 全部落地并验收**，并在 2026-12-21 完成**性能优化 P0～P6**（`docs/reports/perf-optimization-2026-12-21.md`）：存储层摘录 / 历史摘要缓存与任务空转检测、搜索防抖、笔记列表虚拟化、助手流式增量合并，以及长中文布局超线性变慢的根因修复（中文字体由 unicode-range 切片合并为单文件）。release 实测（10k 任务 / 1k 笔记，p95）：10 万字笔记输入到绘制 41–48 ms、搜索含防抖 266–280 ms、历史版本列表打开约 10 ms、页面切换 54–62 ms，全部在预算内；可用 `node scripts/perf-ui-smoke.mjs` 复测。
+
+自动化：Rust **153 项测试通过**（+2 手动性能探针忽略项）、前端 **69 项单测**、结构守卫、fmt / clippy 与真机自动化走查（S12/S13 Mock 51 / 51、真实必应 + 公网读取 4 / 4、可见窗口浏览器 5 / 5、笔记列表虚拟化 9 / 9）全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实模型端点在线调用、实际 NSIS 安装向导运行、上下文压缩真机触发、真实 NSIS 安装重启、真实模型 + 实时必应联调、安装版 S12/S13 复测等）已在 S9～S13 与性能优化报告中列明。
 
 ## 字体与许可
 
-界面捆绑 **Inter Variable**（拉丁）与 **Noto Sans SC Variable**（中文子集），均采用 SIL Open Font License 1.1；许可证原文随字体位于 `ui/public/fonts/`（`LICENSE-Inter.txt`、`LICENSE-NotoSansSC.txt`）。其余第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；仓库项目代码的许可证尚未声明。
+界面捆绑 **Inter Variable**（拉丁）与 **Noto Sans SC Variable**（中文子集，单个文件覆盖约 9,400 个常用码点，生僻字由系统字体兜底），均采用 SIL Open Font License 1.1；许可证原文随字体位于 `ui/public/fonts/`（`LICENSE-Inter.txt`、`LICENSE-NotoSansSC.txt`）。其余第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；仓库项目代码的许可证尚未声明。

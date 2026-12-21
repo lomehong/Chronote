@@ -1,26 +1,34 @@
 // 字体资源生成器（ui-design v0.3 §4）。
 //
 // 源是 ui 的两个开发依赖（都精确锁版）：@fontsource-variable/inter 与 @fontsource-variable/noto-sans-sc，
-// 都是 SIL OFL 1.1。这里从 node_modules 里挑出要随安装包发的那部分，产出三样东西：
+// 都是 SIL OFL 1.1。产出两样东西：
 //   ui/public/fonts/InterVariable-latin.woff2        拉丁与数字（可变字重 100–900）
-//   ui/public/fonts/noto-sans-sc/<编号>.woff2        中文：按 unicode-range 切的子集（可变字重）
-//   ui/src/styles/fonts.css                          @font-face 声明（带 unicode-range：页面用到哪片才取哪片）
+//   ui/public/fonts/NotoSansSC-common.woff2          中文：**单个**子集文件（可变字重），覆盖 fontsource 切片编号 ≥ 50 + latin 的全部码点
+//   ui/src/styles/fonts.css                          @font-face 声明（Noto 只声明一条、不带 unicode-range）
 // 许可证原文一并拷到 ui/public/fonts/。
 //
-// 思源黑体的切片按字频编号：119 是最常用的一片（一中新月），编号越小越生僻。只取编号 ≥ 50 的（NOTO_MIN_CHUNK）：
-// 约 2.7 MB；砍掉的 1.5 MB 是最生僻的七千多字，由系统自带的微软雅黑兜底（--font-ui 的回退链）。
-// 不要按文件顺序砍尾巴——顺序不是字频。
+// 为什么中文不再按字频切片（2026-12-21 性能优化，docs/reports/perf-optimization-2026-12-21.md）：
+//   切片把常用汉字分散在几十个 unicode-range 子集里，正文每隔几个字就要切换字体，Blink 的行布局代价
+//   ≈ 行数 × 字体运行段数，几万字的长段落 / 预览因此呈超线性变慢（9 万字预览一次布局 ~750 ms）。
+//   单文件同样的文本 ~10–60 ms；码点集合、字形、排版完全不变，只是不再按需分片加载。
 //
-// 改字体版本：改 ui/package.json 里的版本号、`npm --prefix ui ci`，再 `node scripts/gen-fonts.mjs`。
+// 改字体版本：改 ui/package.json 里的版本号、`npm --prefix ui ci`，再 `node scripts/gen-fonts.mjs --regen-noto`
+// （--regen-noto 会调用 scripts/gen-fonts-noto.py 用完整字体重新子集化；需要 Python + fontTools + brotli，
+// 平时运行只校验已入库的子集文件与 sidecar，不需要 Python）。只改样式则直接 `node scripts/gen-fonts.mjs`。
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-const UI = join(import.meta.dirname, "..", "ui");
+const ROOT = join(import.meta.dirname, "..");
+const UI = join(ROOT, "ui");
 const OUT = join(UI, "public", "fonts");
 const INTER = join(UI, "node_modules", "@fontsource-variable", "inter");
 const NOTO = join(UI, "node_modules", "@fontsource-variable", "noto-sans-sc");
-const NOTO_MIN_CHUNK = 50;
+const NOTO_FONT = join(OUT, "NotoSansSC-common.woff2");
+const NOTO_SIDECAR = join(OUT, "NotoSansSC-common.json");
+const REGEN_NOTO = process.argv.includes("--regen-noto");
 
 for (const dir of [INTER, NOTO]) {
   if (!existsSync(join(dir, "index.css"))) {
@@ -45,12 +53,49 @@ function parseFaces(cssPath) {
 
 const size = (file) => statSync(file).size;
 const mb = (bytes) => `${(bytes / 1048576).toFixed(2)} MB`;
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
-rmSync(OUT, { recursive: true, force: true });
-mkdirSync(join(OUT, "noto-sans-sc"), { recursive: true });
+function version(dir) {
+  return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
+}
+
+// 只清理本脚本管理的产物；已入库的 Noto 单文件子集保留（缺失或版本不符时才重新生成）。
+for (const name of ["InterVariable-latin.woff2", "LICENSE-Inter.txt", "LICENSE-NotoSansSC.txt"]) {
+  rmSync(join(OUT, name), { force: true });
+}
+rmSync(join(OUT, "noto-sans-sc"), { recursive: true, force: true });
+mkdirSync(OUT, { recursive: true });
+
+/** 读取并校验 Noto 子集 sidecar；返回 null 表示需要重新生成。 */
+function notoSidecar() {
+  if (!existsSync(NOTO_FONT) || !existsSync(NOTO_SIDECAR)) return null;
+  const sidecar = JSON.parse(readFileSync(NOTO_SIDECAR, "utf8"));
+  if (sidecar.fontsourceVersion !== version(NOTO)) {
+    console.error(`Noto 子集来自 fontsource ${sidecar.fontsourceVersion}，当前安装的是 ${version(NOTO)}——需要 --regen-noto`);
+    return null;
+  }
+  if (sidecar.sha256 !== sha256(NOTO_FONT)) {
+    console.error("NotoSansSC-common.woff2 与 sidecar 记录的 SHA-256 不符——文件被改动过，需要 --regen-noto");
+    return null;
+  }
+  return sidecar;
+}
+
+let sidecar = notoSidecar();
+if (!sidecar) {
+  if (!REGEN_NOTO) {
+    console.error("缺少可用的 Noto 单文件子集：运行 node scripts/gen-fonts.mjs --regen-noto（需要 Python + fontTools + brotli）");
+    process.exit(1);
+  }
+  const result = spawnSync("python", [join(ROOT, "scripts", "gen-fonts-noto.py")], { stdio: "inherit" });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+  sidecar = notoSidecar();
+  if (!sidecar) process.exit(1);
+}
 
 let css = `/* 由 scripts/gen-fonts.mjs 生成——不要手改。Inter Variable ${version(INTER)} · Noto Sans SC Variable ${version(NOTO)}，
-   都是 SIL OFL 1.1（许可证在 ui/public/fonts/）。设计依据见 docs/ui-design-v0.3.md §4。 */
+   都是 SIL OFL 1.1（许可证在 ui/public/fonts/）。设计依据见 docs/ui-design-v0.3.md §4。
+   Noto 是单个子集文件（${sidecar.codepoints} 码点）：不再按 unicode-range 分片，原因见 scripts/gen-fonts.mjs 头注。 */
 `;
 let total = 0;
 
@@ -63,28 +108,12 @@ total += size(join(OUT, "InterVariable-latin.woff2"));
 css += `@font-face{font-family:"Inter Variable";font-style:normal;font-weight:${inter.weight};font-display:block;` +
   `src:url("/fonts/InterVariable-latin.woff2") format("woff2-variations");unicode-range:${inter.range}}\n`;
 
-// ---------- 思源黑体：常用切片 ----------
-const faces = parseFaces(join(NOTO, "index.css"));
-const chunks = faces.filter((face) => {
-  const name = /noto-sans-sc-([a-z0-9-]+?)-wght-normal/.exec(face.file)?.[1];
-  return name === "latin" || (/^\d+$/.test(name ?? "") && Number(name) >= NOTO_MIN_CHUNK);
-});
-if (chunks.length < 40) throw new Error(`思源黑体切片数不对（${chunks.length}）——包的切法变了，先核对再发`);
-for (const face of chunks) {
-  const name = /noto-sans-sc-(?:\[)?([a-z0-9-]+?)(?:\])?-wght-normal/.exec(face.file)[1];
-  const target = `${name}.woff2`;
-  copyFileSync(join(NOTO, "files", face.file), join(OUT, "noto-sans-sc", target));
-  total += size(join(OUT, "noto-sans-sc", target));
-  css += `@font-face{font-family:"Noto Sans SC Variable";font-style:normal;font-weight:${face.weight};font-display:block;` +
-    `src:url("/fonts/noto-sans-sc/${target}") format("woff2-variations");unicode-range:${face.range}}\n`;
-}
+// ---------- 思源黑体：单个子集文件（由 gen-fonts-noto.py 产出并校验） ----------
 copyFileSync(join(NOTO, "LICENSE"), join(OUT, "LICENSE-NotoSansSC.txt"));
+total += size(NOTO_FONT);
+css += `@font-face{font-family:"Noto Sans SC Variable";font-style:normal;font-weight:${sidecar.weight};font-display:block;` +
+  `src:url("/fonts/NotoSansSC-common.woff2") format("woff2-variations")}\n`;
 
 mkdirSync(join(UI, "src", "styles"), { recursive: true });
 writeFileSync(join(UI, "src", "styles", "fonts.css"), css);
-const files = readdirSync(join(OUT, "noto-sans-sc")).length;
-console.log(`字体已生成：Inter latin + 思源黑体 ${files} 片（编号 ≥ ${NOTO_MIN_CHUNK}），共 ${mb(total)}；fonts.css 已更新`);
-
-function version(dir) {
-  return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
-}
+console.log(`字体已生成：Inter latin + 思源黑体单文件（${sidecar.codepoints} 码点 / ${sidecar.glyphs} 字形），共 ${mb(total)}；fonts.css 已更新`);

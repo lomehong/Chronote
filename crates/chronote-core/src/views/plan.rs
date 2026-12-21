@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sort;
 use crate::task::{Task, TaskStatus};
-use crate::views::{rows, TaskRow};
+use crate::views::{rows, RowStats, TaskRow};
 use crate::workspace::Workspace;
 
 /// 某一天的计划：未完成 / 已完成两组。
@@ -64,14 +64,45 @@ pub fn view_plan_day(ws: &Workspace, date: NaiveDate) -> PlanDay {
 }
 
 /// 周视图：`anchor` 所在自然周（周一至周日）逐日分组。
+/// 单次扫描任务按日期分桶，行统计（可见笔记/关联计数）只计算一次（P4）。
 pub fn view_plan_week(ws: &Workspace, anchor: NaiveDate) -> PlanWeek {
     let start = week_start(anchor);
+    let end = week_end(anchor);
+    let mut open: Vec<Vec<&Task>> = (0..7).map(|_| Vec::new()).collect();
+    let mut done: Vec<Vec<&Task>> = (0..7).map(|_| Vec::new()).collect();
+    for task in &ws.tasks {
+        if task.is_trashed() {
+            continue;
+        }
+        let Some(date) = task.planned_date else {
+            continue;
+        };
+        if date < start || date > end {
+            continue;
+        }
+        let index = date.signed_duration_since(start).num_days();
+        if !(0..7).contains(&index) {
+            continue;
+        }
+        let index = index as usize;
+        if task.status == TaskStatus::Todo {
+            open[index].push(task);
+        } else {
+            done[index].push(task);
+        }
+    }
+    let stats = RowStats::new(ws);
     let mut days = Vec::with_capacity(7);
     for i in 0..7u64 {
         if let Some(d) = start.checked_add_days(Days::new(i)) {
-            days.push(day_tasks(ws, d));
+            open[i as usize].sort_by(|a, b| sort::cmp_open_task(a, b));
+            done[i as usize].sort_by(|a, b| sort::cmp_done_task(a, b));
+            days.push(PlanDay {
+                date: d,
+                open: stats.rows(&open[i as usize]),
+                done: stats.rows(&done[i as usize]),
+            });
         }
     }
-    let end = week_end(anchor);
     PlanWeek { start, end, days }
 }

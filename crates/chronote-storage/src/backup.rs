@@ -64,6 +64,46 @@ pub struct BackupCreated {
     pub counts: BackupCounts,
 }
 
+/// 备份捕获：在 DB 锁内读取一致数据，随后可在锁外序列化并写文件（P6）。
+#[derive(Debug, Clone)]
+pub struct BackupCapture {
+    data: BackupData,
+    counts: BackupCounts,
+}
+
+impl BackupCapture {
+    /// 在不持有 DB 锁的情况下序列化、计算校验和并原子写入目标文件。
+    pub fn write(
+        self,
+        target: &Path,
+        now: &str,
+        app_version: &str,
+    ) -> Result<BackupCreated, StorageError> {
+        let bytes = data_bytes(&self.data)?;
+        let file = BackupFile {
+            format: FORMAT.to_string(),
+            version: VERSION,
+            app: BackupApp {
+                name: APP_NAME.to_string(),
+                version: app_version.to_string(),
+            },
+            created_at: now.to_string(),
+            counts: self.counts,
+            data: self.data,
+            checksum: BackupChecksum {
+                algorithm: "sha256".to_string(),
+                value: sha256_hex(&bytes),
+            },
+        };
+        write_backup_atomic(target, &file)?;
+        Ok(BackupCreated {
+            path: target.to_path_buf(),
+            created_at: now.to_string(),
+            counts: self.counts,
+        })
+    }
+}
+
 /// 恢复成功的结果（`pre_restore_backup_path = None` 仅用于数据无法打开后的恢复向导）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreOutcome {
@@ -682,6 +722,13 @@ impl Db {
         }))
     }
 
+    /// 在 DB 锁内捕获一致数据；调用方可在释放锁后写文件（P6）。
+    pub fn capture_backup(&mut self) -> Result<BackupCapture, StorageError> {
+        let data = self.read_backup_data()?;
+        let counts = counts_of(&data);
+        Ok(BackupCapture { data, counts })
+    }
+
     fn write_backup_file(
         &mut self,
         target: &Path,
@@ -689,33 +736,12 @@ impl Db {
         app_version: &str,
         update_last_backup: bool,
     ) -> Result<BackupCreated, StorageError> {
-        let data = self.read_backup_data()?;
-        let counts = counts_of(&data);
-        let bytes = data_bytes(&data)?;
-        let file = BackupFile {
-            format: FORMAT.to_string(),
-            version: VERSION,
-            app: BackupApp {
-                name: APP_NAME.to_string(),
-                version: app_version.to_string(),
-            },
-            created_at: now.to_string(),
-            counts,
-            data,
-            checksum: BackupChecksum {
-                algorithm: "sha256".to_string(),
-                value: sha256_hex(&bytes),
-            },
-        };
-        write_backup_atomic(target, &file)?;
+        let capture = self.capture_backup()?;
+        let created = capture.write(target, now, app_version)?;
         if update_last_backup {
             self.meta_set("last_backup_at", now)?;
         }
-        Ok(BackupCreated {
-            path: target.to_path_buf(),
-            created_at: now.to_string(),
-            counts,
-        })
+        Ok(created)
     }
 
     /// 完整备份（技术方案 7.2）：读取一致快照 → 写临时文件并同步 → 改名到目标 →
@@ -771,6 +797,9 @@ impl Db {
             Ok(())
         })?;
 
+        // 完整恢复替换了全部笔记：清空摘录缓存，下一次列表读取按新数据重建。
+        self.clear_note_excerpt_cache();
+        self.clear_revision_summary_cache();
         self.meta_set("last_restore_at", now)?;
         Ok(RestoreOutcome {
             pre_restore_backup_path: pre_restore_path.map(Path::to_path_buf),

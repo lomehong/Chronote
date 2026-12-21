@@ -132,3 +132,88 @@ fn perf_probe_snapshot_and_write() {
     }
     println!("PERF core_task_search_ms: {}", stats(&searches));
 }
+
+/// S13/P0 扩展探针：默认列表摘录、笔记搜索、长笔记保存、历史摘要与备份/恢复。
+/// 运行：cargo test --release -p chronote-storage --jobs 2 perf_probe_notes -- --ignored --nocapture
+#[test]
+#[ignore = "P0 性能探针：需 --ignored 手动运行（release）"]
+fn perf_probe_notes_history_backup() {
+    let mut t = TestDb::new();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 20).expect("日期");
+    t.db.seed_perf_data(10_000, 1_000, NOW, today)
+        .expect("种子");
+
+    let mut excerpts = Vec::new();
+    for _ in 0..30 {
+        let s = std::time::Instant::now();
+        let rows = t.db.list_note_excerpts().expect("excerpts");
+        excerpts.push(s.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(rows);
+    }
+    println!("PERF note_excerpts_all_ms: {}", stats(&excerpts));
+
+    let mut search_high = Vec::new();
+    for _ in 0..15 {
+        let s = std::time::Instant::now();
+        let hits = t.db.search_notes("性能").expect("search");
+        search_high.push(s.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(hits);
+    }
+    println!("PERF note_search_high_hit_ms: {}", stats(&search_high));
+
+    let mut search_none = Vec::new();
+    for _ in 0..15 {
+        let s = std::time::Instant::now();
+        let hits = t.db.search_notes("绝不存在的检索词").expect("search");
+        search_none.push(s.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(hits);
+    }
+    println!("PERF note_search_no_hit_ms: {}", stats(&search_none));
+
+    let long_note =
+        t.db.get_note("perf-note-000000")
+            .expect("note")
+            .expect("long");
+    // 留出追加空间，避免超过 100,000 标量上限；每次保存内容都不同。
+    let mut body: String = long_note.body.chars().take(90_000).collect();
+    let mut saves = Vec::new();
+    for i in 0..20 {
+        body.push_str(&format!("\n\n性能保存第 {i} 次追加的内容。"));
+        let s = std::time::Instant::now();
+        let outcome =
+            t.db.update_note("perf-note-000000", "长笔记 100k 性能测试", &body, NOW)
+                .expect("save");
+        saves.push(s.elapsed().as_secs_f64() * 1000.0);
+        assert!(outcome.changed);
+    }
+    println!("PERF note_save_long_ms: {}", stats(&saves));
+
+    let mut history = Vec::new();
+    for _ in 0..30 {
+        let s = std::time::Instant::now();
+        let rows =
+            t.db.list_note_revisions("perf-note-000000")
+                .expect("history");
+        history.push(s.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(rows);
+    }
+    println!("PERF note_history_list_ms: {}", stats(&history));
+
+    let backup_path = t.tmp.dir().join("perf-backup.json");
+    let mut backups = Vec::new();
+    for _ in 0..3 {
+        let s = std::time::Instant::now();
+        t.db.create_backup(&backup_path, NOW, "0.2.2")
+            .expect("backup");
+        backups.push(s.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!("PERF backup_create_ms: {}", stats(&backups));
+
+    let s = std::time::Instant::now();
+    t.db.restore_backup(&backup_path, None, NOW, "0.2.2")
+        .expect("restore");
+    println!(
+        "PERF backup_restore_ms: {:.2}",
+        s.elapsed().as_secs_f64() * 1000.0
+    );
+}

@@ -2,11 +2,10 @@
 //! 只列两端都不在回收站的可见关联，另给出在回收站里的隐藏关联数（“N 篇 / 个在回收站”提示）。
 //! 成员与顺序口径在这里：任务侧笔记按更新时间倒序；笔记侧任务未完成在前（默认任务序），已完成在后（完成时间倒序）。
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::link::{
-    hidden_notes_for_task, hidden_tasks_for_note, visible_notes_for_task, visible_tasks_for_note,
-};
 use crate::note::NoteSummary;
 use crate::sort;
 use crate::task::Task;
@@ -34,14 +33,33 @@ pub fn view_task_links(ws: &Workspace, task_id: &str) -> TaskLinksView {
             hidden_notes: 0,
         };
     };
-    let mut notes: Vec<NoteSummary> = visible_notes_for_task(&ws.links, &ws.notes, task)
-        .into_iter()
-        .cloned()
-        .collect();
+    if task.is_trashed() {
+        return TaskLinksView {
+            notes: Vec::new(),
+            hidden_notes: 0,
+        };
+    }
+    // 单次索引笔记，按关联扫描一次；避免每条关联再线性查找全部笔记（P4）。
+    let notes_by_id: HashMap<&str, &NoteSummary> =
+        ws.notes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut notes: Vec<NoteSummary> = Vec::new();
+    let mut hidden_notes = 0usize;
+    for link in &ws.links {
+        if link.task_id != task_id {
+            continue;
+        }
+        if let Some(note) = notes_by_id.get(link.note_id.as_str()) {
+            if note.is_trashed() {
+                hidden_notes += 1;
+            } else {
+                notes.push((*note).clone());
+            }
+        }
+    }
     notes.sort_by(sort::cmp_note_summary);
     TaskLinksView {
         notes,
-        hidden_notes: hidden_notes_for_task(&ws.links, &ws.notes, task),
+        hidden_notes,
     }
 }
 
@@ -53,10 +71,28 @@ pub fn view_note_links(ws: &Workspace, note_id: &str) -> NoteLinksView {
             hidden_tasks: 0,
         };
     };
-    let mut tasks: Vec<Task> = visible_tasks_for_note(&ws.links, &ws.tasks, note)
-        .into_iter()
-        .cloned()
-        .collect();
+    if note.is_trashed() {
+        return NoteLinksView {
+            tasks: Vec::new(),
+            hidden_tasks: 0,
+        };
+    }
+    // 单次索引任务，按关联扫描一次（P4）。
+    let tasks_by_id: HashMap<&str, &Task> = ws.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let mut tasks: Vec<Task> = Vec::new();
+    let mut hidden_tasks = 0usize;
+    for link in &ws.links {
+        if link.note_id != note_id {
+            continue;
+        }
+        if let Some(task) = tasks_by_id.get(link.task_id.as_str()) {
+            if task.is_trashed() {
+                hidden_tasks += 1;
+            } else {
+                tasks.push((*task).clone());
+            }
+        }
+    }
     tasks.sort_by(|a, b| {
         let done_a = a.is_done();
         let done_b = b.is_done();
@@ -69,6 +105,6 @@ pub fn view_note_links(ws: &Workspace, note_id: &str) -> NoteLinksView {
     });
     NoteLinksView {
         tasks,
-        hidden_tasks: hidden_tasks_for_note(&ws.links, &ws.tasks, note),
+        hidden_tasks,
     }
 }

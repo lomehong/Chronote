@@ -153,8 +153,9 @@ pub async fn task_update(
     title: String,
     description: String,
 ) -> Result<Task, IpcError> {
-    run_write(app, move |db, now| {
-        db.update_task(&id, &title, &description, now)
+    run_snapshot_write(app, move |db, now| {
+        let outcome = db.update_task_outcome(&id, &title, &description, now)?;
+        Ok((outcome.task, outcome.changed))
     })
     .await
 }
@@ -162,7 +163,11 @@ pub async fn task_update(
 /// 完成（`done = true`）或重新打开（`done = false`）。
 #[tauri::command]
 pub async fn task_set_status(app: AppHandle, id: String, done: bool) -> Result<Task, IpcError> {
-    run_write(app, move |db, now| db.set_task_status(&id, done, now)).await
+    run_snapshot_write(app, move |db, now| {
+        let outcome = db.set_task_status_outcome(&id, done, now)?;
+        Ok((outcome.task, outcome.changed))
+    })
+    .await
 }
 
 /// 改期（`date = Some`）或取消安排（`date = None`）；作用于同一个任务 `id`。
@@ -172,14 +177,24 @@ pub async fn task_set_date(
     id: String,
     date: Option<NaiveDate>,
 ) -> Result<Task, IpcError> {
-    run_write(app, move |db, now| db.set_task_date(&id, date, now)).await
+    run_snapshot_write(app, move |db, now| {
+        let outcome = db.set_task_date_outcome(&id, date, now)?;
+        Ok((outcome.task, outcome.changed))
+    })
+    .await
 }
 
 /// 移入回收站（只写 `deleted_at`，不删关系）；广播 `workspace-changed` 让设置窗口的回收站视图同步。
 #[tauri::command]
 pub async fn task_trash(app: AppHandle, id: String) -> Result<Task, IpcError> {
-    let out = run_write(app.clone(), move |db, now| db.trash_task(&id, now)).await?;
-    emit_workspace_changed(&app);
+    let (out, changed) = run_snapshot_write_outcome(app.clone(), move |db, now| {
+        let outcome = db.trash_task_outcome(&id, now)?;
+        Ok((outcome.task, outcome.changed))
+    })
+    .await?;
+    if changed {
+        emit_workspace_changed(&app);
+    }
     Ok(out)
 }
 
@@ -188,16 +203,17 @@ pub async fn task_trash(app: AppHandle, id: String) -> Result<Task, IpcError> {
 /// 笔记页默认列表（P-04）：未在回收站的笔记按更新时间倒序；正文摘录按需从存储读取（正文不入快照）。
 #[tauri::command]
 pub fn view_notes(state: State<'_, AppState>) -> Result<NotesView, IpcError> {
-    let excerpts: HashMap<String, String> = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
-        db.list_note_excerpts()
-            .map_err(IpcError::from)?
-            .into_iter()
-            .collect()
-    };
+    // 持有 DB 锁直到快照读取完成：写路径是「DB 锁 → 提交 → 重建并替换快照」，
+    // 因此摘录缓存与快照不会读到不同代数据（P1）。
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+    let excerpts: HashMap<String, String> = db
+        .list_note_excerpts()
+        .map_err(IpcError::from)?
+        .into_iter()
+        .collect();
     let ordered = {
         let snapshot = state
             .snapshot
@@ -205,6 +221,7 @@ pub fn view_notes(state: State<'_, AppState>) -> Result<NotesView, IpcError> {
             .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
         ordered_live_notes(&snapshot)
     };
+    drop(db);
     let rows = ordered
         .iter()
         .map(|note| {
@@ -235,15 +252,18 @@ pub fn note_get(state: State<'_, AppState>, id: String) -> Result<Note, IpcError
 
 /// 笔记搜索（4.6）：标题或正文匹配（SQLite LIKE，ASCII 大小写不敏感），只返回未在回收站笔记的摘要 + 片段；只读。
 #[tauri::command]
-pub fn note_search(
-    state: State<'_, AppState>,
-    query: String,
-) -> Result<Vec<NoteSearchHit>, IpcError> {
-    let db = state
-        .db
-        .lock()
-        .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
-    db.search_notes(&query).map_err(IpcError::from)
+pub async fn note_search(app: AppHandle, query: String) -> Result<Vec<NoteSearchHit>, IpcError> {
+    // 搜索 SQL 放到阻塞工作线程，避免占用 IPC 线程；数据库锁竞争仍由 SQLite 串行化。
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+        db.search_notes(&query).map_err(IpcError::from)
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台搜索笔记失败：{e}")))?
 }
 
 #[cfg(debug_assertions)]
@@ -283,10 +303,10 @@ pub fn debug_take_opened_external() -> Option<String> {
 
 /// 写路径（笔记 / 关联，S3、S4）：同任务写路径；`f` 返回 (结果, 是否重建快照)——
 /// 自动保存空转（内容未变）或解除不存在的关系时不重建快照。失败时快照保持最后一次成功提交的内容。
-async fn run_snapshot_write<T: Send + 'static>(
+async fn run_snapshot_write_outcome<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&mut Db, &str) -> Result<(T, bool), StorageError> + Send + 'static,
-) -> Result<T, IpcError> {
+) -> Result<(T, bool), IpcError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let now = SystemClock.stamp();
@@ -303,10 +323,17 @@ async fn run_snapshot_write<T: Send + 'static>(
                 .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
             *snapshot = workspace;
         }
-        Ok(out)
+        Ok((out, dirty))
     })
     .await
     .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))?
+}
+
+async fn run_snapshot_write<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&mut Db, &str) -> Result<(T, bool), StorageError> + Send + 'static,
+) -> Result<T, IpcError> {
+    Ok(run_snapshot_write_outcome(app, f).await?.0)
 }
 
 /// 新建笔记（空标题 / 空正文合法；标题去首尾空白）。
@@ -495,8 +522,11 @@ pub async fn note_trash(app: AppHandle, id: String) -> Result<NoteSummary, IpcEr
 /// 把 Markdown 原文渲染为受限安全 HTML（chronote-markdown：只输出白名单元素；图片只留替代文字、
 /// 链接仅 http/https、原始 HTML 丢弃；不执行脚本、不加载外部资源）。
 #[tauri::command]
-pub fn note_preview(markdown: String) -> Result<String, IpcError> {
-    Ok(chronote_markdown::render(&markdown))
+pub async fn note_preview(markdown: String) -> Result<String, IpcError> {
+    // Markdown 渲染放到阻塞线程，避免长正文预览阻塞窗口线程（P3/P6）。
+    tauri::async_runtime::spawn_blocking(move || chronote_markdown::render(&markdown))
+        .await
+        .map_err(|e| IpcError::storage(format!("后台渲染预览失败：{e}")))
 }
 
 /// 打开预览里的外链：只允许 http / https，交给系统浏览器（不在应用内导航；用户点击时才发生）。
@@ -682,8 +712,14 @@ fn emit_workspace_changed(app: &AppHandle) {
 /// 从回收站恢复任务（只清 `deleted_at`）：重建快照并通知主窗口刷新。
 #[tauri::command]
 pub async fn task_restore(app: AppHandle, id: String) -> Result<Task, IpcError> {
-    let out = run_write(app.clone(), move |db, _now| db.restore_task(&id)).await?;
-    emit_workspace_changed(&app);
+    let (out, changed) = run_snapshot_write_outcome(app.clone(), move |db, _now| {
+        let outcome = db.restore_task_outcome(&id)?;
+        Ok((outcome.task, outcome.changed))
+    })
+    .await?;
+    if changed {
+        emit_workspace_changed(&app);
+    }
     Ok(out)
 }
 
@@ -947,23 +983,42 @@ fn debug_backup_delay() {
 #[tauri::command]
 pub async fn backup_create(app: AppHandle, path: String) -> Result<BackupCreatedView, IpcError> {
     let target = require_backup_path(&path)?;
-    let created: BackupCreated = tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let mut db = state
-            .db
-            .lock()
-            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+    let app2 = app.clone();
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
         debug_backup_delay();
         #[cfg(debug_assertions)]
         if DEBUG_FAIL_BACKUP.load(Ordering::SeqCst) {
             return Err(IpcError::storage("模拟备份写入失败（调试）"));
         }
         let now = SystemClock.stamp();
-        db.create_backup(&target, &now, env!("CARGO_PKG_VERSION"))
-            .map_err(IpcError::from)
+        // 锁内只捕获一致数据；序列化、校验和与文件写入在锁外进行（P6）。
+        let (capture, epoch) = {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+            let epoch = state.backup_epoch.load(Ordering::SeqCst);
+            let capture = db.capture_backup().map_err(IpcError::from)?;
+            (capture, epoch)
+        };
+        let created = capture
+            .write(&target, &now, env!("CARGO_PKG_VERSION"))
+            .map_err(IpcError::from)?;
+        // 恢复可能已发生：旧备份不得覆盖恢复后的成功元数据。
+        if state.backup_epoch.load(Ordering::SeqCst) == epoch {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+            db.meta_set("last_backup_at", &now)
+                .map_err(IpcError::from)?;
+        }
+        Ok::<BackupCreated, IpcError>(created)
     })
     .await
-    .map_err(|e| IpcError::storage(format!("后台备份任务失败：{e}")))??;
+    .map_err(|e| IpcError::storage(format!("后台备份任务失败：{e}")))?;
+    let created = created?;
     Ok(BackupCreatedView {
         path: created.path.display().to_string(),
         created_at: created.created_at,
@@ -1001,6 +1056,8 @@ pub async fn backup_restore(
     let app2 = app.clone();
     let outcome: RestoreOutcome = tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
+        // 进入恢复维护区：让正在进行的旧备份失效，不能在其结束后覆盖恢复后的元数据。
+        state.backup_epoch.fetch_add(1, Ordering::SeqCst);
         let mut db = state
             .db
             .lock()
@@ -1032,6 +1089,7 @@ pub async fn backup_restore(
                 *recovery = None;
             }
         }
+        state.backup_epoch.fetch_add(1, Ordering::SeqCst);
         Ok::<RestoreOutcome, IpcError>(outcome)
     })
     .await

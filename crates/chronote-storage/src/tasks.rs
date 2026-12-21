@@ -138,6 +138,13 @@ fn write_task_row(conn: &Connection, task: &Task) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// 任务写结果：任务对象 + 是否真的发生数据变化（P4：空转不重建快照）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSaveOutcome {
+    pub task: Task,
+    pub changed: bool,
+}
+
 impl Db {
     /// 新建任务：一行 INSERT；校验失败不创建对象（5.1-1）。
     pub fn create_task(&mut self, input: &NewTask, now: &str) -> Result<Task, StorageError> {
@@ -242,6 +249,88 @@ impl Db {
                 write_task_row(tx, &task)?;
             }
             Ok(task)
+        })
+    }
+
+    pub fn update_task_outcome(
+        &mut self,
+        id: &str,
+        title: &str,
+        description: &str,
+        now: &str,
+    ) -> Result<TaskSaveOutcome, StorageError> {
+        in_tx(&mut self.conn, |tx| {
+            let mut task = require_live_task(tx, id)?;
+            let changed = task.edit(title, description, now)?;
+            if changed {
+                write_task_row(tx, &task)?;
+            }
+            Ok(TaskSaveOutcome { task, changed })
+        })
+    }
+
+    pub fn set_task_status_outcome(
+        &mut self,
+        id: &str,
+        done: bool,
+        now: &str,
+    ) -> Result<TaskSaveOutcome, StorageError> {
+        in_tx(&mut self.conn, |tx| {
+            let mut task = require_live_task(tx, id)?;
+            let changed = if done {
+                task.complete(now)
+            } else {
+                task.reopen(now)
+            };
+            if changed {
+                write_task_row(tx, &task)?;
+            }
+            Ok(TaskSaveOutcome { task, changed })
+        })
+    }
+
+    pub fn set_task_date_outcome(
+        &mut self,
+        id: &str,
+        date: Option<NaiveDate>,
+        now: &str,
+    ) -> Result<TaskSaveOutcome, StorageError> {
+        in_tx(&mut self.conn, |tx| {
+            let mut task = require_live_task(tx, id)?;
+            let changed = match date {
+                Some(d) => task.schedule(d, now),
+                None => task.unschedule(now),
+            };
+            if changed {
+                write_task_row(tx, &task)?;
+            }
+            Ok(TaskSaveOutcome { task, changed })
+        })
+    }
+
+    pub fn trash_task_outcome(
+        &mut self,
+        id: &str,
+        now: &str,
+    ) -> Result<TaskSaveOutcome, StorageError> {
+        in_tx(&mut self.conn, |tx| {
+            let mut task = require_task(tx, id)?;
+            let changed = trash::trash_task(&mut task, now);
+            if changed {
+                write_task_row(tx, &task)?;
+            }
+            Ok(TaskSaveOutcome { task, changed })
+        })
+    }
+
+    pub fn restore_task_outcome(&mut self, id: &str) -> Result<TaskSaveOutcome, StorageError> {
+        in_tx(&mut self.conn, |tx| {
+            let mut task = require_task(tx, id)?;
+            let changed = trash::restore_task(&mut task);
+            if changed {
+                write_task_row(tx, &task)?;
+            }
+            Ok(TaskSaveOutcome { task, changed })
         })
     }
 

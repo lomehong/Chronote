@@ -57,6 +57,8 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   const [notice, setNotice] = useState<Notice | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const streamBufRef = useRef("");
+  const streamRafRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   busyRef.current = busy;
 
@@ -89,7 +91,14 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     track(
       listen<string>("agent-activity", (event) => {
         if (typeof event.payload === "string" && event.payload.trim() !== "") {
-          if (event.payload.startsWith("调用工具：")) setStreamText("");
+          if (event.payload.startsWith("调用工具：")) {
+            streamBufRef.current = "";
+            if (streamRafRef.current !== null) {
+              cancelAnimationFrame(streamRafRef.current);
+              streamRafRef.current = null;
+            }
+            setStreamText("");
+          }
           setActivity(event.payload);
         }
       }),
@@ -103,7 +112,16 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
           typeof payload.text === "string" &&
           payload.text !== ""
         ) {
-          setStreamText((cur) => cur + payload.text);
+          // 每帧最多提交一次增量，避免逐片段触发 React 更新（P5）。
+          streamBufRef.current += payload.text;
+          if (streamRafRef.current === null) {
+            streamRafRef.current = requestAnimationFrame(() => {
+              streamRafRef.current = null;
+              const text = streamBufRef.current;
+              streamBufRef.current = "";
+              if (text !== "") setStreamText((cur) => cur + text);
+            });
+          }
         }
       }),
     );
@@ -124,6 +142,11 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     return () => {
       disposed = true;
       window.removeEventListener("focus", onFocus);
+      if (streamRafRef.current !== null) {
+        cancelAnimationFrame(streamRafRef.current);
+        streamRafRef.current = null;
+      }
+      streamBufRef.current = "";
       for (const fn of unsubs) fn();
     };
   }, [refresh]);
@@ -141,6 +164,11 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     setBusy(true);
     setNotice(null);
     setActivity("正在思考…");
+    streamBufRef.current = "";
+    if (streamRafRef.current !== null) {
+      cancelAnimationFrame(streamRafRef.current);
+      streamRafRef.current = null;
+    }
     setStreamText("");
     setDraft("");
     if (inputRef.current) inputRef.current.style.height = "auto";
@@ -153,6 +181,11 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       setDraft((cur) => (cur === "" ? text : cur));
       if (err.code === "agent_not_configured") void refresh();
     } finally {
+      streamBufRef.current = "";
+      if (streamRafRef.current !== null) {
+        cancelAnimationFrame(streamRafRef.current);
+        streamRafRef.current = null;
+      }
       setBusy(false);
       setActivity(null);
       setStreamText("");

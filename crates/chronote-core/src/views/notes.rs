@@ -48,14 +48,35 @@ pub fn live_notes(ws: &Workspace) -> Vec<NoteSummary> {
 }
 
 /// 正文摘录：空白折叠为单个空格并去首尾，取前 40 个 Unicode 标量；被截断时末尾加省略号。
+/// 流式实现：不构造完整折叠字符串或全文字符数组；空白段只保留一个待定空格。
 pub fn excerpt_of(body: &str) -> String {
-    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = flat.chars().collect();
-    if chars.len() <= NOTE_EXCERPT_MAX {
-        return flat;
+    let mut out = String::with_capacity(NOTE_EXCERPT_MAX * 4 + 3);
+    let mut count = 0usize;
+    let mut started = false;
+    let mut pending_space = false;
+    for ch in body.chars() {
+        if ch.is_whitespace() {
+            if started {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if count >= NOTE_EXCERPT_MAX {
+                out.push('…');
+                return out;
+            }
+            out.push(' ');
+            pending_space = false;
+        }
+        if count >= NOTE_EXCERPT_MAX {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+        count += 1;
+        started = true;
     }
-    let mut out: String = chars[..NOTE_EXCERPT_MAX].iter().collect();
-    out.push('…');
     out
 }
 

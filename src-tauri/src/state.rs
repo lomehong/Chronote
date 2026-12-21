@@ -70,6 +70,8 @@ pub struct AppState {
     /// 等待用户决定的高风险 Agent 操作（内置助手与 MCP 共用）。
     pub pending_confirmations: Mutex<HashMap<String, PendingConfirmation>>,
     pub next_confirm_id: AtomicU64,
+    /// 备份/恢复操作代次：恢复会递增，旧备份不得覆盖恢复后的 `last_backup_at`（P6）。
+    pub backup_epoch: AtomicU64,
     /// 本地 MCP 服务句柄（未启用 / 未运行为 None）。
     pub mcp: Mutex<Option<McpRuntime>>,
     /// 在线升级状态（设置窗口与主窗口经事件 / 命令读取）。
@@ -99,6 +101,7 @@ impl AppState {
             next_flush_id: AtomicU64::new(1),
             pending_confirmations: Mutex::new(HashMap::new()),
             next_confirm_id: AtomicU64::new(1),
+            backup_epoch: AtomicU64::new(0),
             mcp: Mutex::new(None),
             update: Mutex::new(UpdateStatus::default()),
             update_running: AtomicBool::new(false),

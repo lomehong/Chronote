@@ -743,36 +743,33 @@ fn list_notes(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
             .db
             .lock()
             .map_err(|_| ToolError::new("数据库连接暂不可用"))?;
-        let hits = db
-            .search_notes(&search)
+        let (total, shown) = db
+            .search_notes_limited(&search, limit)
             .map_err(|e| ToolError::from(IpcError::from(e)))?;
-        let total = hits.len();
-        let shown: Vec<_> = hits.into_iter().take(limit).collect();
         return Ok(json!({
             "total": total,
             "returned": shown.len(),
             "notes": to_value(&shown)?
         }));
     }
+    let state = app.state::<AppState>();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| ToolError::new("数据库连接暂不可用"))?;
+    let excerpts: HashMap<String, String> = db
+        .list_note_excerpts()
+        .map_err(|e| ToolError::from(IpcError::from(e)))?
+        .into_iter()
+        .collect();
     let ordered = {
-        let state = app.state::<AppState>();
         let snapshot = state
             .snapshot
             .read()
             .map_err(|_| ToolError::new("数据快照暂不可用"))?;
         live_notes(&snapshot)
     };
-    let excerpts: HashMap<String, String> = {
-        let state = app.state::<AppState>();
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| ToolError::new("数据库连接暂不可用"))?;
-        db.list_note_excerpts()
-            .map_err(|e| ToolError::from(IpcError::from(e)))?
-            .into_iter()
-            .collect()
-    };
+    drop(db);
     let total = ordered.len();
     let rows: Vec<NoteListRow> = ordered
         .iter()
@@ -891,7 +888,8 @@ fn update_task(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     let title = arg_opt_str(args, "title")?.unwrap_or(existing.0);
     let description = arg_opt_str(args, "description")?.unwrap_or(existing.1);
     let task = with_write(app, |db, now| {
-        Ok((db.update_task(&id, &title, &description, now)?, true))
+        let outcome = db.update_task_outcome(&id, &title, &description, now)?;
+        Ok((outcome.task, outcome.changed))
     })?;
     to_value(&task)
 }
@@ -900,7 +898,8 @@ fn set_task_status(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     let id = arg_str(args, "task_id")?;
     let done = arg_bool(args, "done")?;
     let task = with_write(app, |db, now| {
-        Ok((db.set_task_status(&id, done, now)?, true))
+        let outcome = db.set_task_status_outcome(&id, done, now)?;
+        Ok((outcome.task, outcome.changed))
     })?;
     to_value(&task)
 }
@@ -921,7 +920,10 @@ fn set_task_date(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
             ))
         }
     };
-    let task = with_write(app, |db, now| Ok((db.set_task_date(&id, date, now)?, true)))?;
+    let task = with_write(app, |db, now| {
+        let outcome = db.set_task_date_outcome(&id, date, now)?;
+        Ok((outcome.task, outcome.changed))
+    })?;
     to_value(&task)
 }
 
@@ -967,7 +969,11 @@ fn update_note(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
 fn link_task_note(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     let task_id = arg_str(args, "task_id")?;
     let note_id = arg_str(args, "note_id")?;
-    let outcome = with_write(app, |db, now| Ok((db.link(&task_id, &note_id, now)?, true)))?;
+    let outcome = with_write(app, |db, now| {
+        let outcome = db.link(&task_id, &note_id, now)?;
+        let changed = outcome == chronote_storage::LinkOutcome::Linked;
+        Ok((outcome, changed))
+    })?;
     Ok(json!({ "outcome": to_value(&outcome)? }))
 }
 
@@ -997,7 +1003,10 @@ fn create_task_linked(app: &AppHandle, args: &Value) -> Result<Value, ToolError>
 
 fn restore_task(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     let id = arg_str(args, "task_id")?;
-    let task = with_write(app, |db, _now| Ok((db.restore_task(&id)?, true)))?;
+    let task = with_write(app, |db, _now| {
+        let outcome = db.restore_task_outcome(&id)?;
+        Ok((outcome.task, outcome.changed))
+    })?;
     to_value(&task)
 }
 
@@ -1076,7 +1085,10 @@ fn trash_task(app: &AppHandle, args: &Value, source: &str) -> Result<Value, Tool
         format!("将任务「{title}」移入回收站"),
         "任务会从工作区隐藏，关联笔记不会被删除；之后可以在 设置 → 回收站 恢复。",
     )?;
-    let task = with_write(app, |db, now| Ok((db.trash_task(&id, now)?, true)))?;
+    let task = with_write(app, |db, now| {
+        let outcome = db.trash_task_outcome(&id, now)?;
+        Ok((outcome.task, outcome.changed))
+    })?;
     to_value(&task)
 }
 
