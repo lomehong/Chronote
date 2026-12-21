@@ -109,3 +109,15 @@
   7. 默认可见 Edge 窗口打开本地测试页「发布版测试页」，PowerShell 窗口标题匹配 `发布版测试页 - 用户配置 1 - Microsoft Edge`；`browser_snapshot` 返回编号元素（`[1] input:text "输入关键词"` 等）；`browser_close` 关闭成功；
   8. 助手页配置 mock 模型后发送「查一下杭州今天的天气」：mock 首轮请求携带 33 个工具 → 流式 `web_search` 工具调用 → 真实必应结果经回环网关回传模型（tool 消息含 `"source":"Bing"`）→ 最终回复「搜索完成：已获得真实必应结果。」；关闭联网开关后 `tools/list` 为 31；主窗口 0 未捕获异常 / `console.error`。
 - **仍未验**：`v0.2.1 → v0.2.2` 的真实在线升级全链路（检查 → 下载 → 验签通过 → 保存协调 → passive NSIS 安装 → 重启后版本变化）；实际 NSIS 安装向导与覆盖安装重启；真实厂商模型端点在线调用；§4 列出的 Chrome 路径、新标签页自动切换、复杂站点（登录 / CAPTCHA / SPA / 下载上传）等场景。
+
+## 6. 追加：Chrome 路径与新标签页切换验证（2026-12-21）
+
+本节追加于 §5 之后，不改写上文历史结论；关闭 §4 / §5 中「Chrome 路径」与「点击 / 提交打开新标签页的自动切换」两项未验（debug 构建验证；release 安装版未单独复测 Chrome）。
+
+- 环境：Windows 11 x64；重新构建的 debug 0.2.2 `chronote.exe` + `chronote-agent.exe`；`CHRONOTE_BROWSER_PATH = C:\Program Files\Google\Chrome\Application\chrome.exe`（Google Chrome 159.0.8154.60）；临时 `CHRONOTE_DATA_DIR`；WebView2 CDP；本地测试站点（127.0.0.1:18456）；**13 / 13 断言通过**。
+- 设置视图 `browser_available` 返回「本机浏览器」（环境变量指定路径的显示名），`browser_enabled = true`。
+- `browser_navigate` 打开测试首页「新标签页测试首页」；PowerShell 枚举到可见 Chrome 窗口标题 `新标签页测试首页 - Google Chrome`。
+- `browser_snapshot` 返回 3 个编号元素：`[1] link "新标签页链接" -> .../page2`、`[2] input:text "关键词"`、`[3] button "新标签提交"`。
+- 点击 `target="_blank"` 链接：`browser_click` 返回 `clicked=true, new_tab=true`；随后 `browser_snapshot` 标题为「第二页」、地址以 `/page2` 结尾，说明 `target_id` 已切换到新标签页。
+- 重新打开首页后 `browser_type(index=2, "杭州雪", submit=true)` 提交 `target="_blank"` 表单：返回 `typed=true, submitted=true, new_tab=true`；随后快照标题为「结果页」、地址含 `/result?q=`，正文含「结果：杭州雪」；Chrome 窗口标题 `结果页 - Google Chrome`。
+- `browser_close` 返回 `closed=true`；主窗口 0 未捕获异常 / `console.error`。

@@ -1115,4 +1115,11 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 - 依赖（根 `[workspace.dependencies]` 唯一声明）：`regex = "1"`、`encoding_rs = "0.8"`、`tungstenite = "0.29"`、`base64 = "0.22"`；`src-tauri` 以 `{ workspace = true }` 引用。外联 `web_search` / `web_fetch` 使用 reqwest 默认系统代理；回环客户端全部 `.no_proxy()`。
 - `ui/src` 仍零网络；浏览器 DOM / 页面内容只在 Rust 侧经 CDP 读取；API Key 不经联网工具传递；网络工具随助手配置触发，默认开、可分别关闭；关闭后网关 / MCP 清单与执行层双重生效。
 - 单元测试：`src-tauri/src/web.rs` 7 项（HTML→文本 / 标题 / 实体、数字 / 未知实体、必应结果解析 / ck 链接解码 / 去重 / limit、本机与私网地址守卫、浏览器 URL 校验、结果链接规范化）；`tools::tests` 工具数更新为 33 并校验全部名称；`chronote-agent` prompt 测试包含 `web_search` / `browser_navigate`。全 workspace **149 通过 + 1 忽略**；前端 **62 项**；fmt / clippy / 结构守卫 / UI 构建通过。
-- 真机 E2E（见 `docs/reports/S13-web-browser.md`）：Mock 走查 **51 / 51**（含设置卡片与开关、MCP 33→31→25→33、web_search / web_fetch 守卫与正文、完整浏览器表单填写 / 提交 / 滚动 / 点击、mock 模型流式工具调用与关闭后隐藏工具）；真实必应 + 公网网页 **4 / 4**；可见窗口模式 **5 / 5**（Edge 窗口标题匹配页面标题）。未验：真实模型端点与实时必应联调、Chrome 路径（本机优先命中 Edge）、点击 / 提交打开新标签页的自动切换、复杂单页应用 / 登录 / CAPTCHA / 文件下载上传、release 安装包 S13 复测、窄窗口设置页走查。
+- 真机 E2E（见 `docs/reports/S13-web-browser.md`）：Mock 走查 **51 / 51**（含设置卡片与开关、MCP 33→31→25→33、web_search / web_fetch 守卫与正文、完整浏览器表单填写 / 提交 / 滚动 / 点击、mock 模型流式工具调用与关闭后隐藏工具）；真实必应 + 公网网页 **4 / 4**；可见窗口模式 **5 / 5**（Edge 窗口标题匹配页面标题）。未验：真实模型端点与实时必应联调、复杂单页应用 / 登录 / CAPTCHA / 文件下载上传、release 安装包 S13 复测、窄窗口设置页走查（Chrome 路径与 target=_blank 新标签页切换已于 2026-12-21 补验，见 §20.6 与 S13 报告 §6）。
+
+### 20.6 验证补记：Chrome 路径与新标签页切换（2026-12-21）
+
+- 用 debug 0.2.2 双 exe、临时数据目录、`CHRONOTE_BROWSER_PATH` 指向本机 Google Chrome 159.0.8154.60，补验此前未覆盖的两条路径：
+  - **Chrome CDP 兼容**：`browser_navigate` / `browser_snapshot` / `browser_close` 在 Chrome 上正常工作，可见窗口标题为 `新标签页测试首页 - Google Chrome` / `结果页 - Google Chrome`；设置视图 `browser_available` 显示「本机浏览器」（环境变量指定路径的显示名）。
+  - **新标签页自动切换**：点击 `target="_blank"` 链接返回 `new_tab=true`，后续 `browser_snapshot` 已作用于新标签页（标题「第二页」、地址 `/page2`）；`browser_type(submit=true)` 提交 `target="_blank"` 表单同样返回 `new_tab=true` 并切换到「结果页」，正文含提交的关键词。
+- 结果：**13 / 13 断言通过**，0 未捕获异常 / `console.error`；详见 `docs/reports/S13-web-browser.md` §6。release 安装版（Actions 构建）未单独复测 Chrome 路径（同一份 `web.rs` 代码）。
