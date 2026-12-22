@@ -24,6 +24,7 @@ import type {
   TaskRow,
   TasksView,
   TodayView,
+  TrayAction,
   UpdateStatus,
   Workspace,
 } from "../shared/contract.ts";
@@ -60,6 +61,7 @@ import { ReviewPage } from "../review/ReviewPage.tsx";
 import { reviewRange, type ReviewRangeMode } from "../review/range.ts";
 import { RecoveryWizard } from "../recovery/RecoveryWizard.tsx";
 import { Sidebar, type PageId } from "./Sidebar.tsx";
+import { parseTrayAction } from "./trayActions.ts";
 import { WindowControls } from "./WindowControls.tsx";
 
 interface Qrow {
@@ -172,6 +174,8 @@ export function App() {
   const focusQueue = useRef<Array<{ fn: () => boolean | void; tries: number }>>([]);
   const pendingFlushRef = useRef<number | null>(null);
   const startupRef = useRef<StartupStatus | null>(null);
+  // 「关闭主窗口时收进托盘」：启动时从设置读取（读取前按默认开），设置窗口改动后经 tray-close-changed 同步。
+  const closeToTrayRef = useRef(true);
   const handlersRef = useRef<{
     keydown: (e: KeyboardEvent) => void;
     onCloseRequested: (event: { preventDefault(): void }) => void;
@@ -180,6 +184,7 @@ export function App() {
     restored: () => void;
     confirmation: (info: AgentConfirmation) => void;
     confirmationClosed: (id: string) => void;
+    trayAction: (action: TrayAction) => void;
   }>({
     keydown: () => {},
     onCloseRequested: () => {},
@@ -188,6 +193,7 @@ export function App() {
     restored: () => {},
     confirmation: () => {},
     confirmationClosed: () => {},
+    trayAction: () => {},
   });
 
   const detailTask =
@@ -1018,6 +1024,10 @@ export function App() {
     });
   };
 
+  /**
+   * 打开已有笔记。默认进预览（2026-12-22 所有者决定：先读后改）；
+   * 显式要求聚焦标题 / 正文（新建并关联后直接写）、或正文为空（没有可预览的内容）时进编辑。
+   */
   const loadNote = async (id: string, focus: "title" | "body" | null = null): Promise<void> => {
     const seq = ++noteLoadSeqRef.current;
     try {
@@ -1025,10 +1035,11 @@ export function App() {
       if (seq !== noteLoadSeqRef.current) return;
       clearNoteTimer();
       noteVerRef.current++;
+      const mode: "edit" | "preview" = focus !== null || note.body.trim() === "" ? "edit" : "preview";
       updateNote({
         id: note.id,
         loaded: true,
-        mode: "edit",
+        mode,
         title: note.title,
         body: note.body,
         baseTitle: note.title,
@@ -1040,6 +1051,7 @@ export function App() {
         previewError: "",
         previewPending: false,
       });
+      if (mode === "preview") requestPreview(note.body);
       if (focus === "title") {
         focusSoon(() => {
           const el = document.querySelector<HTMLInputElement>(".note-title-input");
@@ -1185,10 +1197,12 @@ export function App() {
       if (noteRef.current.id !== noteId) return false;
       clearNoteTimer();
       noteVerRef.current++;
+      // 恢复后保持用户当前所在的模式：预览里恢复就继续看预览，编辑里恢复就继续编辑。
+      const mode = noteRef.current.mode;
       updateNote({
         id: note.id,
         loaded: true,
-        mode: "edit",
+        mode,
         title: note.title,
         body: note.body,
         baseTitle: note.title,
@@ -1202,6 +1216,7 @@ export function App() {
       });
       applyNoteSummary(note);
       void refreshNotes();
+      if (mode === "preview") requestPreview(note.body);
       setNotice({
         kind: "info",
         title: "已恢复历史版本",
@@ -2479,30 +2494,66 @@ export function App() {
   };
 
   // ---------- 窗口关闭：详情未提交三选（产品 7.6）；笔记先完成待保存内容（技术方案 5.4） ----------
-  const onCloseRequested = (event: { preventDefault(): void }): void => {
+  // 关闭去向由设置「关闭主窗口时收进托盘」决定（技术方案 §23）：开 → 处理完未保存内容后隐藏窗口
+  // （应用留在托盘）；关 → 销毁窗口，应用随之退出。托盘菜单「退出」固定走销毁。
+  const destroyWindow = (): void => {
+    void getCurrentWindow().destroy();
+  };
+  const hideToTray = (): void => {
+    void getCurrentWindow()
+      .hide()
+      .catch((e: unknown) => {
+        // 收进托盘失败（不应发生）：未保存内容已经处理完，退回到与「开关关闭」相同的销毁，不让关闭按钮失效。
+        console.warn("收进托盘失败，改为退出", e);
+        destroyWindow();
+      });
+  };
+  /** 详情未提交 → 三选；笔记未保存 → 先保存，失败再三选；都处理完再执行 finish。可能弹出面板等待用户选择。 */
+  const settleBeforeClose = (finish: () => void): void => {
     if (detailRef.current && detailDirtyRef.current) {
-      event.preventDefault();
-      askDetailDiscard(() => {
-        void getCurrentWindow().destroy();
-      }, false);
+      askDetailDiscard(finish, false);
       return;
     }
     const note = noteRef.current;
     if (pageRef.current === "notes" && note.id && (note.save !== "saved" || note.limit !== "")) {
-      event.preventDefault();
       void flushNote().then((ok) => {
-        if (ok) {
-          void getCurrentWindow().destroy();
-        } else {
-          askNoteUnsaved(() => {
-            void getCurrentWindow().destroy();
-          });
-        }
+        if (ok) finish();
+        else askNoteUnsaved(finish);
       });
+      return;
     }
+    finish();
+  };
+  const onCloseRequested = (event: { preventDefault(): void }): void => {
+    // 必须在任何异步处理之前同步阻止默认关闭；收尾统一由 settleBeforeClose 完成（隐藏或销毁）。
+    event.preventDefault();
+    // 恢复向导期间不收进托盘：数据打不开时留在后台没有意义，关闭即退出（与向导自己的「退出」按钮一致）。
+    const inRecovery = startupRef.current?.recovery_required === true;
+    settleBeforeClose(!inRecovery && closeToTrayRef.current ? hideToTray : destroyWindow);
+  };
+  /** 托盘菜单「退出」：与关闭窗口相同的未保存内容处理，但结尾固定是销毁窗口。 */
+  const quitRequested = (): void => {
+    settleBeforeClose(destroyWindow);
+  };
+  // 托盘菜单动作（应用壳已先把窗口叫到前台）。
+  const onTrayAction = (action: TrayAction): void => {
+    if (action.action === "quit") {
+      quitRequested();
+      return;
+    }
+    // 恢复向导期间不切换页面（向导有自己的退出按钮）。
+    if (startupRef.current?.recovery_required) return;
+    if (action.action === "quick-add") {
+      switchPage("today");
+      // 切页可能先经过离开保护；目标没挂载时保留到下一次提交再聚焦。
+      focusSoon(() => focusFirst(".page [data-qrow-input]"));
+      return;
+    }
+    switchPage(action.page);
   };
   handlersRef.current.keydown = handleGlobalKeyDown;
   handlersRef.current.onCloseRequested = onCloseRequested;
+  handlersRef.current.trayAction = onTrayAction;
   handlersRef.current.workspaceChanged = () => {
     void applyExternalWorkspaceChange();
   };
@@ -2632,6 +2683,58 @@ export function App() {
       })
       .catch((e: unknown) => {
         console.warn("注册关闭请求监听失败", e);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // 「关闭主窗口时收进托盘」：启动时读取一次；设置窗口改动后经 tray-close-changed 同步。
+  // 读取完成前按默认（开）处理；若事件先于读取结果到达，以事件为准（读取结果不再覆盖）。
+  useEffect(() => {
+    let disposed = false;
+    let changedByEvent = false;
+    let unlisten: (() => void) | null = null;
+    listen<boolean>("tray-close-changed", (event) => {
+      changedByEvent = true;
+      closeToTrayRef.current = event.payload === true;
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((e: unknown) => {
+        console.warn("注册托盘设置监听失败", e);
+      });
+    void ipc
+      .settingsGet()
+      .then((info) => {
+        if (!disposed && !changedByEvent) closeToTrayRef.current = info.close_to_tray;
+      })
+      .catch(() => {
+        // 读取失败保持默认（开）
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // 系统托盘菜单动作（新建任务 / 前往页面 / 退出）：载荷先经 parseTrayAction 校验。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen<unknown>("tray-action", (event) => {
+      const action = parseTrayAction(event.payload);
+      if (action) handlersRef.current.trayAction(action);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((e: unknown) => {
+        console.warn("注册托盘动作监听失败", e);
       });
     return () => {
       disposed = true;

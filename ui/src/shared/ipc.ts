@@ -201,6 +201,11 @@ export function themeSet(theme: ThemePref): Promise<ThemePref> {
   return invoke<ThemePref>("theme_set", { theme });
 }
 
+/** 保存「关闭主窗口时收进托盘」并广播 `tray-close-changed`（主窗口据此决定关闭是隐藏还是销毁）。 */
+export function trayCloseSet(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("tray_close_set", { enabled });
+}
+
 /** 设置窗口启动后取走待处理的打开请求（取后清空）。 */
 export function settingsTakeOpen(): Promise<SettingsOpenRequest> {
   return invoke<SettingsOpenRequest>("settings_take_open");

@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 
 # 依赖版本只在这里声明一次；成员 crate 一律 `{ workspace = true }`（scripts/structure-guards.sh 守着）。
@@ -27,7 +27,8 @@ uuid = { version = "1", features = ["v7", "serde"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 pulldown-cmark-escape = "0.11"
 rusqlite = { version = "0.32", features = ["bundled"] }
-tauri = { version = "2", features = [] }
+# tray-icon：系统托盘（托盘图标 + 右键菜单，技术方案 §23）；不引入托盘相关的 JS API，权限清单不变。
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"

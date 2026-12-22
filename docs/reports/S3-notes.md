@@ -94,3 +94,8 @@
 - `chronote-core` 已有 `link`（`visible_notes_for_task`、隐藏关联计数）与 `TaskRow.linked_notes`；`chronote-storage` 已有 `link_add`（幂等 `LinkOutcome::Linked | AlreadyLinked`）、`link_remove`、`create_note_linked` / `create_task_linked`（单事务、故障注入测试），可直接包成 `src-tauri` 命令：`link_add`、`link_remove`、`task_create_linked`、`note_create`（可带 `link_task_id`）。
 - S4 待做：任务详情栏「关联笔记」区（列表、隐藏关联提示、关联已有笔记选择器、新建笔记并进入）；笔记页关联条（关联任务胶囊含状态 / 计划日期 / 解除、隐藏关联提示、关联已有任务选择器、新建关联任务弹层）；两个方向「新建并关联」成功后进入目标对象；来源返回（从任务进入笔记 / 从笔记打开任务详情 / 搜索条件暂存与恢复）；AC-18～23、AC-28 相关展示、AC-06 详情未保存与来源返回的衔接。
 - 可复用：`FloatLayer` 选择器模式（S2 的安排已有任务选择器与 S4 关联选择器结构相同）、`SheetView`（解除关联确认）、`TaskDetail`、`NoteSessionView` 与 `withNoteGuard`。
+## 6. 追加：笔记默认进预览（2026-12-22，所有者要求）
+
+- 规则见 ui-design v0.3 §7.4 / S15，实现见技术方案 §22.4：打开已有笔记默认停在「预览」；新建笔记、任务详情「新建笔记」、正文为空的笔记直接进编辑；历史版本恢复保持当前模式；空正文切到预览显示提示。
+- 真机走查（debug 构建 + 临时数据目录 + WebView2 CDP，代码未提交、未发版）**11 / 11**：列表打开有正文的笔记进预览且 Markdown 已渲染（`strong`）；点「编辑」进入编辑；空正文笔记直接进编辑；空正文切预览显示提示；新建笔记进编辑；预览里恢复历史版本仍是预览并显示恢复后的内容；任务详情打开关联笔记进预览且焦点在标题；任务详情「新建笔记」进编辑并聚焦正文；回顾页打开笔记进预览；预览模式下改标题照常自动保存。
+- 自动化门：Rust 158 通过 + 2 忽略、前端 69 项、fmt / clippy / 结构守卫 / UI 构建通过。截图未采集；未验：窄窗口（820×560）下的预览布局、release 安装包复测。

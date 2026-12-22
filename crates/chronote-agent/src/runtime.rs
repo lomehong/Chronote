@@ -7,6 +7,7 @@ use std::sync::Arc;
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use rig_core::completion::{AssistantContent, Message};
+use rig_core::conversation::Author;
 use rig_core::message::AssistantMessage;
 use rig_ecs::model::ModelRefused;
 use rig_ecs::session_log::SessionStore;
@@ -16,10 +17,17 @@ use serde_json::{json, Value};
 
 use crate::bridge::{EventSink, HttpShared};
 use crate::config::{build_models, AgentConfig};
-use crate::prompt;
+use crate::prompt::{self, Capabilities};
 use crate::remote_tools;
 
 pub const ROOT_AGENT_ID: &str = "chronote-assistant";
+
+/// 会话「已经见过」的工具清单落盘位置（`<dataDir>/agent/tools-seen.txt`，一行一个工具名）。
+/// 与 rig 会话目录分开：清空对话由应用壳一并删除；用它判断旧会话是否需要能力变化提示。
+const TOOLS_SEEN_FILE: &str = "tools-seen.txt";
+
+/// 一条用户消息最多自动纠正一次，避免模型反复拒绝时来回循环。
+const MAX_WEB_CORRECTIONS: u8 = 1;
 
 #[derive(Resource, Clone)]
 struct ConfigRes(AgentConfig);
@@ -39,10 +47,28 @@ struct CurrentDate(String);
 #[derive(Resource, Default)]
 struct TurnState(Option<PendingTurn>);
 
+/// 本次进程注册成功的工具名（应用壳已按开关过滤）；读取清单失败时为空。
+#[derive(Resource, Default)]
+struct RegisteredTools(Vec<String>);
+
+/// 注册的工具清单对应的联网 / 浏览器能力。
+#[derive(Resource, Clone, Copy, Default)]
+struct CapsRes(Capabilities);
+
+/// 旧会话还没见过的工具清单变化：`(提示文本, 当前清单)`，只在下一条用户消息前注入一次。
+#[derive(Resource, Default)]
+struct CapabilityNotice(Option<(String, Vec<String>)>);
+
 struct PendingTurn {
     reply: Sender<Value>,
     entries: Vec<DisplayEntry>,
     next_message_index: usize,
+    /// 本回合（含纠正前的回合）是否调用过联网工具。
+    web_tool_called: bool,
+    /// 已经自动纠正过几次。
+    corrections: u8,
+    /// 纠正前被搁置的模型回答：纠正成功就丢弃，纠正失败再放回去。
+    set_aside: Vec<DisplayEntry>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -79,6 +105,9 @@ impl Plugin for ChronoteAgentPlugin {
         app.init_resource::<RootAgent>();
         app.init_resource::<CurrentDate>();
         app.init_resource::<TurnState>();
+        app.init_resource::<RegisteredTools>();
+        app.init_resource::<CapsRes>();
+        app.init_resource::<CapabilityNotice>();
         if let Some(wake) = app.world().get_resource::<Wake>() {
             self.shared.set_wake(wake.clone());
         }
@@ -112,7 +141,16 @@ impl Plugin for ChronoteAgentPlugin {
         if self.config.parent_pipe {
             spawn_parent_pipe_watchdog();
         }
-        app.add_systems(Startup, (capture_wake, register_tools, setup_agent).chain());
+        app.add_systems(
+            Startup,
+            (
+                capture_wake,
+                register_tools,
+                setup_agent,
+                plan_capability_notice,
+            )
+                .chain(),
+        );
         app.add_systems(Update, (drain_say, refresh_prompt_date).before(AgentLoop));
         app.add_systems(
             Update,
@@ -154,13 +192,18 @@ fn capture_wake(wake: Res<Wake>, shared: Res<SharedHttp>) {
 fn register_tools(world: &mut World) {
     let config = world.resource::<ConfigRes>().0.clone();
     match remote_tools::register_remote_tools(world, &config) {
-        Ok(count) => eprintln!("[chronote-agent] 已注册 {count} 个工具"),
+        Ok(names) => {
+            eprintln!("[chronote-agent] 已注册 {} 个工具", names.len());
+            world.insert_resource(RegisteredTools(names));
+        }
         Err(error) => eprintln!("[chronote-agent] 读取工具清单失败：{error}"),
     }
 }
 
 fn setup_agent(world: &mut World) {
     let config = world.resource::<ConfigRes>().0.clone();
+    let names = world.resource::<RegisteredTools>().0.clone();
+    let caps = Capabilities::from_tool_names(names.iter().map(String::as_str));
     let reference = config.model_reference();
     let existing = {
         let mut query = world.query_filtered::<(Entity, &AgentId), With<Agent>>();
@@ -178,13 +221,66 @@ fn setup_agent(world: &mut World) {
     let today = prompt::today_local();
     world.entity_mut(agent).insert((
         Name::new(ROOT_AGENT_ID),
-        SystemPrompt(prompt::build_system_prompt(&today)),
+        SystemPrompt(prompt::build_system_prompt(&today, caps)),
         ToolAccess::all(),
     ));
     connect_agent(world, agent, &reference);
     world.resource_mut::<RootAgent>().0 = Some(agent);
     world.resource_mut::<CurrentDate>().0 = today;
+    world.insert_resource(CapsRes(caps));
     eprintln!("[chronote-agent] 主助手已装配：{reference}");
+}
+
+fn tools_seen_path(config: &AgentConfig) -> std::path::PathBuf {
+    config.data_dir.join("agent").join(TOOLS_SEEN_FILE)
+}
+
+fn parse_tool_list(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn persist_tools_seen(path: &std::path::Path, names: &[String]) {
+    let write = || -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, format!("{}\n", names.join("\n")))
+    };
+    if let Err(error) = write() {
+        eprintln!("[chronote-agent] 无法记录会话已见过的工具清单：{error}");
+    }
+}
+
+/// 旧会话（恢复出至少一条消息）还没见过当前工具清单时，安排一条能力变化提示；
+/// 没有旧会话或清单未变时，直接把当前清单记为「已见过」。
+fn plan_capability_notice(world: &mut World) {
+    let config = world.resource::<ConfigRes>().0.clone();
+    let names = world.resource::<RegisteredTools>().0.clone();
+    if names.is_empty() {
+        return;
+    }
+    let root = world.resource::<RootAgent>().0;
+    let has_session = root
+        .and_then(|agent| world.get::<Conversation>(agent))
+        .is_some_and(|conversation| !conversation.messages().is_empty());
+    let path = tools_seen_path(&config);
+    let seen = std::fs::read_to_string(&path)
+        .ok()
+        .map(|text| parse_tool_list(&text))
+        .filter(|list| !list.is_empty());
+    let notice = if has_session {
+        prompt::capability_notice(seen.as_deref(), &names)
+    } else {
+        None
+    };
+    match notice {
+        Some(text) => world.resource_mut::<CapabilityNotice>().0 = Some((text, names)),
+        None => persist_tools_seen(&path, &names),
+    }
 }
 
 fn connect_agent(world: &mut World, agent: Entity, reference: &str) {
@@ -215,6 +311,7 @@ fn connect_agent(world: &mut World, agent: Entity, reference: &str) {
 
 fn refresh_prompt_date(
     root: Res<RootAgent>,
+    caps: Res<CapsRes>,
     mut current: ResMut<CurrentDate>,
     mut prompts: Query<&mut SystemPrompt>,
 ) {
@@ -224,7 +321,7 @@ fn refresh_prompt_date(
     }
     if let Some(agent) = root.0 {
         if let Ok(mut system_prompt) = prompts.get_mut(agent) {
-            system_prompt.0 = prompt::build_system_prompt(&today);
+            system_prompt.0 = prompt::build_system_prompt(&today, caps.0);
         }
     }
     current.0 = today;
@@ -268,9 +365,26 @@ fn drain_say(world: &mut World) {
             reply: request.reply,
             entries: Vec::new(),
             next_message_index: start_index,
+            web_tool_called: false,
+            corrections: 0,
+            set_aside: Vec::new(),
         });
         events.activity("正在思考…");
         let text = request.text.trim().to_string();
+        // 旧会话还没见过当前工具清单（应用升级或开关变化）：先把能力变化提示放进对话，
+        // 以 plugin 作者投递且不要求回答（Inform），排在用户消息之前，避免模型沿用
+        // 「我没有联网能力」的旧回答。
+        let notice = world.resource_mut::<CapabilityNotice>().0.take();
+        if let Some((notice_text, names)) = notice {
+            world.commands().trigger(Deliver {
+                entity: agent,
+                message: Incoming::new(notice_text, DeliveryMode::Inform)
+                    .with_author(Author::plugin("chronote"))
+                    .literal(),
+            });
+            persist_tools_seen(&tools_seen_path(&world.resource::<ConfigRes>().0), &names);
+            eprintln!("[chronote-agent] 已向旧会话注入工具清单变化提示");
+        }
         // literal：用户文本以 `/` 开头也原样发给模型，不当作 harness 斜杠命令吞掉。
         world.commands().trigger(Deliver {
             entity: agent,
@@ -332,6 +446,9 @@ fn collect_tool_results(
             continue;
         }
         let name = request.call.function.name.as_str().to_string();
+        if name.starts_with("web_") {
+            pending.web_tool_called = true;
+        }
         let result = outcome.tool_result();
         let text = if !result.is_success() {
             let detail = result
@@ -416,6 +533,47 @@ fn scan_conversation(world: &mut World) {
     }
 }
 
+/// 联网工具可用、本回合没有调用、最终回答却在声称没有联网能力：把这一回合里模型说过的话
+/// 搁置，注入一条纠正提示再跑一回合。返回是否已经启动纠正。
+fn start_web_correction(world: &mut World, agent: Entity, finished: &[TurnEnd]) -> bool {
+    if !world.resource::<CapsRes>().0.web {
+        return false;
+    }
+    let [TurnEnd::Answered(text)] = finished else {
+        return false;
+    };
+    if !prompt::denies_web_access(text) {
+        return false;
+    }
+    {
+        let mut state = world.resource_mut::<TurnState>();
+        let Some(pending) = state.0.as_mut() else {
+            return false;
+        };
+        if pending.web_tool_called || pending.corrections >= MAX_WEB_CORRECTIONS {
+            return false;
+        }
+        pending.corrections += 1;
+        let (texts, rest): (Vec<DisplayEntry>, Vec<DisplayEntry>) =
+            std::mem::take(&mut pending.entries)
+                .into_iter()
+                .partition(|entry| entry.role == "assistant");
+        pending.set_aside = texts;
+        pending.entries = rest;
+    }
+    world
+        .resource::<Events>()
+        .0
+        .activity("重新回答：模型刚才误以为没有联网能力，正在重试…");
+    world.commands().trigger(Deliver {
+        entity: agent,
+        message: Incoming::new(prompt::WEB_CORRECTION, DeliveryMode::Steer)
+            .with_author(Author::plugin("chronote"))
+            .literal(),
+    });
+    true
+}
+
 fn finalize_turn(world: &mut World) {
     scan_conversation(world);
     let Some(agent) = world.resource::<RootAgent>().0 else {
@@ -442,9 +600,22 @@ fn finalize_turn(world: &mut World) {
     if finished.is_empty() {
         return;
     }
+    if start_web_correction(world, agent, &finished) {
+        return;
+    }
     let Some(mut pending) = world.resource_mut::<TurnState>().0.take() else {
         return;
     };
+    // 纠正回合没有给出回答：把搁置的第一回合回答放回去，不让用户只剩一条错误。
+    if pending.corrections > 0
+        && finished
+            .last()
+            .is_some_and(|end| matches!(end, TurnEnd::Failed(_) | TurnEnd::Stopped))
+    {
+        let mut restored = std::mem::take(&mut pending.set_aside);
+        restored.append(&mut pending.entries);
+        pending.entries = restored;
+    }
     for end in finished {
         match end {
             TurnEnd::Answered(text) => {

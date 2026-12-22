@@ -255,18 +255,26 @@ fn agent_data_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn remove_agent_sessions(app: &AppHandle) {
-    // 只清 rig 会话目录（<dataDir>/agent/sessions），保留 agent 日志与助手浏览器配置目录；
+    // 只清 rig 会话目录（<dataDir>/agent/sessions）与「会话已见过的工具清单」记录
+    // （<dataDir>/agent/tools-seen.txt），保留 agent 日志与助手浏览器配置目录；
     // Windows 上进程刚退出时句柄可能晚一拍释放，短暂重试几次。
     let dir = agent_data_dir(app).join("sessions");
     for attempt in 0..8 {
         match std::fs::remove_dir_all(&dir) {
-            Ok(()) => return,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Ok(()) => break,
+            Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(error) if attempt == 7 => {
                 eprintln!("[chronote] 清理助手会话目录失败：{error}");
             }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
+    }
+    // 新会话从空开始：工具清单记录随之清掉，助手进程下次启动会重新写入。
+    let seen = agent_data_dir(app).join("tools-seen.txt");
+    match std::fs::remove_file(&seen) {
+        Ok(()) => {}
+        Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!("[chronote] 清理助手工具清单记录失败：{error}"),
     }
 }
 

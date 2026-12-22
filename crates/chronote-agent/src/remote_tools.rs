@@ -32,11 +32,14 @@ struct Manifest {
     tools: Vec<ManifestTool>,
 }
 
-/// 从应用壳工具网关读取工具清单并注册到世界；返回注册数量。
-pub fn register_remote_tools(world: &mut World, config: &AgentConfig) -> Result<usize, String> {
+/// 从应用壳工具网关读取工具清单并注册到世界；返回注册成功的工具名（清单顺序）。
+pub fn register_remote_tools(
+    world: &mut World,
+    config: &AgentConfig,
+) -> Result<Vec<String>, String> {
     let manifest = fetch_manifest(config)?;
     let mut seen = HashSet::new();
-    let mut count = 0usize;
+    let mut registered = Vec::new();
     for entry in manifest {
         let name = entry.name.trim().to_string();
         if name.is_empty() || !seen.insert(name.clone()) {
@@ -67,9 +70,9 @@ pub fn register_remote_tools(world: &mut World, config: &AgentConfig) -> Result<
         .with_annotations(ToolAnnotations::default().with_read_only(entry.read_only));
         let (definition, handler, _liveness) = tool.into_parts();
         world.spawn_tool(definition, handler, ToolOptions::default());
-        count += 1;
+        registered.push(name);
     }
-    Ok(count)
+    Ok(registered)
 }
 
 fn fetch_manifest(config: &AgentConfig) -> Result<Vec<ManifestTool>, String> {

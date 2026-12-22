@@ -568,7 +568,8 @@ pub fn view_trash(state: State<'_, AppState>) -> Result<TrashView, IpcError> {
     Ok(project_trash(&snapshot))
 }
 
-/// 数据目录、库结构版本、主题偏好（`meta.theme`，缺省 system）与最近一次备份成功时间（`meta.last_backup_at`）。
+/// 数据目录、库结构版本、主题偏好（`meta.theme`，缺省 system）、最近一次备份成功时间（`meta.last_backup_at`）
+/// 与「关闭主窗口时收进托盘」（`meta.tray_close_to_tray`，缺省开；技术方案 §23）。
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsInfo {
     pub theme: String,
@@ -576,6 +577,7 @@ pub struct SettingsInfo {
     pub schema_version: String,
     pub last_backup_at: Option<String>,
     pub app_version: String,
+    pub close_to_tray: bool,
 }
 
 /// 主题字面量归一：未知值按默认「跟随系统」处理（不回写库）。
@@ -584,6 +586,12 @@ fn normalize_theme(raw: &str) -> String {
         "light" | "dark" | "system" => raw.to_string(),
         _ => "system".to_string(),
     }
+}
+
+/// `meta.tray_close_to_tray` 的读取口径：只有显式存了 `"0"` 才是关闭；缺省或其它值一律按开
+/// （旧库没有这个键，升级后应保持「关闭即收进托盘」的默认行为）。
+fn close_to_tray_from_meta(raw: Option<&str>) -> bool {
+    raw != Some("0")
 }
 
 #[tauri::command]
@@ -598,6 +606,11 @@ pub fn settings_get(state: State<'_, AppState>) -> Result<SettingsInfo, IpcError
         .map(|t| normalize_theme(&t))
         .unwrap_or_else(|| "system".to_string());
     let last_backup_at = db.meta_get("last_backup_at").map_err(IpcError::from)?;
+    let close_to_tray = close_to_tray_from_meta(
+        db.meta_get("tray_close_to_tray")
+            .map_err(IpcError::from)?
+            .as_deref(),
+    );
     let schema_version = db
         .schema_version()
         .map_err(IpcError::from)?
@@ -608,7 +621,28 @@ pub fn settings_get(state: State<'_, AppState>) -> Result<SettingsInfo, IpcError
         schema_version,
         last_backup_at,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        close_to_tray,
     })
+}
+
+/// 保存「关闭主窗口时收进托盘」到 `meta.tray_close_to_tray`（单事务），并广播 `tray-close-changed`
+/// 让主窗口即时采用新的关闭行为（主窗口的 `onCloseRequested` 按它决定隐藏还是销毁）。
+#[tauri::command]
+pub async fn tray_close_set(app: AppHandle, enabled: bool) -> Result<bool, IpcError> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+        db.meta_set("tray_close_to_tray", if enabled { "1" } else { "0" })
+            .map_err(IpcError::from)
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))??;
+    let _ = app.emit("tray-close-changed", enabled);
+    Ok(enabled)
 }
 
 /// 保存主题偏好（system / light / dark）到 `meta.theme`（单事务），并广播 `theme-changed` 让所有窗口即时换主题。
@@ -649,7 +683,7 @@ pub async fn open_settings(
         view: view.filter(|v| {
             matches!(
                 v.as_str(),
-                "data" | "trash" | "appearance" | "agent" | "about"
+                "general" | "data" | "trash" | "appearance" | "agent" | "updates" | "about"
             )
         }),
         trash_kind: trash_kind.filter(|v| matches!(v.as_str(), "task" | "note")),
@@ -1283,4 +1317,20 @@ pub async fn debug_bench_snapshot(
     })
     .await
     .map_err(|e| IpcError::storage(format!("后台快照测量失败：{e}")))?
+}
+
+#[cfg(test)]
+mod tray_settings_tests {
+    use super::close_to_tray_from_meta;
+
+    #[test]
+    fn close_to_tray_defaults_on_and_only_explicit_zero_disables() {
+        // 旧库没有这个键：升级后保持「关闭即收进托盘」。
+        assert!(close_to_tray_from_meta(None));
+        assert!(close_to_tray_from_meta(Some("1")));
+        assert!(!close_to_tray_from_meta(Some("0")));
+        // 未知值不改变默认行为。
+        assert!(close_to_tray_from_meta(Some("true")));
+        assert!(close_to_tray_from_meta(Some("")));
+    }
 }

@@ -389,6 +389,8 @@ async fn run_cycle_inner(app: &AppHandle, manual: bool) -> Result<UpdateStatus, 
         status.state = "installing".to_string();
         status.message = "更新已安装，正在重启…".to_string();
     });
+    // 重启不运行析构：先显式移除托盘图标，否则新实例启动后任务栏会多出一个幽灵图标（技术方案 §23）。
+    crate::tray::remove(app);
     app.restart();
 }
 

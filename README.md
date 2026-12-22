@@ -25,7 +25,7 @@
 - **历史版本（S12）**：每次保存自动把保存前的标题与正文留作历史版本（空转与空白初始内容不记；每篇保留最近 50 版）；笔记工具栏「历史版本」打开两栏弹层（左侧列表、右侧安全预览），可一键恢复到任意版本，恢复前的当前内容会自动再存为历史版本（可再恢复回来）；回收站中的笔记历史隐藏、永久删除时级联清理。
 - **双向关联**：任务 ↔ 笔记多对多；从任务新建笔记 / 从笔记新建任务并关联（单事务）、关联已有对象、解除关联、来源返回上下文、回收站隐藏关联提示与「前往回收站」。
 - **回顾**：最近七天 / 自然周、三张统计卡（完成任务 / 新建笔记 / 待继续计划）、三节列表，按当前记录统计；待继续计划可就地改期或取消安排。
-- **回收站与设置**：独立设置窗口（数据管理 / 回收站 / 外观 / 关于）；恢复、永久删除（二次确认，只删所选对象及其关联）；浅色 / 深色 / 跟随系统三选并跨窗口即时生效；回收站不会自动清空。
+- **回收站与设置**：独立设置窗口（常规 / 数据管理 / 回收站 / 外观 / 助手 / 更新 / 关于）；恢复、永久删除（二次确认，只删所选对象及其关联）；浅色 / 深色 / 跟随系统三选并跨窗口即时生效；回收站不会自动清空。
 - **备份与恢复**：完整备份为版本化 JSON + 规范化 SHA-256 校验和（当前格式版本 2，包含任务、笔记、笔记历史版本、关联与回收站；仍可读取版本 1 旧备份）；恢复前六步检查（格式 / 版本 / 校验和 / 字段 / 关联完整性 / 数量）；恢复前自动生成恢复前备份，单事务整体替换、不合并；跨窗口保存协调（备份 / 恢复前先完成主窗口未保存编辑）；数据无法打开时不删除原文件，改名保留并进入恢复向导（从备份恢复 / 退出）。
 - **Agent 结合（可选，默认关闭；模型配置后助手可使用可关闭的联网与浏览器工具）**：
   - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份）；模型循环由独立的 **rig-harness 0.47.1** headless 助手进程（`chronote-agent.exe`）承担，支持流式文字回复、工具活动提示、会话日志恢复（rig-memory `DirStore`）与上下文压缩；界面展示经 `agent-stream` 事件实时更新，接口 / 网络错误如实显示，不伪造成功。
@@ -34,6 +34,7 @@
   - **联网搜索与本机浏览器（S13，设置 → 助手 可分别关闭）**：`web_search` 免密钥解析必应结果页（标题 / 链接 / 摘要，最多 10 条）；`web_fetch` 读取公开网页正文（仅公网 http/https 80/443、拒绝本机与内网地址、重定向逐跳复核、2 MB 上限、HTML→纯文本）；`browser_navigate` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_close` 通过本机回环 CDP 操作一个助手专用的 Microsoft Edge / Google Chrome 实例（独立配置目录，不读取日常浏览器登录态；默认可见窗口）。关闭开关后工具从助手与 MCP 清单隐藏并拒绝调用，关闭浏览器开关会立即关闭专用浏览器。
 - **在线升级（默认开启）**：启动后约 4 秒自动检查（之后每 6 小时）GitHub Releases 最新版本；发现新版本自动下载、用内置公钥校验 minisign 签名、通过既有保存握手协调主窗口未保存编辑，然后以 passive 模式启动 NSIS 安装器（仅进度条、无需点击，`/R` 自动重启新版本）；主窗口右下角显示下载 / 安装进度，自动检查失败不打扰主窗口；设置 → 更新 可关闭自动更新、查看状态 / 版本说明 / 最近检查 / 错误，或手动「检查更新」（同样自动完成下载安装）。签名发布与密钥说明见 [在线升级与发布流程](docs/release-update.md)。
 - **快捷键与快速录入**：集中维护的快捷键清单，按 `?`（或侧栏「快捷键」入口）打开速查面板（主窗口与设置窗口均支持，输入框内不拦截）；把任务 / 笔记移入回收站后的提示条提供「撤销」；任务页新建行支持轻量日期解析（今天 / 明天 / 后天、周X / 下周X / 本周X、M 月 D 日 / YYYY 年 M 月 D 日）并内联高亮日期词，自动日期胶囊可点击日历覆盖或一键清除（清除后日期词保留在标题里）。
+- **系统托盘**：主窗口关闭按钮默认把窗口收进系统托盘（应用留在后台，助手与本地 MCP 继续可用；设置 → 常规 可关掉，关掉后点关闭即退出）；左键点托盘图标显示主窗口；右键菜单：显示主窗口 / 新建任务 / 前往各页面 / 设置 / 退出时简。托盘「退出」与关闭窗口走同一套未保存内容处理（详情三选 / 笔记先落盘）后才退出。Windows 11 默认把新图标收在任务栏「^」隐藏图标区，可拖到常显区。
 - **体验**：仅键盘可完成主流程（Tab / Shift+Tab / Enter / Esc / 方向键）；窄窗口（最小 820×560）图标侧栏、周视图纵向堆叠、整宽详情层；`prefers-reduced-motion` 支持；界面零网络请求（CSP 仅允许 IPC；`ui/src` 无网络调用或 URL 字面量）。
 
 ## 技术栈与架构
@@ -88,7 +89,7 @@ cargo build -p chronote-agent -p chronote --features chronote/custom-protocol --
 
 > 编译资源提示：所有会编译的 Cargo 命令请显式加 `--jobs 2`，不要并行运行多个 Cargo 构建；开发机曾因 Cargo 高并发导致整机卡死。
 >
-> 可选 Agent：启动后到「设置 → 助手」配置模型提供方 / Base URL / 模型 / API Key 即可使用内置助手；同页「联网与浏览器」可开关联网搜索 / 网页读取（默认开）与本机浏览器操作（默认开，需本机安装 Microsoft Edge 或 Google Chrome）；本地 MCP 默认关闭，启用后仅监听本机回环地址。详见 [Agent 接入指南](docs/agent-integration.md)。在线升级：到「设置 → 更新」可开关自动更新、手动检查或查看错误；发布新版本见 [在线升级与发布流程](docs/release-update.md)。自动化 / 便携可用 `CHRONOTE_DATA_DIR` 指定独立数据目录。
+> 可选 Agent：启动后到「设置 → 助手」配置模型提供方 / Base URL / 模型 / API Key 即可使用内置助手；同页「联网与浏览器」可开关联网搜索 / 网页读取（默认开）与本机浏览器操作（默认开，需本机安装 Microsoft Edge 或 Google Chrome）；本地 MCP 默认关闭，启用后仅监听本机回环地址。详见 [Agent 接入指南](docs/agent-integration.md)。在线升级：到「设置 → 更新」可开关自动更新、手动检查或查看错误；发布新版本见 [在线升级与发布流程](docs/release-update.md)。系统托盘：点主窗口关闭按钮默认收进托盘，右键托盘图标选「退出时简」才退出（设置 → 常规 可关掉「关闭主窗口时收进托盘」）。自动化 / 便携可用 `CHRONOTE_DATA_DIR` 指定独立数据目录。
 
 ## 测试与质量门
 
@@ -101,10 +102,10 @@ npm --prefix ui run check      # tsc --noEmit + eslint + node --test
 npm --prefix ui run build
 ```
 
-- Rust 工作区测试：**149 通过 / 1 忽略**（src-tauri 17 项、chronote-agent 8 项、chronote-core 55 项、chronote-markdown 14 项、chronote-storage 55 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
-- 前端单测：**62 项**（含 S12 历史版本契约 2 项与 S13 工具设置字段更新；S11 后并发会话新增的设置窗口测试 1 项；S10 更新状态辅助 4 项与契约 1 项；S9 新增 8 项；既有 44 项；品牌改造 2 项）。
+- Rust 工作区测试：**159 通过 / 2 忽略**（src-tauri 18 项、chronote-agent 14 项、chronote-core 55 项、chronote-markdown 14 项、chronote-storage 58 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write` 与 `perf_probe_notes_history_backup`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
+- 前端单测：**72 项**（合约镜像 20、格式化 10、快速录入日期 5、分组 5、笔记 4、更新状态 4、搜索调度 4、列表行 3、回顾 3、系统托盘载荷校验 3、图标 2、品牌 2、键位 2、双向关联 2、备份 1、主题 1、设置窗口 1）。
 - 结构守卫：禁止 `unsafe`、纯逻辑 crate 不依赖 Tauri、前端零网络、能力逐项授权、依赖版本只在根 `Cargo.toml` 声明、字体分片与许可证齐全、外联跟随系统代理 / 回环 `no_proxy()`。
-- 真机走查（WebView2 调试端口 + CDP）覆盖全部验收场景，记录与截图见 [`docs/reports/`](docs/reports/)。S12 / S13 真机 E2E：历史版本 Mock 走查 51 / 51、真实必应搜索 + 公网网页读取 4 / 4、可见窗口浏览器模式 5 / 5（见 `docs/reports/S12-note-revisions.md`、`docs/reports/S13-web-browser.md`）。性能实测（release，10,000 任务 / 1,000 篇平均 5,000 字符笔记）全部预算内，详见 [`docs/reports/S8-polish-acceptance.md`](docs/reports/S8-polish-acceptance.md)。
+- 真机走查（WebView2 调试端口 + CDP）覆盖全部验收场景，记录与截图见 [`docs/reports/`](docs/reports/)。S12 / S13 真机 E2E：历史版本 Mock 走查 51 / 51、真实必应搜索 + 公网网页读取 4 / 4、可见窗口浏览器模式 5 / 5（见 `docs/reports/S12-note-revisions.md`、`docs/reports/S13-web-browser.md`）。性能实测（release，10,000 任务 / 1,000 篇平均 5,000 字符笔记）全部预算内，详见 [`docs/reports/S8-polish-acceptance.md`](docs/reports/S8-polish-acceptance.md)。系统托盘真机走查 29 / 29（见 `docs/reports/system-tray-2026-12-22.md`）。
 
 ## 数据与隐私
 
@@ -142,7 +143,7 @@ chronote/
 
 - [产品设计 v0.1](docs/product-design-v0.1.md) —— 需求权威（规则 5.x～8.x、验收 AC-01～AC-38）
 - [技术方案 v0.1](docs/technical-design-v0.1.md) —— 分层、数据模型、事务边界、IPC、备份格式、测试矩阵、实施切片
-- [界面设计 v0.3](docs/ui-design-v0.3.md) —— 令牌、字阶、布局、控件、主题、动效与状态表（当前界面权威；含 S9～S13 扩展节）
+- [界面设计 v0.3](docs/ui-design-v0.3.md) —— 令牌、字阶、布局、控件、主题、动效与状态表（当前界面权威；含 S9～S16 扩展节）
 - [Agent 接入指南](docs/agent-integration.md) —— 内置助手配置、33 个共享工具（含联网搜索 / 网页读取 / 本机浏览器）、本地 MCP / stdio 桥配置与确认语义
 - [在线升级与发布流程](docs/release-update.md) —— 更新签名密钥、GitHub Release 发布、自动升级行为与排查
 - [安全策略](SECURITY.md) / [贡献指南](CONTRIBUTING.md) / [第三方许可说明](THIRD_PARTY_NOTICES.md)
@@ -162,15 +163,17 @@ chronote/
   - S11 rig-harness 助手运行时：`S11-harness-runtime.md`
   - S12 笔记历史版本：`S12-note-revisions.md`
   - S13 联网搜索与本机浏览器：`S13-web-browser.md`
+  - 性能优化 P0～P6：`perf-optimization-2026-12-21.md`
+  - 系统托盘：`system-tray-2026-12-22.md`
 - [AGENTS.md](AGENTS.md) —— 开发约定、红线、常用命令与切片状态
 
 ## 当前状态
 
-版本 `0.2.3`：GitHub Release [v0.2.3](https://github.com/lomehong/Chronote/releases/tag/v0.2.3) 已于 2026-12-21（UTC 2026-12-21T14:39:07Z）发布，包含**性能优化 P0～P6**与**长中文布局变慢的根因修复（中文字体合并为单文件）**，并去掉了关于页版本号后的「（首版）」（安装包解包版真机冒烟 9 / 9，见 `docs/reports/perf-optimization-2026-12-21.md` §8）。此前的 `v0.2.2`（2026-12-21）包含 **S12 笔记历史版本**与 **S13 联网搜索 / 本机浏览器**（S12 见 `docs/reports/S12-note-revisions.md`，S13 见 `docs/reports/S13-web-browser.md`）。`v0.2.1` 发布于 2026-12-20，修复了应用内更新器不读取 Windows 系统代理导致慢速网络下升级失败的问题（reqwest 启用 `system-proxy`、错误根因展开、下载自动重试最多 3 次、连接 / 卡死超时替代 300 秒硬上限、回环客户端 `no_proxy()`；详见 `docs/reports/S10-online-update.md` §8–§9）。
+版本 `0.2.4`：GitHub Release [v0.2.4](https://github.com/lomehong/Chronote/releases/tag/v0.2.4) 发布于 2026-12-22，包含**系统托盘与菜单**（主窗口关闭按钮默认收进托盘、右键菜单 显示主窗口 / 新建任务 / 前往 / 设置 / 退出，设置 → 常规 可关）、**笔记默认进预览**与**助手联网能力的会话一致性**（修复旧会话里模型沿用「没有联网能力」回答的问题）。此前的 `v0.2.3` 已于 2026-12-21（UTC 2026-12-21T14:39:07Z）发布，包含**性能优化 P0～P6**与**长中文布局变慢的根因修复（中文字体合并为单文件）**，并去掉了关于页版本号后的「（首版）」（安装包解包版真机冒烟 9 / 9，见 `docs/reports/perf-optimization-2026-12-21.md` §8）。此前的 `v0.2.2`（2026-12-21）包含 **S12 笔记历史版本**与 **S13 联网搜索 / 本机浏览器**（S12 见 `docs/reports/S12-note-revisions.md`，S13 见 `docs/reports/S13-web-browser.md`）。`v0.2.1` 发布于 2026-12-20，修复了应用内更新器不读取 Windows 系统代理导致慢速网络下升级失败的问题（reqwest 启用 `system-proxy`、错误根因展开、下载自动重试最多 3 次、连接 / 卡死超时替代 300 秒硬上限、回环客户端 `no_proxy()`；详见 `docs/reports/S10-online-update.md` §8–§9）。
 
-实施切片 **S0～S13 全部落地并验收**，并在 2026-12-21 完成**性能优化 P0～P6**（`docs/reports/perf-optimization-2026-12-21.md`）：存储层摘录 / 历史摘要缓存与任务空转检测、搜索防抖、笔记列表虚拟化、助手流式增量合并，以及长中文布局超线性变慢的根因修复（中文字体由 unicode-range 切片合并为单文件）。release 实测（10k 任务 / 1k 笔记，p95）：10 万字笔记输入到绘制 41–48 ms、搜索含防抖 266–280 ms、历史版本列表打开约 10 ms、页面切换 54–62 ms，全部在预算内；可用 `node scripts/perf-ui-smoke.mjs` 复测。
+实施切片 **S0～S13 全部落地并验收**，并在 2026-12-21 完成**性能优化 P0～P6**（`docs/reports/perf-optimization-2026-12-21.md`）、2026-12-22 落地系统托盘（`docs/reports/system-tray-2026-12-22.md`）：存储层摘录 / 历史摘要缓存与任务空转检测、搜索防抖、笔记列表虚拟化、助手流式增量合并，以及长中文布局超线性变慢的根因修复（中文字体由 unicode-range 切片合并为单文件）。release 实测（10k 任务 / 1k 笔记，p95）：10 万字笔记输入到绘制 41–48 ms、搜索含防抖 266–280 ms、历史版本列表打开约 10 ms、页面切换 54–62 ms，全部在预算内；可用 `node scripts/perf-ui-smoke.mjs` 复测。
 
-自动化：Rust **153 项测试通过**（+2 手动性能探针忽略项）、前端 **69 项单测**、结构守卫、fmt / clippy 与真机自动化走查（S12/S13 Mock 51 / 51、真实必应 + 公网读取 4 / 4、可见窗口浏览器 5 / 5、笔记列表虚拟化 9 / 9）全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实模型端点在线调用、实际 NSIS 安装向导运行、上下文压缩真机触发、真实 NSIS 安装重启、真实模型 + 实时必应联调、安装版 S12/S13 复测等）已在 S9～S13 与性能优化报告中列明。
+自动化：Rust **159 项测试通过**（+2 手动性能探针忽略项）、前端 **72 项单测**、结构守卫、fmt / clippy 与真机自动化走查（S12/S13 Mock 51 / 51、真实必应 + 公网读取 4 / 4、可见窗口浏览器 5 / 5、笔记列表虚拟化 9 / 9）全部通过；产品文档 AC-01～AC-38 逐条核对完成。未验项（真实模型端点在线调用、实际 NSIS 安装向导运行、上下文压缩真机触发、真实 NSIS 安装重启、真实模型 + 实时必应联调、安装版 S12/S13 复测等）已在 S9～S13、性能优化与系统托盘报告中列明。
 
 ## 字体与许可
 

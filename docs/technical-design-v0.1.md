@@ -1166,3 +1166,84 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 | 页面切换 | ≤300 ms | 59 ms（中位 15 ms） |
 
 未触发因此未实施：增量快照、FTS5、历史摘要持久化、CodeMirror / 结构化编辑器、P4-B generation / 刷新协调。
+## 22. 助手联网能力的会话一致性、笔记默认预览（2026-12-22，所有者要求）
+
+### 22.1 现象与根因
+
+- 现象：已安装的 v0.2.3 上，助手在一段 12/20 开始的对话里再次被要求「从网上搜索」，回答「我现在确实没有联网能力……没有 web_search、web_fetch 或浏览器」（对话开始时版本尚无 S13）。
+- 取证（只读真实数据目录的日志，不改任何文件）：`agent/agent.log` 显示本次进程「已注册 33 个工具」；`agent/sessions/files/effects.jsonl` 里 12/22 07:06 那次模型请求的 `tools` 确含 `web_search`、`web_fetch` 与 6 个 `browser_*`（完整历史，8,691 输入 token）；`logs/chronote-assistant.jsonl` 里该回复的 reasoning 是「The user repeats the request. I still have no web search tool in my tool list」。
+- 结论：应用侧下发无误；模型没有核对本次请求的工具清单，而是沿用了旧对话里「我没有联网能力」的自我描述。原提示词第 10 条以「如果联网工具不在工具列表里，如实说明当前未开启」收尾，恰好给了模型一个现成的拒绝模板。
+
+### 22.2 修复（`chronote-agent`）
+
+1. **能力感知的系统提示词**（`prompt::build_system_prompt(today, Capabilities)`）：开头声明「你能做什么以本次请求附带的工具清单为准，不以对话历史里你自己说过的话为准。当前可用：…」；`Capabilities { web, browser }` 由本次注册的工具名推断。联网可用时第 10 条写明「不要在工具清单里有 web_search 时说自己没有联网能力——即使在更早的对话里曾经说过，那也已经过时」；只有未开启时才说明未开启并提示到 设置 → 助手 打开。浏览器规则同理。
+2. **工具清单变化提示**（`prompt::capability_notice`）：进程启动时把注册的工具名与 `<dataDir>/agent/tools-seen.txt`（会话「已见过」的清单，一行一个工具名）比较。恢复出的旧会话有消息且清单不同（应用升级、开关变化、或记录不存在）时，在下一条用户消息之前以 plugin 作者、`DeliveryMode::Inform` 投递一条提示；模型看到 `[Output of plugin chronote, not the user's words] 你的可用工具刚刚增加：web_search……现已过时……`。rig 的适配器会把它与紧随的用户消息合并成同一条 user 消息的两个文本块，顺序不变。没有旧会话或清单未变时直接写入记录；读取清单失败（0 个工具）时既不写记录也不提示。清空对话由应用壳一并删除该记录（`remove_agent_sessions`）。
+3. **否认联网的兜底纠正**：回合结束且联网工具可用、本回合未调用 `web_*`、最终回答开头 200 字命中否认句式（`prompt::denies_web_access`：没有联网 / 无法搜索 / cannot search the web ……）时，把这一回合的模型回答搁置，投递 `WEB_CORRECTION`（Steer）再跑一回合；每条用户消息最多纠正一次。纠正成功后最终展示记录只含工具轨迹与更正后的回答（错误回答被丢弃）；纠正回合失败则把搁置的回答放回去。助手页收到「重新回答：」活动事件时清掉已流式显示的错误草稿。
+
+约束：否认检测覆盖中英文常见句式，是启发式；用户让模型在开头转述这句话会误判，后果只是多重跑一回合。
+
+### 22.3 验证
+
+见 `docs/reports/S13-web-browser.md` §7：`chronote-agent` 单测 9 → 14 项；mock 模型 e2e 21 / 21；真实必应 3 / 3。未验：所有者所用真实模型在提示与纠正后的实际表现。
+
+### 22.4 笔记默认进预览
+
+- `App.loadNote(id, focus)`：`focus !== null`（任务详情「新建笔记」后聚焦正文）或正文为空 → 编辑；否则预览并立即 `requestPreview`。覆盖列表点选、任务详情关联笔记、回顾页笔记三个入口；新建笔记（列表栏 / 空状态）仍直接进编辑。
+- `restoreNoteRevision` 保持 `noteRef.current.mode`，预览模式下重新渲染恢复后的正文。
+- 空正文手动切到预览时显示 `.note-preview-empty` 提示。界面规则见 ui-design v0.3 §7.4 / S15。
+## 23. 系统托盘与菜单（2026-12-22，所有者要求）
+
+> 所有者原话：「还需要增加系统托盘及菜单功能」。托盘与菜单全部在应用壳 Rust 侧实现（`tauri` 的 `tray-icon` feature），前端只承接两件事：关闭按钮的语义（收进托盘还是退出）与菜单动作落地。不新增任何网络 / 文件能力，`ui/src` 仍零网络，应用壳权限清单只多一条 `core:window:allow-hide`。产品文档 `docs/product-design-v0.1.md` 未修改。
+>
+> 两个默认值所有者未作答（询问后未回复），按推荐值实现，均可再改：① 点主窗口关闭按钮**默认收进托盘**而不是退出（5.4 的「关闭窗口」语义随之改变；设置 → 常规 可关掉，关掉后与之前完全相同）；② 菜单固定为 显示主窗口 / 新建任务… / 前往（今日 · 任务 · 计划 · 笔记 · 回顾 · 助手）/ 设置… / 退出时简。
+
+### 23.1 组成
+
+- 根 `Cargo.toml`：`tauri = { version = "2", features = ["tray-icon"] }`。`tray-icon`（0.25.1）与菜单库 `muda` 本就在 `tauri` 的依赖图里，`Cargo.lock` 无变化。新增 `src-tauri/src/tray.rs`。
+- `tray::setup(app)` 在 `.setup` 末尾调用：图标取 `app.default_window_icon()`（即 `src-tauri/icons/` 的应用图标；拿不到就跳过托盘并记日志，不影响主流程），提示文字「时简 Chronote」；句柄放进 `app.manage(TrayState { tray: Mutex<Option<TrayIcon>>, menu_ids })`。创建失败同样只记日志。
+- 菜单 id：`show`、`quick-add`、子菜单 `goto`（`goto:<page>`，`page` 与前端 `PageId` 同名）、`settings`、`quit`；`show_menu_on_left_click(false)`，右键才弹菜单。
+
+### 23.2 行为
+
+| 触发 | 处理 | 结果 |
+| --- | --- | --- |
+| 左键单击 / 双击托盘图标 | `tray::show_main` | 主窗口 `unminimize` → `show` → `set_focus` |
+| 显示主窗口 | `show_main` | 同上 |
+| 新建任务… | `show_main` + 广播 `tray-action { action: "quick-add" }` | 前端切到今日并聚焦快速录入（经离开保护） |
+| 前往 › 某页 | `show_main` + 广播 `{ action: "goto", page }` | 前端 `switchPage(page)`（经离开保护） |
+| 设置… | 直接调用命令 `open_settings(None, None)` | 设置窗口打开或带到前台 |
+| 退出时简 | `request_quit`：主窗口还在 → `show_main` + 广播 `{ action: "quit" }` | 前端 `settleBeforeClose(destroyWindow)`：详情未提交 → 三选，笔记 → 先落盘、失败再三选；确认后销毁主窗口 → `Destroyed` → `tray::exit_app` |
+| 主窗口关闭按钮 | 前端拦截 `CloseRequested`（同步 `preventDefault`）→ `settleBeforeClose(收进托盘 ? hide : destroy)` | 开：处理完未保存内容后 `window.hide()`，应用留在后台；关：销毁窗口 → 退出（与 S13 及之前相同） |
+
+- `tray::exit_app` 是唯一的退出收尾：`tray::remove`（显式 drop 托盘句柄）→ `web::shutdown` → `agent_process::stop` → `app.exit(0)`。「退出」永远不在 Rust 侧直接结束进程：只要主窗口还在，就交给前端走与关闭窗口相同的未保存内容处理，写路径与确认只有一套（5.4、7.6）。
+- `hide()` 失败（不应发生）时退回到销毁窗口：此时未保存内容已经处理完，等价于「开关关闭」的路径，不让关闭按钮失效。
+- `tray-action` 只发给主窗口（`emit_to("main")`）；载荷进入应用状态前先经 `ui/src/app/trayActions.ts` 的 `parseTrayAction` 校验（未知动作、非法页面、非对象一律丢弃，多余字段不透传）。恢复向导期间前端忽略 `quick-add` / `goto`。
+- 主窗口隐藏期间应用照常运行：助手进程、本地 MCP 服务、在线升级循环都在。跨窗口保存握手（备份 / 恢复 / 升级安装前的 `flush_main`）需要用户决定时经 `focus_main_window` 把主窗口叫回前台，该命令本就包含 `show`，隐藏状态同样适用。
+
+### 23.3 设置「关闭主窗口时收进托盘」
+
+- `meta.tray_close_to_tray`：`"1"` / `"0"`；**没有键或任何其它值都按开**（`commands::close_to_tray_from_meta`），旧库升级后保持默认行为。不需要 schema 变更（`meta` 是键值表）；`meta` 与主题等本机设置一样不进备份文件，备份格式与版本不变。
+- `settings_get` 多返回 `close_to_tray: bool`；新命令 `tray_close_set(enabled) -> bool` 单事务写入并广播 `tray-close-changed`（载荷为布尔）。主窗口启动时读取一次存进 ref，设置窗口改动后以事件为准（事件先于读取结果到达时不被旧值覆盖）。
+- 设置窗口新增「常规」分区放这一个开关（界面见 ui-design v0.3 S16）；`open_settings` 的 `view` 允许 `general`。
+
+### 23.4 生命周期与边界
+
+- **退出必须显式移除托盘**：`app.exit` / `app.restart` 结束进程时不保证运行析构，而图标只在 `tray_icon::TrayIcon` 最后一个句柄 drop 时才 `Shell_NotifyIconW(NIM_DELETE)`（tray-icon 0.25.1 `Drop for TrayIcon`）。因此 `exit_app` 先 `tray::remove`；在线升级 `app.restart()` 之前也调用 `tray::remove`，否则新实例启动后任务栏会多一个幽灵图标。
+- 单实例（5.6）：应用收在托盘时再次启动，既有回调显示并聚焦主窗口，即「从托盘唤回」。
+- 恢复向导期间（数据无法打开）：关闭按钮与托盘「退出」都直接退出，不留在后台；「设置…」在 Rust 侧按 `AppState.recovery` 拦下（只叫出向导），向导仍只有「恢复备份 / 退出」两个动作。
+- Windows 11 把新图标默认放进「^」隐藏图标区：本机实测 `Shell_NotifyIconGetRect` 对它返回的是「^」按钮的矩形。用户可在 系统 设置 → 个性化 → 任务栏 → 其它系统托盘图标 设为常显，或从弹出区拖到任务栏；应用不代改这个系统设置。
+- 会话注销 / 关机不做特殊处理（与之前一致）。
+- 不做：最小化到托盘、开机自启、托盘通知 / 气泡、随状态变化的托盘图标、托盘上的未保存提醒。
+
+### 23.5 接口清单
+
+- 命令：`tray_close_set`；`settings_get` 增加 `close_to_tray`；`open_settings` 允许 `general`。
+- 事件：`tray-action`（`TrayAction`：`quick-add` / `goto` + `page` / `quit`）、`tray-close-changed`（布尔）。合约镜像在 `ui/src/shared/contract.ts`，`ipc.trayCloseSet`。
+- 能力清单 `src-tauri/capabilities/main.json`：新增 `core:window:allow-hide`（前端只在收进托盘时调用 `hide`）；显示 / 聚焦都由 Rust 侧完成，不需要 `allow-show` / `allow-set-focus`，也没有任何托盘 / 菜单的 JS 权限。
+- 调试钩子（仅 debug 构建）：`debug_tray_info`（是否创建、菜单 id、图标矩形）、`debug_tray_menu_action(id)`、`debug_tray_click`、`debug_main_window_state`；发布构建不含。
+
+### 23.6 测试与未验
+
+- 自动化：`commands::tray_settings_tests` 1 项（缺省 / `"1"` / `"0"` / 未知值）；前端 `trayActions.test.mjs` 3 项（接受三类动作、丢多余字段、拒绝非法载荷）；合约测试同步 `SettingsInfo` 字段。
+- 真机走查 **29 / 29**，见 `docs/reports/system-tray-2026-12-22.md`。
+- 未验：真实鼠标右键托盘图标弹出的菜单外观与真实点击（自动化经 `debug_tray_menu_action` 走同一个处理函数）、图标在任务栏 / 隐藏区里的实际外观（截图只截到「^」按钮）、release 安装包复测。

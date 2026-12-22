@@ -91,7 +91,8 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     track(
       listen<string>("agent-activity", (event) => {
         if (typeof event.payload === "string" && event.payload.trim() !== "") {
-          if (event.payload.startsWith("调用工具：")) {
+          // 工具调用开始、或助手进程纠正模型的「没有联网能力」回答时，流式草稿不再属于最终回答：清掉。
+          if (event.payload.startsWith("调用工具：") || event.payload.startsWith("重新回答：")) {
             streamBufRef.current = "";
             if (streamRafRef.current !== null) {
               cancelAnimationFrame(streamRafRef.current);

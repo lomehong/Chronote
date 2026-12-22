@@ -30,10 +30,11 @@ import { WindowControls } from "../app/WindowControls.tsx";
 import { pickBackupOpenPath, pickBackupSavePath } from "./dialogs.ts";
 import { isUpdateBusy, updateProgressPct, updateStatusText } from "./updates.ts";
 
-type SettingsView = "data" | "trash" | "appearance" | "agent" | "updates" | "about";
+type SettingsView = "general" | "data" | "trash" | "appearance" | "agent" | "updates" | "about";
 type TrashKind = "task" | "note";
 
 const NAV: { id: SettingsView; label: string; glyph: string }[] = [
+  { id: "general", label: "常规", glyph: "settings" },
   { id: "data", label: "数据管理", glyph: "data" },
   { id: "trash", label: "回收站", glyph: "trash" },
   { id: "appearance", label: "外观", glyph: "palette" },
@@ -62,7 +63,15 @@ const providerLabel = (provider: string): string =>
   provider === "anthropic" ? "Anthropic" : "OpenAI 兼容";
 
 function isView(v: unknown): v is SettingsView {
-  return v === "data" || v === "trash" || v === "appearance" || v === "agent" || v === "updates" || v === "about";
+  return (
+    v === "general" ||
+    v === "data" ||
+    v === "trash" ||
+    v === "appearance" ||
+    v === "agent" ||
+    v === "updates" ||
+    v === "about"
+  );
 }
 
 function isKind(v: unknown): v is TrashKind {
@@ -97,6 +106,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const agentOpRef = useRef(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updatePending, setUpdatePending] = useState(false);
+  const [trayPending, setTrayPending] = useState(false);
 
   const sheetRef = useRef<SheetModel | null>(null);
   const sheetRestoreRef = useRef<HTMLElement | null>(null);
@@ -177,6 +187,13 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
         }
       }),
     );
+    // 「关闭主窗口时收进托盘」经 tray_close_set 广播：设置窗口与主窗口同步。
+    track(
+      listen<boolean>("tray-close-changed", (event) => {
+        const enabled = event.payload === true;
+        setInfo((prev) => (prev ? { ...prev, close_to_tray: enabled } : prev));
+      }),
+    );
     // 主窗口里移入回收站 / 恢复 / 永久删除也会改共享数据：回收站视图保持同步。
     track(
       listen("workspace-changed", () => {
@@ -202,11 +219,11 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     };
   }, []);
 
-  // 切换分区时按需读取：回收站视图 / 数据管理（最近备份时间）/ 外观。
+  // 切换分区时按需读取：回收站视图 / 数据管理（最近备份时间）/ 外观 / 常规（托盘开关）。
   useEffect(() => {
     setNotice(null);
     if (view === "trash") void refreshTrash();
-    else if (view === "data" || view === "appearance") void refreshInfo();
+    else if (view === "data" || view === "appearance" || view === "general") void refreshInfo();
     else if (view === "agent") void refreshAgentSettings(true);
     else if (view === "updates") void refreshUpdateStatus();
   }, [view]);
@@ -314,6 +331,29 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
       setInfo((prev) => (prev ? { ...prev, theme: saved } : prev));
     } catch (e) {
       setNotice({ kind: "error", title: "切换主题失败", body: toIpcError(e).message });
+    }
+  };
+
+  /** 「关闭主窗口时收进托盘」（技术方案 §23）：保存后应用壳广播 tray-close-changed，主窗口立即采用。 */
+  const toggleCloseToTray = async (next: boolean): Promise<void> => {
+    if (trayPending) return;
+    setNotice(null);
+    setTrayPending(true);
+    try {
+      const saved = await ipc.trayCloseSet(next);
+      setInfo((prev) => (prev ? { ...prev, close_to_tray: saved } : prev));
+      setNotice({
+        kind: "info",
+        title: saved ? "关闭主窗口时将收进托盘" : "关闭主窗口时将直接退出",
+        body: saved
+          ? "点关闭按钮后应用留在系统托盘；右键托盘图标选「退出时简」才会退出。"
+          : "点关闭按钮会保存好未保存的内容并退出应用。",
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "保存托盘设置失败", body: toIpcError(e).message });
+      await refreshInfo();
+    } finally {
+      setTrayPending(false);
     }
   };
 
@@ -838,7 +878,32 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
 
   // ---------- 内容 ----------
   let body: ReactNode = null;
-  if (view === "data") {
+  if (view === "general") {
+    body = (
+      <>
+        <div className="set-card">
+          <h3>系统托盘</h3>
+          <label className="update-auto">
+            <input
+              type="checkbox"
+              className="cb"
+              data-action="tray-close"
+              checked={info?.close_to_tray ?? true}
+              disabled={!info || trayPending}
+              onChange={(e) => void toggleCloseToTray(e.target.checked)}
+            />
+            <span className="update-auto-copy">
+              <strong>关闭主窗口时收进托盘</strong>
+              <span className="meta settings-note">
+                开启后，点窗口的关闭按钮只会把主窗口收进系统托盘（任务栏右下角；新图标可能收在「^」隐藏图标里，可以把它拖到常显区），应用继续在后台运行。左键点托盘图标，或右键菜单选「显示主窗口」可以再打开；右键菜单选「退出时简」才会真正退出，退出前会先处理未保存的内容。关闭这项后，点关闭按钮就直接退出。
+              </span>
+            </span>
+          </label>
+        </div>
+        <p className="meta settings-note">托盘右键菜单：显示主窗口、新建任务、前往（今日 / 任务 / 计划 / 笔记 / 回顾 / 助手）、设置、退出。</p>
+      </>
+    );
+  } else if (view === "data") {
     body = (
       <>
         <div className="set-card">

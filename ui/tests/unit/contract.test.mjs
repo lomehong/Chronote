@@ -119,7 +119,11 @@ test("contract.ts 的字段与 Rust 夹具一致", () => {
   assert.deepEqual(interfaceFields("TrashTaskRow"), ["deleted_at", "id", "title"]);
   assert.deepEqual(interfaceFields("TrashNoteRow"), ["deleted_at", "id", "title"]);
   assert.deepEqual(interfaceFields("TrashView"), ["notes", "tasks"]);
-  assert.deepEqual(interfaceFields("SettingsInfo"), ["app_version", "data_dir", "last_backup_at", "schema_version", "theme"]);
+  // SettingsInfo 由应用壳（src-tauri）定义、不进出 core 夹具：close_to_tray 随系统托盘加入（技术方案 §23），
+  // 与 Rust `SettingsInfo` 的 serde 字段逐一对应。
+  assert.deepEqual(interfaceFields("SettingsInfo"), [
+    "app_version", "close_to_tray", "data_dir", "last_backup_at", "schema_version", "theme",
+  ]);
   assert.deepEqual(interfaceFields("SettingsOpenRequest"), ["trash_kind", "view"]);
   assert.deepEqual(interfaceFields("ReviewSummary"), ["completed_tasks", "created_notes", "pending_plans"]);
   assert.deepEqual(interfaceFields("ReviewView"), ["completed_tasks", "created_notes", "from", "pending_plans", "summary", "to"]);

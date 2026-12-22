@@ -172,7 +172,7 @@ export interface PlanDay {
 /** 主题偏好：跟随系统（默认）/ 浅色 / 深色 */
 export type ThemePref = "system" | "light" | "dark";
 
-/** 设置窗口的数据管理 / 外观 / 关于所需信息（应用壳命令 settings_get） */
+/** 设置窗口的数据管理 / 外观 / 常规 / 关于所需信息（应用壳命令 settings_get） */
 export interface SettingsInfo {
   theme: ThemePref;
   /** 数据目录完整路径 */
@@ -181,7 +181,18 @@ export interface SettingsInfo {
   /** 最近一次完整备份成功时间（UTC RFC 3339）；尚未备份为 null */
   last_backup_at: string | null;
   app_version: string;
+  /** 关闭主窗口时收进系统托盘（默认开；技术方案 §23）。关掉后点关闭即退出应用 */
+  close_to_tray: boolean;
 }
+
+/**
+ * 托盘菜单动作：应用壳 `tray.rs` 经 `tray-action` 事件送达主窗口。
+ * `page` 与 `PageId` 的取值一致；载荷进入 App 前先经 `parseTrayAction` 校验并规范化。
+ */
+export type TrayAction =
+  | { action: "quick-add" }
+  | { action: "goto"; page: "today" | "tasks" | "plan" | "notes" | "review" | "agent" }
+  | { action: "quit" };
 
 /** 打开设置窗口的请求（窗口已存在时经 settings-open 事件送达） */
 export interface SettingsOpenRequest {

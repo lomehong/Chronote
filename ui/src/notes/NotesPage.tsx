@@ -519,7 +519,12 @@ export function NotesPage(props: NotesPageProps) {
                   <p className="note-preview-err" role="alert">
                     {`预览生成失败：${session.previewError}`}
                   </p>
-                ) : session.previewPending ? null : (
+                ) : session.previewPending ? null : session.body.trim() === "" ? (
+                  // 空正文没有可预览的内容（默认进预览后，从编辑切过来才会看到）。
+                  <p className="note-preview-empty" id="note-preview">
+                    这篇笔记还没有正文，切到「编辑」开始写。
+                  </p>
+                ) : (
                   <div
                     className="note-preview md"
                     id="note-preview"

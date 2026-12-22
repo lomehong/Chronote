@@ -8,6 +8,7 @@ mod error;
 mod mcp;
 mod state;
 mod tools;
+mod tray;
 mod updater;
 mod web;
 
@@ -37,12 +38,11 @@ pub fn run() {
         // 文件选择 / 保存对话框只由前端经 dialog 插件打开，路径传给后端命令。
         .plugin(tauri_plugin_dialog::init())
         // 主窗口关闭后应用退出（设置窗口若还开着也一并关闭，不留在后台）。
+        // 「关闭主窗口时收进托盘」开启时前端不会让窗口真正关闭（改为隐藏），不会走到这里。
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
-                    web::shutdown(window.app_handle());
-                    agent_process::stop(window.app_handle());
-                    window.app_handle().exit(0);
+                    tray::exit_app(window.app_handle());
                 }
             }
         })
@@ -89,6 +89,10 @@ pub fn run() {
             mcp::auto_start(app.handle());
             // 在线升级：加载自动更新开关并启动后台自动检查 / 自动安装循环。
             updater::init(app.handle());
+            // 系统托盘：图标 + 菜单；创建失败不影响主流程（只记日志）。
+            if let Err(error) = tray::setup(app) {
+                eprintln!("[chronote] 创建系统托盘失败：{error}");
+            }
             Ok(())
         });
     // 调试构建额外注册测试钩子（让 note_update / 关联写命令返回 storage 错误，用于真机验证 AC-15、AC-22；外链试运行）；发布构建不含。
@@ -152,6 +156,7 @@ pub fn run() {
         updater::updates_get_status,
         updater::updates_set_auto,
         updater::updates_check,
+        commands::tray_close_set,
         commands::debug_set_fail_note_save,
         commands::debug_set_dry_open_external,
         commands::debug_take_opened_external,
@@ -162,7 +167,11 @@ pub fn run() {
         commands::debug_set_dialog_path,
         commands::debug_take_dialog_path,
         commands::debug_seed_perf_data,
-        commands::debug_bench_snapshot
+        commands::debug_bench_snapshot,
+        tray::debug_tray_info,
+        tray::debug_tray_menu_action,
+        tray::debug_tray_click,
+        tray::debug_main_window_state
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -223,7 +232,8 @@ pub fn run() {
         agent::agent_tools_set,
         updater::updates_get_status,
         updater::updates_set_auto,
-        updater::updates_check
+        updater::updates_check,
+        commands::tray_close_set
     ]);
     let result = builder.run(tauri::generate_context!());
     if let Err(err) = result {
