@@ -1191,23 +1191,33 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 - `App.loadNote(id, focus)`：`focus !== null`（任务详情「新建笔记」后聚焦正文）或正文为空 → 编辑；否则预览并立即 `requestPreview`。覆盖列表点选、任务详情关联笔记、回顾页笔记三个入口；新建笔记（列表栏 / 空状态）仍直接进编辑。
 - `restoreNoteRevision` 保持 `noteRef.current.mode`，预览模式下重新渲染恢复后的正文。
 - 空正文手动切到预览时显示 `.note-preview-empty` 提示。界面规则见 ui-design v0.3 §7.4 / S15。
+
+### 22.5 助手回合里的实时对话（2026-12-22，所有者反馈）
+
+- **现象**：给助手发消息后，一开始看不到自己发的那条；工具调用时有时无；最后所有内容一次性出现。所有者判断「交互肯定有问题」，要求系统分析。
+- **分析**：事件管线本身不慢（mock 流式模型实测：模型吐字到界面 60–70 ms，工具行在模型流结束后 8 ms）。问题全在界面模型：`AgentPage` 只在 `agent_send_message` 返回（整轮结束）后才用后端状态重绘对话，回合里只显示「一段流式草稿 + 一行活动文字」——用户消息不在其中；v0.2.4 又让工具调用开始时清空草稿（当时以为它不属于最终回答），于是已流出的文字随每次工具调用消失。
+- **修复**（`ui/src/agent/liveTranscript.ts` + `AgentPage.tsx`）：回合里维护一份实时条目，按事件顺序入列——发送立刻加入用户消息；文字增量接到当前这一段助手文字上；`调用工具：X` 先落下已到达的文字、再记一行工具（执行中），之后的文字另起一段，之前的文字留着；`重新回答：`（否认联网的纠正重试）撤掉本回合已流出的助手文字、工具行保留，与后端的最终结果一致；回合结束整体换成后端返回的正式消息（失败时后端没记下这条消息，草稿已放回输入框）。文字增量仍按每帧最多提交一次（P5）。
+- 纯逻辑（`reduceLive` / `toolCallName` / `isRetryActivity`）有 4 项单测；真机走查 8 / 8，见 `docs/reports/S9-agent-enhancements.md` 末尾的追加记录。界面规则见 ui-design v0.3 S17。
 ## 23. 系统托盘与菜单（2026-12-22，所有者要求）
 
 > 所有者原话：「还需要增加系统托盘及菜单功能」。托盘与菜单全部在应用壳 Rust 侧实现（`tauri` 的 `tray-icon` feature），前端只承接两件事：关闭按钮的语义（收进托盘还是退出）与菜单动作落地。不新增任何网络 / 文件能力，`ui/src` 仍零网络，应用壳权限清单只多一条 `core:window:allow-hide`。产品文档 `docs/product-design-v0.1.md` 未修改。
 >
 > 两个默认值所有者未作答（询问后未回复），按推荐值实现，均可再改：① 点主窗口关闭按钮**默认收进托盘**而不是退出（5.4 的「关闭窗口」语义随之改变；设置 → 常规 可关掉，关掉后与之前完全相同）；② 菜单固定为 显示主窗口 / 新建任务… / 前往（今日 · 任务 · 计划 · 笔记 · 回顾 · 助手）/ 设置… / 退出时简。
+>
+> **菜单不是原生弹出菜单**（2026-12-22 修订）：v0.2.4 用的是 tray-icon / muda 的原生 `TrackPopupMenu`，上线当天就在所有者机器上把应用卡死（见 23.7）；现在右键打开的是应用自己的一个无边框小窗口（`src-tauri/src/tray_menu.rs` + `ui/src/tray/TrayMenuApp.tsx`）。
 
 ### 23.1 组成
 
-- 根 `Cargo.toml`：`tauri = { version = "2", features = ["tray-icon"] }`。`tray-icon`（0.25.1）与菜单库 `muda` 本就在 `tauri` 的依赖图里，`Cargo.lock` 无变化。新增 `src-tauri/src/tray.rs`。
-- `tray::setup(app)` 在 `.setup` 末尾调用：图标取 `app.default_window_icon()`（即 `src-tauri/icons/` 的应用图标；拿不到就跳过托盘并记日志，不影响主流程），提示文字「时简 Chronote」；句柄放进 `app.manage(TrayState { tray: Mutex<Option<TrayIcon>>, menu_ids })`。创建失败同样只记日志。
-- 菜单 id：`show`、`quick-add`、子菜单 `goto`（`goto:<page>`，`page` 与前端 `PageId` 同名）、`settings`、`quit`；`show_menu_on_left_click(false)`，右键才弹菜单。
+- 根 `Cargo.toml`：`tauri = { version = "2", features = ["tray-icon"] }`。`tray-icon`（0.25.1）与菜单库 `muda` 本就在 `tauri` 的依赖图里，`Cargo.lock` 无变化。新增 `src-tauri/src/tray.rs`（图标、事件、动作分发）与 `src-tauri/src/tray_menu.rs`（菜单窗口）。
+- `tray::setup(app)` 在 `.setup` 末尾调用：图标取 `app.default_window_icon()`（即 `src-tauri/icons/` 的应用图标；拿不到就跳过托盘并记日志，不影响主流程），提示文字「时简 Chronote」；句柄放进 `app.manage(TrayState { tray: Mutex<Option<TrayIcon>> })`，同时登记 `tray_menu::MenuState`。创建失败同样只记日志。**托盘不挂任何原生菜单**（没有 `.menu(...)`），`show_menu_on_left_click(false)`：左右键都只产生事件。
+- 菜单项 id：`show`、`quick-add`、`goto:<page>`（`page` 与前端 `PageId` 同名）、`settings`、`quit`；`tray::is_menu_id` 是唯一的合法性判断，菜单窗口经 IPC 报告的 id 先过这一关。
 
 ### 23.2 行为
 
 | 触发 | 处理 | 结果 |
 | --- | --- | --- |
-| 左键单击 / 双击托盘图标 | `tray::show_main` | 主窗口 `unminimize` → `show` → `set_focus` |
+| 左键单击 / 双击托盘图标 | 收起菜单（如果开着）→ `tray::show_main` | 主窗口 `unminimize` → `show` → `set_focus` |
+| 右键单击托盘图标 | `tray::open_menu` → `tray_menu::open(锚点)` | 打开（或重新定位并置前）菜单窗口，见下文「菜单窗口」 |
 | 显示主窗口 | `show_main` | 同上 |
 | 新建任务… | `show_main` + 广播 `tray-action { action: "quick-add" }` | 前端切到今日并聚焦快速录入（经离开保护） |
 | 前往 › 某页 | `show_main` + 广播 `{ action: "goto", page }` | 前端 `switchPage(page)`（经离开保护） |
@@ -1220,6 +1230,14 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 - `tray-action` 只发给主窗口（`emit_to("main")`）；载荷进入应用状态前先经 `ui/src/app/trayActions.ts` 的 `parseTrayAction` 校验（未知动作、非法页面、非对象一律丢弃，多余字段不透传）。恢复向导期间前端忽略 `quick-add` / `goto`。
 - 主窗口隐藏期间应用照常运行：助手进程、本地 MCP 服务、在线升级循环都在。跨窗口保存握手（备份 / 恢复 / 升级安装前的 `flush_main`）需要用户决定时经 `focus_main_window` 把主窗口叫回前台，该命令本就包含 `show`，隐藏状态同样适用。
 
+**菜单窗口**（`tray_menu.rs`，标签 `tray-menu`）：
+
+- 普通的 `WebviewWindow`（同一个 `index.html`，按窗口标签渲染 `TrayMenuApp`）：无边框、置顶、不进任务栏、不可缩放、216 逻辑像素宽；高度由页面按内容报告（`tray_menu_resize`，120–520 之间）。圆角与投影由系统绘制。
+- **按需创建**：首次右键才建窗口（实测约 200–330 ms，含页面加载），页面调用 `tray_menu_ready` 后才显示，不露空白；之后常驻隐藏，再开约 50 ms。创建放在 `tauri::async_runtime::spawn` 里：在主线程的事件回调或同步命令里等待建窗口会等自己，整个应用卡死（首次实现就踩过）。
+- **位置**：锚点是右键时的光标位置（tray-icon 给的物理坐标；拿不到时退回图标矩形左上角），菜单的可见面板左边贴锚点、底边在锚点上方 8 px，放不下时收进所在显示器；Windows 的无边框窗口仍有一圈看不见的边框，按「客户区相对外框的偏移」补偿。
+- **关闭**：选中一项（`tray_menu_select`，先收起窗口再 `tray::dispatch_menu_action`）；Esc（`tray_menu_close`）；失焦——但只有本次打开期间拿到过焦点才这样做，从后台应用弹出时 Windows 可能不给焦点；没有焦点时收不到失焦事件，由页面在「指针移出菜单」450 ms 后或「一直没拿到焦点、指针也从未进入」6 s 后请求关闭。
+- **界面**：复用应用内菜单的 `.menu` / `.menu-item`（13/28、强调色高亮），跟随应用主题；「前往」是可展开分组（悬停 / 点击 / → 展开，子项缩进一级，展开后不自动收起，避免抖动）；↑ ↓ Home End 移动，← 收起，Enter / 空格选中。纯逻辑在 `ui/src/tray/trayMenuRows.ts`。
+
 ### 23.3 设置「关闭主窗口时收进托盘」
 
 - `meta.tray_close_to_tray`：`"1"` / `"0"`；**没有键或任何其它值都按开**（`commands::close_to_tray_from_meta`），旧库升级后保持默认行为。不需要 schema 变更（`meta` 是键值表）；`meta` 与主题等本机设置一样不进备份文件，备份格式与版本不变。
@@ -1230,20 +1248,28 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 
 - **退出必须显式移除托盘**：`app.exit` / `app.restart` 结束进程时不保证运行析构，而图标只在 `tray_icon::TrayIcon` 最后一个句柄 drop 时才 `Shell_NotifyIconW(NIM_DELETE)`（tray-icon 0.25.1 `Drop for TrayIcon`）。因此 `exit_app` 先 `tray::remove`；在线升级 `app.restart()` 之前也调用 `tray::remove`，否则新实例启动后任务栏会多一个幽灵图标。
 - 单实例（5.6）：应用收在托盘时再次启动，既有回调显示并聚焦主窗口，即「从托盘唤回」。
-- 恢复向导期间（数据无法打开）：关闭按钮与托盘「退出」都直接退出，不留在后台；「设置…」在 Rust 侧按 `AppState.recovery` 拦下（只叫出向导），向导仍只有「恢复备份 / 退出」两个动作。
+- 恢复向导期间（数据无法打开）：关闭按钮与托盘「退出」都直接退出，不留在后台；右键托盘与「设置…」在 Rust 侧按 `AppState.recovery` 拦下（只叫出向导，不创建菜单窗口），向导仍只有「恢复备份 / 退出」两个动作。
 - Windows 11 把新图标默认放进「^」隐藏图标区：本机实测 `Shell_NotifyIconGetRect` 对它返回的是「^」按钮的矩形。用户可在 系统 设置 → 个性化 → 任务栏 → 其它系统托盘图标 设为常显，或从弹出区拖到任务栏；应用不代改这个系统设置。
 - 会话注销 / 关机不做特殊处理（与之前一致）。
 - 不做：最小化到托盘、开机自启、托盘通知 / 气泡、随状态变化的托盘图标、托盘上的未保存提醒。
 
 ### 23.5 接口清单
 
-- 命令：`tray_close_set`；`settings_get` 增加 `close_to_tray`；`open_settings` 允许 `general`。
-- 事件：`tray-action`（`TrayAction`：`quick-add` / `goto` + `page` / `quit`）、`tray-close-changed`（布尔）。合约镜像在 `ui/src/shared/contract.ts`，`ipc.trayCloseSet`。
-- 能力清单 `src-tauri/capabilities/main.json`：新增 `core:window:allow-hide`（前端只在收进托盘时调用 `hide`）；显示 / 聚焦都由 Rust 侧完成，不需要 `allow-show` / `allow-set-focus`，也没有任何托盘 / 菜单的 JS 权限。
-- 调试钩子（仅 debug 构建）：`debug_tray_info`（是否创建、菜单 id、图标矩形）、`debug_tray_menu_action(id)`、`debug_tray_click`、`debug_main_window_state`；发布构建不含。
+- 命令：`tray_close_set`；`settings_get` 增加 `close_to_tray`；`open_settings` 允许 `general`；菜单窗口用 `tray_menu_ready` / `tray_menu_select(id)` / `tray_menu_close` / `tray_menu_resize(height)`。
+- 事件：`tray-action`（`TrayAction`：`quick-add` / `goto` + `page` / `quit`，只发给主窗口）、`tray-close-changed`（布尔）、`tray-menu-open`（只发给菜单窗口，界面复位）。合约镜像在 `ui/src/shared/contract.ts`，`ipc.trayCloseSet` / `ipc.trayMenu*`。
+- 能力清单：`main.json` 新增 `core:window:allow-hide`（前端只在收进托盘时调用 `hide`）；菜单窗口另有一份 `tray-menu.json`（窗口 `tray-menu`，只有 `core:event:allow-listen` / `allow-unlisten`：收打开事件与主题同步）。显示 / 聚焦 / 定位都由 Rust 侧完成，不需要窗口控制权限，也没有任何托盘 / 菜单的 JS 权限。
+- 调试钩子（仅 debug 构建）：`debug_tray_info`（是否创建、菜单 id、图标矩形）、`debug_tray_open_menu`（走与真实右键相同的入口）、`debug_tray_menu_action(id)`（不经过菜单窗口）、`debug_tray_click`、`debug_main_window_state`、`debug_tray_menu_state`；发布构建不含。
 
 ### 23.6 测试与未验
 
-- 自动化：`commands::tray_settings_tests` 1 项（缺省 / `"1"` / `"0"` / 未知值）；前端 `trayActions.test.mjs` 3 项（接受三类动作、丢多余字段、拒绝非法载荷）；合约测试同步 `SettingsInfo` 字段。
-- 真机走查 **29 / 29**，见 `docs/reports/system-tray-2026-12-22.md`。
-- 未验：真实鼠标右键托盘图标弹出的菜单外观与真实点击（自动化经 `debug_tray_menu_action` 走同一个处理函数）、图标在任务栏 / 隐藏区里的实际外观（截图只截到「^」按钮）、release 安装包复测。
+- 自动化：`commands::tray_settings_tests` 1 项（缺省 / `"1"` / `"0"` / 未知值）；前端 `trayActions.test.mjs` 3 项、`trayMenu.test.mjs` 2 项（条目结构、键盘移动）；合约测试同步 `SettingsInfo` 字段。
+- 真机走查：v0.2.4 原生菜单方案 **29 / 29**（见 `docs/reports/system-tray-2026-12-22.md` §4，但只模拟了「菜单项被选中」，从没真正弹出菜单）；改为菜单窗口后 **23 / 23**（同报告 §8）。
+- 未验：开发者本人的真实鼠标右键（自动化点击与所有者的鼠标操作互相干扰，未能完成）；图标在任务栏 / 隐藏区里的实际外观；release 安装包复测。
+
+### 23.7 v0.2.4 回归：托盘菜单把应用卡死（2026-12-22，所有者反馈）
+
+- **现象**：v0.2.4 发布当天所有者右键「^」隐藏区里的托盘图标，菜单弹出后点不动、点别处也关不掉；之后左键托盘不显示窗口，任务栏点了也没反应，只能结束进程。只读探测卡住时的实例（没发任何输入）：主线程没死（窗口都响应 `SendMessageTimeout(WM_NULL)`），但有一个真实存在、仍显示着的 Win32 弹出菜单窗口（类 `#32768`），主窗口处于最小化。
+- **根因**：tray-icon 在 Windows 上于托盘窗口的消息处理里同步调用 `TrackPopupMenu`（muda 的 `HMENU`，`TPM_BOTTOMALIGN | TPM_LEFTALIGN`，靠 `SetForegroundWindow` 让菜单能在点击别处时关闭）。这是一个**阻塞式的模态消息循环，跑在应用的主线程（Tauri 主事件循环所在线程）上**：菜单打开期间主循环的循环体不再运行——托盘事件与菜单事件都经 `proxy.send_event` 排队，要等循环体才分发（tauri `app.rs` 里 `MenuEvent::send` / `TrayIconEvent::send` 只是把事件投进事件循环），IPC 响应、窗口恢复同样排在后面。在 Windows 11 新版上，图标收在「^」隐藏区时这个菜单会进入「显示着但收不到输入、点别处也关不掉」的状态（同类问题在 Steam 等应用上也有公开报告），于是主线程永远回不到循环体，整个应用卡死。
+- **为什么没测出来**：走查只经 `debug_tray_menu_action` 模拟「菜单项被选中」，它直接调用处理函数，从未真正弹出菜单；真实鼠标右键被列为未验。
+- **修复**：不再使用原生菜单，改为应用自己的菜单窗口（23.2「菜单窗口」）。自己的窗口没有模态循环：菜单开着时主循环照常运行（走查里菜单打开期间主窗口命令 3 ms 返回）；菜单怎么异常都只是一个小窗口没关，不会再卡住应用。
+- **规则**（已写入 AGENTS.md）：不要给托盘挂 tray-icon / muda 的原生菜单，也不要在任何入口调用 `Menu::popup`（同样是 `TrackPopupMenu`）；不要在主线程的事件回调或同步命令里等待创建窗口；托盘相关改动必须经真实菜单窗口的走查（CDP 连到 `tray-menu` 窗口）并尽量做一次真实鼠标右键。

@@ -11,6 +11,12 @@ import { Icon } from "../shared/icons.tsx";
 import * as ipc from "../shared/ipc.ts";
 import { toIpcError } from "../shared/ipc.ts";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
+import {
+  isRetryActivity,
+  reduceLive,
+  toolCallName,
+  type LiveEntry,
+} from "./liveTranscript.ts";
 
 const SUGGESTIONS = [
   "把明天的报告整理成任务",
@@ -19,6 +25,26 @@ const SUGGESTIONS = [
 ];
 
 const providerName = (provider: string): string => (provider === "anthropic" ? "Anthropic" : "OpenAI 兼容");
+
+/** 回合进行中的实时条目（见 liveTranscript.ts）：用户消息、分段流出的助手文字、工具调用行。 */
+function LiveRow({ entry }: { entry: LiveEntry }) {
+  if (entry.role === "tool") {
+    return (
+      <div className="agent-tool" data-role="tool-live" data-tool-name={entry.name} data-tool-running={entry.running}>
+        <span className="agent-tool-name">{entry.name}</span>
+        <span className="agent-tool-text">{entry.running ? "执行中…" : "已返回结果"}</span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`agent-msg agent-msg--${entry.role}`}
+      data-role={entry.role === "assistant" ? "assistant-stream" : "user-live"}
+    >
+      <div className="agent-bubble">{entry.text}</div>
+    </div>
+  );
+}
 
 function MessageRow({ message }: { message: AgentDisplayMessage }) {
   if (message.role === "tool") {
@@ -53,7 +79,8 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [activity, setActivity] = useState<string | null>(null);
-  const [streamText, setStreamText] = useState("");
+  // 回合进行中的实时对话：发送即显示用户消息，文字与工具调用按到达顺序入列；结束时换成后端的正式消息。
+  const [live, setLive] = useState<LiveEntry[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -61,6 +88,17 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   const streamRafRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   busyRef.current = busy;
+
+  /** 把缓冲里的文字增量并入实时对话的当前助手段，并取消还没执行的帧回调。 */
+  const flushStream = useCallback((): void => {
+    if (streamRafRef.current !== null) {
+      cancelAnimationFrame(streamRafRef.current);
+      streamRafRef.current = null;
+    }
+    const text = streamBufRef.current;
+    streamBufRef.current = "";
+    if (text !== "") setLive((cur) => reduceLive(cur, { type: "delta", text }));
+  }, []);
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -91,14 +129,17 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     track(
       listen<string>("agent-activity", (event) => {
         if (typeof event.payload === "string" && event.payload.trim() !== "") {
-          // 工具调用开始、或助手进程纠正模型的「没有联网能力」回答时，流式草稿不再属于最终回答：清掉。
-          if (event.payload.startsWith("调用工具：") || event.payload.startsWith("重新回答：")) {
-            streamBufRef.current = "";
-            if (streamRafRef.current !== null) {
-              cancelAnimationFrame(streamRafRef.current);
-              streamRafRef.current = null;
+          if (isRetryActivity(event.payload)) {
+            // 模型刚才否认了联网能力，后端正在纠正重试：这一回合已流出的助手文字作废（工具行保留）。
+            flushStream();
+            setLive((cur) => reduceLive(cur, { type: "retry" }));
+          } else {
+            const tool = toolCallName(event.payload);
+            if (tool !== null) {
+              // 工具调用开始：先落下已到达的文字，再记一行工具（之前的文字留着，之后的文字另起一段）。
+              flushStream();
+              setLive((cur) => reduceLive(cur, { type: "tool", name: tool }));
             }
-            setStreamText("");
           }
           setActivity(event.payload);
         }
@@ -118,9 +159,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
           if (streamRafRef.current === null) {
             streamRafRef.current = requestAnimationFrame(() => {
               streamRafRef.current = null;
-              const text = streamBufRef.current;
-              streamBufRef.current = "";
-              if (text !== "") setStreamText((cur) => cur + text);
+              flushStream();
             });
           }
         }
@@ -150,13 +189,13 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       streamBufRef.current = "";
       for (const fn of unsubs) fn();
     };
-  }, [refresh]);
+  }, [refresh, flushStream]);
 
   const messageCount = state?.messages.length ?? 0;
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messageCount, busy, activity, streamText]);
+  }, [messageCount, busy, activity, live]);
 
   const send = async (): Promise<void> => {
     if (busy || !state?.configured) return;
@@ -165,12 +204,9 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     setBusy(true);
     setNotice(null);
     setActivity("正在思考…");
-    streamBufRef.current = "";
-    if (streamRafRef.current !== null) {
-      cancelAnimationFrame(streamRafRef.current);
-      streamRafRef.current = null;
-    }
-    setStreamText("");
+    flushStream();
+    // 发送即显示：用户消息先进实时对话，不等整轮结束（后端在回合结束时才把它写进会话）。
+    setLive(reduceLive([], { type: "send", text }));
     setDraft("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     try {
@@ -182,14 +218,11 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       setDraft((cur) => (cur === "" ? text : cur));
       if (err.code === "agent_not_configured") void refresh();
     } finally {
-      streamBufRef.current = "";
-      if (streamRafRef.current !== null) {
-        cancelAnimationFrame(streamRafRef.current);
-        streamRafRef.current = null;
-      }
+      flushStream();
+      // 回合结束：实时条目整体换成后端的正式消息（失败时后端没有记下这条消息，草稿已放回输入框）。
+      setLive([]);
       setBusy(false);
       setActivity(null);
-      setStreamText("");
     }
   };
 
@@ -304,15 +337,9 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
               ) : (
                 state.messages.map((message) => <MessageRow key={message.id} message={message} />)
               )}
-              {busy && streamText !== "" ? (
-                <div
-                  className="agent-msg agent-msg--assistant"
-                  data-role="assistant-stream"
-                  aria-live="polite"
-                >
-                  <div className="agent-bubble">{streamText}</div>
-                </div>
-              ) : null}
+              {live.map((entry) => (
+                <LiveRow key={entry.key} entry={entry} />
+              ))}
               {busy ? (
                 <div className="agent-thinking" role="status" aria-live="polite" data-agent-activity>
                   <span className="spinner" aria-hidden="true" />

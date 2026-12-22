@@ -206,6 +206,23 @@ export function trayCloseSet(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("tray_close_set", { enabled });
 }
 
+// 托盘右键菜单窗口（TrayMenuApp）与应用壳的往来：就绪、选中、关闭、按内容报告高度（逻辑像素）。
+export function trayMenuReady(): Promise<void> {
+  return invoke<void>("tray_menu_ready");
+}
+
+export function trayMenuSelect(id: string): Promise<void> {
+  return invoke<void>("tray_menu_select", { id });
+}
+
+export function trayMenuClose(): Promise<void> {
+  return invoke<void>("tray_menu_close");
+}
+
+export function trayMenuResize(height: number): Promise<void> {
+  return invoke<void>("tray_menu_resize", { height });
+}
+
 /** 设置窗口启动后取走待处理的打开请求（取后清空）。 */
 export function settingsTakeOpen(): Promise<SettingsOpenRequest> {
   return invoke<SettingsOpenRequest>("settings_take_open");

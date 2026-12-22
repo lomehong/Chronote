@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tray-menu",
+  "description": "托盘右键菜单窗口（应用自己的无边框小窗口，技术方案 §23.2）：只列真正用到的权限——事件监听（接收 tray-menu-open 打开事件与 theme-changed 主题同步）。菜单项的选择、关闭与尺寸调整都经应用自己的命令回到应用壳，由 Rust 侧操作窗口，不需要窗口控制权限；不使用 core:default，不用 deny-。",
+  "windows": ["tray-menu"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

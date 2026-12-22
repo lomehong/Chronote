@@ -9,6 +9,7 @@ mod mcp;
 mod state;
 mod tools;
 mod tray;
+mod tray_menu;
 mod updater;
 mod web;
 
@@ -157,6 +158,10 @@ pub fn run() {
         updater::updates_set_auto,
         updater::updates_check,
         commands::tray_close_set,
+        tray_menu::tray_menu_ready,
+        tray_menu::tray_menu_select,
+        tray_menu::tray_menu_close,
+        tray_menu::tray_menu_resize,
         commands::debug_set_fail_note_save,
         commands::debug_set_dry_open_external,
         commands::debug_take_opened_external,
@@ -169,9 +174,11 @@ pub fn run() {
         commands::debug_seed_perf_data,
         commands::debug_bench_snapshot,
         tray::debug_tray_info,
+        tray::debug_tray_open_menu,
         tray::debug_tray_menu_action,
         tray::debug_tray_click,
-        tray::debug_main_window_state
+        tray::debug_main_window_state,
+        tray_menu::debug_tray_menu_state
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -233,7 +240,11 @@ pub fn run() {
         updater::updates_get_status,
         updater::updates_set_auto,
         updater::updates_check,
-        commands::tray_close_set
+        commands::tray_close_set,
+        tray_menu::tray_menu_ready,
+        tray_menu::tray_menu_select,
+        tray_menu::tray_menu_close,
+        tray_menu::tray_menu_resize
     ]);
     let result = builder.run(tauri::generate_context!());
     if let Err(err) = result {

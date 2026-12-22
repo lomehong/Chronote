@@ -1,29 +1,30 @@
 //! 系统托盘（技术方案 §23）：托盘图标 + 右键菜单。
 //!
 //! - 左键单击 / 双击：显示并聚焦主窗口（收进托盘靠关闭窗口，不靠再点图标，避免「点托盘时主窗口已失焦」造成的误判）。
-//! - 菜单：显示主窗口 / 新建任务 / 前往（今日 · 任务 · 计划 · 笔记 · 回顾 · 助手）/ 设置 / 退出。
+//! - 右键：打开应用自己的菜单窗口（`tray_menu.rs`；显示主窗口 / 新建任务 / 前往（今日 · 任务 · 计划 · 笔记 · 回顾 · 助手）/
+//!   设置 / 退出）。**不用** tray-icon / muda 的原生弹出菜单：它的 `TrackPopupMenu` 在主线程里跑阻塞式的模态循环，
+//!   菜单一进入异常状态（Windows 11 隐藏图标区里「显示着但点不动、关不掉」）整个应用就卡死——v0.2.4 实际发生。
 //! - 关闭主窗口是否收进托盘由前端按设置决定（`meta.tray_close_to_tray`，默认开）：这里不拦截关闭事件，
 //!   前端在 `onCloseRequested` 里完成未保存内容判断后调用 `window.hide()`。
 //! - 「退出」不直接结束进程：把主窗口叫到前台并广播 `tray-action { action: "quit" }`，由前端完成与关闭窗口
 //!   相同的处理（详情未提交三选 / 笔记先落盘）后再销毁窗口——写路径与确认只有一套。
 //! - 退出前显式移除托盘图标：`app.exit` 不运行析构，否则任务栏会留下幽灵图标。
 //!
-//! 只用 Rust 侧托盘 API，不引入托盘 / 菜单的 JS 权限；应用壳的权限清单不变。
+//! 托盘与菜单动作都只在应用壳 Rust 侧实现，不引入托盘 / 菜单的 JS 权限；菜单窗口的能力清单只列事件监听。
 
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
-// 菜单 id 只给调试构建的走查钩子读（发布构建里没有读取方）。
+// 菜单 id 清单只给调试构建的走查钩子读（发布构建里没有读取方）。
 #[cfg(debug_assertions)]
 use tauri::State;
 
 /// 托盘菜单动作广播给主窗口的事件名；载荷 `{ action: "quick-add" | "goto" | "quit", page?: string }`。
 pub const ACTION_EVENT: &str = "tray-action";
 
-/// 「前往」子菜单的页面：id 与前端 `PageId` 一致。
+/// 「前往」的页面：id 与前端 `PageId` 一致。
 const PAGES: [(&str, &str); 6] = [
     ("today", "今日"),
     ("tasks", "任务"),
@@ -33,77 +34,29 @@ const PAGES: [(&str, &str); 6] = [
     ("agent", "助手"),
 ];
 
-/// 托盘句柄（与仅调试构建记录的菜单 id）。托盘句柄在退出前显式 drop，任务栏图标随之移除。
+/// 托盘句柄。托盘句柄在退出前显式 drop，任务栏图标随之移除。
 #[derive(Default)]
 pub struct TrayState {
     tray: Mutex<Option<TrayIcon>>,
-    #[cfg(debug_assertions)]
-    menu_ids: Mutex<Vec<String>>,
 }
 
-/// 创建托盘图标与菜单；没有可用应用图标时跳过（不影响主流程）。
+/// 创建托盘图标；没有可用应用图标时跳过（不影响主流程）。
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let Some(icon) = app.default_window_icon().cloned() else {
         eprintln!("[chronote] 没有可用的应用图标，未创建系统托盘");
         return Ok(());
     };
-    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let quick_add = MenuItem::with_id(app, "quick-add", "新建任务…", true, None::<&str>)?;
-    let goto_items: Vec<MenuItem<tauri::Wry>> = PAGES
-        .iter()
-        .map(|(page, label)| {
-            MenuItem::with_id(app, format!("goto:{page}"), *label, true, None::<&str>)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-    let goto_refs: Vec<&dyn IsMenuItem<tauri::Wry>> = goto_items
-        .iter()
-        .map(|item| item as &dyn IsMenuItem<tauri::Wry>)
-        .collect();
-    let goto = Submenu::with_items(app, "前往", true, &goto_refs)?;
-    let separator_top = PredefinedMenuItem::separator(app)?;
-    let separator_bottom = PredefinedMenuItem::separator(app)?;
-    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出时简", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show,
-            &quick_add,
-            &goto,
-            &separator_top,
-            &settings,
-            &separator_bottom,
-            &quit,
-        ],
-    )?;
+    // 菜单窗口按需创建，运行态先登记好（命令与托盘事件都要用它）。
+    app.manage(crate::tray_menu::MenuState::default());
+    // 不给托盘挂原生菜单（`menu`）：右键只产生事件，由 on_tray_event 打开应用自己的菜单窗口。
     let tray = TrayIconBuilder::with_id("chronote-tray")
-        .menu(&menu)
         .show_menu_on_left_click(false)
         .icon(icon)
         .tooltip("时简 Chronote")
-        .on_menu_event(|handle, event| on_menu_event(handle, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| on_tray_event(tray.app_handle(), event))
         .build(app)?;
-    #[cfg(debug_assertions)]
-    let menu_ids = Mutex::new(
-        [
-            vec![
-                "show".to_string(),
-                "quick-add".to_string(),
-                "goto".to_string(),
-            ],
-            PAGES
-                .iter()
-                .map(|(page, _)| format!("goto:{page}"))
-                .collect::<Vec<_>>(),
-            vec!["settings".to_string(), "quit".to_string()],
-        ]
-        .concat(),
-    );
     app.manage(TrayState {
         tray: Mutex::new(Some(tray)),
-        #[cfg(debug_assertions)]
-        menu_ids,
     });
     Ok(())
 }
@@ -155,8 +108,18 @@ fn send_action(app: &AppHandle, payload: Value) {
     let _ = app.emit_to("main", ACTION_EVENT, payload);
 }
 
-/// 菜单项被选中。`id` 与 `setup` 里的菜单 id 一致。
-fn on_menu_event(app: &AppHandle, id: &str) {
+/// 菜单项 id 是否合法：`show` / `quick-add` / `goto:<page>` / `settings` / `quit`。
+/// 菜单窗口经 IPC 报告的 id 先过这一关，其它值一律忽略。
+pub fn is_menu_id(id: &str) -> bool {
+    if matches!(id, "show" | "quick-add" | "settings" | "quit") {
+        return true;
+    }
+    id.strip_prefix("goto:")
+        .is_some_and(|page| PAGES.iter().any(|(known, _)| *known == page))
+}
+
+/// 菜单项被选中。`id` 须先经 `is_menu_id` 校验（调试钩子与本模块内部调用直接传入已知 id）。
+pub fn dispatch_menu_action(app: &AppHandle, id: &str) {
     match id {
         "show" => show_main(app),
         "quick-add" => {
@@ -207,47 +170,107 @@ fn on_tray_event(app: &AppHandle, event: TrayIconEvent) {
         | TrayIconEvent::DoubleClick {
             button: MouseButton::Left,
             ..
-        } => show_main(app),
+        } => {
+            // 左键是「把窗口叫出来」：菜单（如果开着）一并收起。
+            crate::tray_menu::close(app);
+            show_main(app);
+        }
+        TrayIconEvent::Click {
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+            rect,
+            position,
+            ..
+        } => open_menu(app, menu_anchor(position, &rect)),
         _ => {}
     }
 }
 
+/// 右键托盘图标：打开菜单窗口。恢复向导期间（数据无法打开）没有菜单可用，只把向导叫到前台——
+/// 真实的托盘事件与调试钩子都走这一个入口。
+fn open_menu(app: &AppHandle, anchor: (f64, f64)) {
+    if in_recovery(app) {
+        show_main(app);
+    } else {
+        crate::tray_menu::open(app, anchor);
+    }
+}
+
+/// 菜单锚点：右键时的光标位置（tray-icon 给的是物理坐标）；拿不到光标时退回图标矩形的左上角。
+fn menu_anchor(position: tauri::PhysicalPosition<f64>, rect: &tauri::Rect) -> (f64, f64) {
+    if position.x > 0.0 || position.y > 0.0 {
+        return (position.x, position.y);
+    }
+    let origin: tauri::PhysicalPosition<i32> = rect.position.to_physical(1.0);
+    (f64::from(origin.x), f64::from(origin.y))
+}
+
 // ---------- 真机走查钩子（仅调试构建）：走与真实托盘完全相同的处理路径 ----------
 
-/// 仅调试构建：托盘是否创建成功、菜单有哪些 id，以及系统报告的图标位置
-/// （`Shell_NotifyIconGetRect`：能拿到坐标说明系统已登记该图标，包括收在「^」隐藏区里的情况）。
-/// 发布构建不含此命令。
+/// 调试构建记录的菜单 id 清单（与菜单页面 `TrayMenuApp` 的条目一致），供走查核对。
+#[cfg(debug_assertions)]
+fn menu_ids() -> Vec<String> {
+    [
+        vec![
+            "show".to_string(),
+            "quick-add".to_string(),
+            "goto".to_string(),
+        ],
+        PAGES
+            .iter()
+            .map(|(page, _)| format!("goto:{page}"))
+            .collect::<Vec<_>>(),
+        vec!["settings".to_string(), "quit".to_string()],
+    ]
+    .concat()
+}
+
+/// 当前托盘图标的矩形（`Shell_NotifyIconGetRect`；收在「^」隐藏区时返回的是「^」按钮的矩形）。仅调试钩子使用。
+#[cfg(debug_assertions)]
+fn tray_rect(state: &TrayState) -> Option<tauri::Rect> {
+    let tray = {
+        let guard = state.tray.lock().ok()?;
+        guard.as_ref()?.clone()
+    };
+    tray.rect().ok().flatten()
+}
+
+/// 仅调试构建：托盘是否创建成功、菜单有哪些 id，以及系统报告的图标位置。发布构建不含此命令。
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub fn debug_tray_info(state: State<'_, TrayState>) -> Value {
-    let (created, rect) = match state.tray.lock() {
-        Ok(slot) => match slot.as_ref() {
-            Some(tray) => {
-                let rect = match tray.rect() {
-                    // Rect / Position / Size 都实现了 Serialize：按系统给的物理或逻辑坐标原样输出。
-                    Ok(Some(rect)) => serde_json::to_value(rect).unwrap_or(Value::Null),
-                    Ok(None) => Value::Null,
-                    Err(error) => json!(format!("error: {error}")),
-                };
-                (true, rect)
-            }
-            None => (false, Value::Null),
-        },
-        Err(_) => (false, Value::Null),
+    let created = state.tray.lock().ok().is_some_and(|slot| slot.is_some());
+    let rect = match tray_rect(&state) {
+        Some(rect) => serde_json::to_value(rect).unwrap_or(Value::Null),
+        None => Value::Null,
     };
-    let menu = state
-        .menu_ids
-        .lock()
-        .map(|ids| ids.clone())
-        .unwrap_or_default();
-    json!({ "created": created, "menu": menu, "rect": rect })
+    json!({ "created": created, "menu": menu_ids(), "rect": rect })
 }
 
-/// 仅调试构建：模拟点选托盘菜单项（id 同真实菜单）。发布构建不含此命令。
+/// 仅调试构建：模拟右键托盘图标（走与真实右键相同的路径：打开菜单窗口；没有光标信息时
+/// 以图标矩形的左上角为锚点）。发布构建不含此命令。
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn debug_tray_open_menu(app: AppHandle, state: State<'_, TrayState>) -> bool {
+    match tray_rect(&state) {
+        Some(rect) => {
+            open_menu(
+                &app,
+                menu_anchor(tauri::PhysicalPosition::new(0.0, 0.0), &rect),
+            );
+            true
+        }
+        None => false,
+    }
+}
+
+/// 仅调试构建：模拟点选托盘菜单项（id 同真实菜单；不经过菜单窗口）。发布构建不含此命令。
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub fn debug_tray_menu_action(app: AppHandle, id: String) {
-    on_menu_event(&app, &id);
+    if is_menu_id(&id) {
+        dispatch_menu_action(&app, &id);
+    }
 }
 
 /// 仅调试构建：模拟左键单击托盘图标。发布构建不含此命令。
