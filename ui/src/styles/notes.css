@@ -121,6 +121,8 @@
 .note-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-md); }
 .note-preview-err { max-width: 760px; margin: 0 auto; padding: var(--sp-5) 32px; font-size: var(--fs-control); line-height: 20px; color: var(--red); }
 .note-preview-empty { max-width: 760px; margin: 0 auto; padding: var(--sp-5) 32px; font-size: var(--fs-control); line-height: 20px; color: var(--label-3); }
+/* 预览里的降级说明（技术方案 §24.5）：正文里有表格 / 图片 / 原始 HTML 时出现一行，告诉用户少掉的是什么。 */
+.note-preview-note { max-width: 760px; margin: 0 auto; padding: var(--sp-4) 32px 0; font-size: var(--fs-small); line-height: var(--lh-small); color: var(--label-2); }
 .note-empty { flex: 1; display: grid; place-items: center; padding: var(--sp-6); }
 
 /* ---------- 保存状态（12/17：字数 · ● 已保存 / 未保存 / 保存中… / 保存失败·重试） ---------- */

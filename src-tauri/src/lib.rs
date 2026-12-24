@@ -3,8 +3,11 @@
 
 mod agent;
 mod agent_process;
+mod auto_backup;
 mod commands;
+mod diagnostics;
 mod error;
+mod logging;
 mod mcp;
 mod state;
 mod tools;
@@ -56,6 +59,8 @@ pub fn run() {
                 _ => app.path().app_local_data_dir()?,
             };
             std::fs::create_dir_all(&data_dir)?;
+            // 应用日志越早启用越好（技术方案 §25.1）：之后打开数据库失败也有记录。
+            logging::init(&data_dir);
             let db_path = data_dir.join("chronote.db");
             // 数据无法打开（技术方案 7.5）：不删除、不改写任何现有文件——把 chronote.db* 改名保留在
             // 原处，新建空库，并进入恢复向导（从备份恢复 / 退出）。首次启动（没有旧文件）照常建库。
@@ -90,9 +95,19 @@ pub fn run() {
             mcp::auto_start(app.handle());
             // 在线升级：加载自动更新开关并启动后台自动检查 / 自动安装循环。
             updater::init(app.handle());
+            // 当天的本地快照在后台线程创建，不拖慢启动（技术方案 §25.2）。
+            auto_backup::spawn_startup(app.handle());
             // 系统托盘：图标 + 菜单；创建失败不影响主流程（只记日志）。
             if let Err(error) = tray::setup(app) {
-                eprintln!("[chronote] 创建系统托盘失败：{error}");
+                crate::logging::error(&format!("创建系统托盘失败：{error}"));
+            }
+            // 上次运行遗留的助手浏览器（主进程被强杀 / 崩溃时没来得及关）在后台清扫，不拖慢启动（技术方案 §24.3）。
+            let sweep_handle = app.handle().clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("chronote-browser-sweep".to_string())
+                .spawn(move || web::sweep_orphan(&sweep_handle))
+            {
+                crate::logging::error(&format!("无法启动助手浏览器清扫线程：{error}"));
             }
             Ok(())
         });
@@ -121,7 +136,6 @@ pub fn run() {
         commands::note_trash,
         commands::note_preview,
         commands::open_external_link,
-        commands::app_data_info,
         commands::backup_create,
         commands::backup_inspect,
         commands::backup_restore,
@@ -157,6 +171,12 @@ pub fn run() {
         updater::updates_get_status,
         updater::updates_set_auto,
         updater::updates_check,
+        updater::updates_open_releases_page,
+        auto_backup::auto_backup_status_get,
+        auto_backup::auto_backup_enabled_set,
+        auto_backup::auto_backup_run_now,
+        diagnostics::diagnostics_export,
+        logging::client_log,
         commands::tray_close_set,
         tray_menu::tray_menu_ready,
         tray_menu::tray_menu_select,
@@ -204,7 +224,6 @@ pub fn run() {
         commands::note_trash,
         commands::note_preview,
         commands::open_external_link,
-        commands::app_data_info,
         commands::backup_create,
         commands::backup_inspect,
         commands::backup_restore,
@@ -240,6 +259,12 @@ pub fn run() {
         updater::updates_get_status,
         updater::updates_set_auto,
         updater::updates_check,
+        updater::updates_open_releases_page,
+        auto_backup::auto_backup_status_get,
+        auto_backup::auto_backup_enabled_set,
+        auto_backup::auto_backup_run_now,
+        diagnostics::diagnostics_export,
+        logging::client_log,
         commands::tray_close_set,
         tray_menu::tray_menu_ready,
         tray_menu::tray_menu_select,
@@ -248,7 +273,7 @@ pub fn run() {
     ]);
     let result = builder.run(tauri::generate_context!());
     if let Err(err) = result {
-        eprintln!("[chronote] 启动失败：{err}");
+        crate::logging::error(&format!("启动失败：{err}"));
         std::process::exit(1);
     }
 }

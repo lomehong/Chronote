@@ -81,6 +81,21 @@ impl Db {
         self.meta_get("schema_version")
     }
 
+    /// `PRAGMA quick_check` 的原文（诊断信息导出用）：健康时是 `ok`，否则是各条检查结果的分号拼接。
+    pub fn quick_check_text(&self) -> Result<String, StorageError> {
+        let mut stmt = self.conn.prepare("PRAGMA quick_check")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut lines = Vec::new();
+        for row in rows {
+            lines.push(row?);
+        }
+        Ok(if lines.is_empty() {
+            "（没有返回结果）".to_string()
+        } else {
+            lines.join("; ")
+        })
+    }
+
     /// 读应用状态（`meta` 表，不进备份）。
     pub fn meta_get(&self, key: &str) -> Result<Option<String>, StorageError> {
         Ok(self

@@ -45,7 +45,8 @@ import type { Notice } from "../shared/NoticeBar.tsx";
 import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
 import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
 import { UpdateToast } from "../shared/UpdateToast.tsx";
-import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
+import { type ShortcutAction } from "../shared/keymap.ts";
+import { handleGlobalKey } from "./globalKeys.ts";
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
 import { NoteHistoryBody, type NoteHistorySelection } from "../notes/NoteHistory.tsx";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
@@ -531,7 +532,13 @@ export function App() {
     }
   };
 
-  const doSetDate = async (id: string, date: string | null, focusSpec: FocusSpec): Promise<void> => {
+  const doSetDate = async (
+    id: string,
+    date: string | null,
+    focusSpec: FocusSpec,
+    /** 成功提示的替代文案（例如回顾页的「安排到今天」不说「改期」） */
+    successTitle?: string,
+  ): Promise<void> => {
     const before = taskById(id);
     if (!before) return;
     if ((before.planned_date ?? null) === date) {
@@ -546,7 +553,9 @@ export function App() {
       await refreshViews();
       setNotice({
         kind: "info",
-        title: date ? `已改期到 ${fmtMD(date)}（${weekday(date)}）` : `已取消安排「${title}」的日期`,
+        title:
+          successTitle ??
+          (date ? `已改期到 ${fmtMD(date)}（${weekday(date)}）` : `已取消安排「${title}」的日期`),
       });
     } catch (e) {
       showError("改期失败", toIpcError(e).message);
@@ -856,6 +865,18 @@ export function App() {
     void doSetDate(taskId, null, { kind: "reviewAction", id: taskId });
   };
 
+  /** 回顾页就地「安排到今天」（技术方案 §24.4）：与任务菜单里的同名动作同一条写路径，提示文案不同。 */
+  const reviewScheduleToday = (taskId: string): void => {
+    const today = todayRef.current?.date || "";
+    if (!today) return;
+    void doSetDate(
+      taskId,
+      today,
+      { kind: "reviewAction", id: taskId },
+      `已安排到今天（${fmtMD(today)}，${weekday(today)}）`,
+    );
+  };
+
   const openReviewNote = (noteId: string): void => {
     withNoteGuard(() => {
       applySwitch("notes");
@@ -918,18 +939,31 @@ export function App() {
       updateNote({ mode: "preview", previewPending: false, previewError: "" });
       return;
     }
-    updateNote({ mode: "preview", previewPending: true, previewError: "", previewHtml: "", previewFor: null });
+    updateNote({
+      mode: "preview",
+      previewPending: true,
+      previewError: "",
+      previewHtml: "",
+      previewFor: null,
+      previewNotices: [],
+    });
     void ipc
       .notePreview(body)
-      .then((html) => {
+      .then((rendered) => {
         const latest = noteRef.current;
         if (!latest.id || latest.body !== body) return;
-        updateNote({ previewHtml: html, previewFor: body, previewPending: false, previewError: "" });
+        updateNote({
+          previewHtml: rendered.html,
+          previewFor: body,
+          previewPending: false,
+          previewError: "",
+          previewNotices: rendered.notices,
+        });
       })
       .catch((e: unknown) => {
         const latest = noteRef.current;
         if (!latest.id || latest.body !== body) return;
-        updateNote({ previewPending: false, previewError: toIpcError(e).message });
+        updateNote({ previewPending: false, previewError: toIpcError(e).message, previewNotices: [] });
       });
   };
 
@@ -1050,6 +1084,7 @@ export function App() {
         previewFor: null,
         previewError: "",
         previewPending: false,
+        previewNotices: [],
       });
       if (mode === "preview") requestPreview(note.body);
       if (focus === "title") {
@@ -1213,6 +1248,7 @@ export function App() {
         previewFor: null,
         previewError: "",
         previewPending: false,
+        previewNotices: [],
       });
       applyNoteSummary(note);
       void refreshNotes();
@@ -1282,6 +1318,7 @@ export function App() {
       previewFor: null,
       previewError: "",
       previewPending: false,
+      previewNotices: [],
     });
     if (mode === "preview") requestPreview(cur.baseBody);
   };
@@ -1394,6 +1431,7 @@ export function App() {
             previewFor: null,
             previewError: "",
             previewPending: false,
+            previewNotices: [],
           });
           // 新笔记是空标题 / 空正文：清掉会隐藏它的搜索条件，让它在列表里可见并高亮。
           if (notesQueryRef.current !== "") {
@@ -2399,98 +2437,70 @@ export function App() {
     withNoteGuard(proceed);
   };
 
+  /** 聚焦当前页的快速录入行；目标还没出现时返回 false（留给下一次提交重试）。 */
+  const focusQrowInput = (): boolean => {
+    const el = document.querySelector<HTMLInputElement>(".page [data-qrow-input]");
+    if (!el || !isShown(el)) return false;
+    el.focus();
+    setCaretEnd(el);
+    return true;
+  };
+
+  /** 修饰键快捷键的动作落地（技术方案 §25.4）；清单在 keymap.ts，这里负责分发。
+   *  注意 `focusSoon` 排的动作只在渲染提交之后执行：不改状态的分支必须直接聚焦，否则什么都不会发生。 */
+  const runShortcut = (action: ShortcutAction): void => {
+    if (action === "new-task") {
+      // 今日 / 任务 / 计划页：聚焦快速录入行（任务页的新建行要先展开）；其它页先切到今日（经离开保护）。
+      const current = pageRef.current;
+      if (current === "tasks") openTasksQrow();
+      else if (current === "today" || current === "plan") {
+        // 录入行已经在页面上：直接聚焦。
+        if (!focusQrowInput()) focusSoon(focusQrowInput);
+      } else {
+        switchPage("today");
+        focusSoon(focusQrowInput);
+      }
+      return;
+    }
+    if (action === "toggle-note-mode") {
+      const session = noteRef.current;
+      if (pageRef.current === "notes" && session.id) changeNoteMode(session.mode === "edit" ? "preview" : "edit");
+      return;
+    }
+    if (action === "focus-search") {
+      const current = pageRef.current;
+      if (current !== "tasks" && current !== "notes") {
+        switchPage("tasks");
+        focusSoon(() => focusFirst("#tasks-q"));
+        return;
+      }
+      // 各页面始终挂在 DOM 里（非活动页只是隐藏），按 id 直接定位当前页的搜索框。
+      focusFirst(current === "notes" ? "#notes-q" : "#tasks-q");
+      return;
+    }
+    switchPage(action.slice("goto:".length) as PageId);
+  };
+
   // ---------- 全局键盘 ----------
+  // 分派逻辑在 globalKeys.ts（技术方案 §25.7）：这里只把「当前是什么局面、能做什么动作」交出去。
   const handleGlobalKeyDown = (e: KeyboardEvent): void => {
-    if (shortcutsOpen) return;
-    const key = e.key;
-    const active = document.activeElement as HTMLElement | null;
-    if (agentConfirmsRef.current.length > 0) {
-      if (key === "Escape") {
-        e.preventDefault();
-        const cur = agentConfirmsRef.current[0];
-        if (cur) void answerAgentConfirm(cur.id, false);
-      }
-      return;
-    }
-    const f = floatRef.current;
-    if (f) {
-      if (key === "Escape") {
-        e.preventDefault();
-        closeFloat(true);
-        return;
-      }
-      // 新建任务 / 新建关联任务表单：Enter 提交与 Tab 表单内循环由表单自己处理。
-      if (f.kind === "newTask") return;
-      if (f.kind === "linkedTask" && f.mode === "form") return;
-      if (key === "Tab") {
-        closeFloat(false);
-        return;
-      }
-      if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(key)) {
-        if (f.kind === "schedule" || f.kind === "linkPicker") {
-          // 选择器：只在 ↑ ↓ 时移动（输入框内 ← → 留给光标）；从输入框按 ↓ 进第一项、↑ 到末项。
-          if (key !== "ArrowDown" && key !== "ArrowUp") return;
-          const items = Array.from(document.querySelectorAll<HTMLElement>(".float button.picker-item")).filter(
-            (el) => isShown(el),
-          );
-          if (items.length === 0) return;
-          e.preventDefault();
-          const index = items.indexOf(active as HTMLElement);
-          const nextIndex =
-            index < 0
-              ? key === "ArrowDown"
-                ? 0
-                : items.length - 1
-              : (index + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-          items[nextIndex]?.focus();
-          return;
-        }
-        const calendarLike = f.kind === "calendar" || (f.kind === "linkedTask" && f.mode === "date");
-        const selector =
-          f.kind === "menu" ? '.float .menu-item:not([aria-disabled="true"])' : ".float .cal-day";
-        const items = Array.from(document.querySelectorAll<HTMLElement>(selector)).filter((el) => isShown(el));
-        if (items.length > 0) {
-          e.preventDefault();
-          const index = items.indexOf(active as HTMLElement);
-          let nextIndex: number;
-          if (index < 0) {
-            nextIndex = 0;
-          } else if (calendarLike) {
-            const step =
-              key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : key === "ArrowUp" ? -7 : 7;
-            nextIndex = Math.max(0, Math.min(items.length - 1, index + step));
-          } else {
-            const forward = key === "ArrowDown" || key === "ArrowRight";
-            nextIndex = (index + (forward ? 1 : -1) + items.length) % items.length;
-          }
-          items[nextIndex]?.focus();
-        }
-      }
-      return;
-    }
-    if (sheetRef.current) {
-      if (key === "Escape") {
-        e.preventDefault();
-        closeSheet();
-      }
-      return;
-    }
-    if (isShortcutHelpKey(e) && !isEditableTarget(active)) {
-      e.preventDefault();
-      setShortcutsOpen(true);
-      return;
-    }
-    if (key === "Escape" && pageRef.current === "notes" && active?.id === "note-editor") {
-      // 笔记编辑区 Esc：焦点移到工具行（当前模式分段），不丢内容（ui-design §9）。
-      e.preventDefault();
-      focusFirst('.note-toolbar [role="radio"][aria-checked="true"]');
-      return;
-    }
-    if (key === "Escape" && detailRef.current) {
-      // 详情：无未提交修改 → 关闭并把焦点还给触发行；有 → 三选（ui-design §9）。
-      e.preventDefault();
-      closeDetail();
-    }
+    const currentFloat = floatRef.current;
+    handleGlobalKey(e, {
+      shortcutsOpen,
+      confirmations: agentConfirmsRef.current,
+      float: currentFloat
+        ? { kind: currentFloat.kind, mode: "mode" in currentFloat ? currentFloat.mode : undefined }
+        : null,
+      sheetOpen: sheetRef.current !== null,
+      detailOpen: detailRef.current !== null,
+      page: pageRef.current,
+      answerAgentConfirm,
+      closeFloat,
+      closeSheet,
+      closeDetail,
+      openShortcuts: () => setShortcutsOpen(true),
+      runShortcut,
+    });
   };
 
   // ---------- 窗口关闭：详情未提交三选（产品 7.6）；笔记先完成待保存内容（技术方案 5.4） ----------
@@ -3023,6 +3033,7 @@ export function App() {
         onToggle={(id, done) => void doToggleRow(id, done)}
         onOpenNote={openReviewNote}
         onReschedule={reviewReschedule}
+        onScheduleToday={reviewScheduleToday}
         onUnschedule={reviewUnschedule}
       />
     );

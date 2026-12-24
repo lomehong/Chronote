@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 
 # 依赖版本只在这里声明一次；成员 crate 一律 `{ workspace = true }`（scripts/structure-guards.sh 守着）。
@@ -37,7 +37,8 @@ tauri-plugin-dialog = "=2.6.0"
 # 漏开时应用内更新与助手连通性测试会无视系统代理直连（v0.1.0～v0.2.0 升级失败的根因）。
 # 访问 127.0.0.1 的回环客户端一律显式 `.no_proxy()`。
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls", "system-proxy"] }
-tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls", "zip"] }
+# 2.11.0 起 Windows 上启动安装器失败会返回错误（2.10.1 是丢弃返回值并无条件退出）；升级是显式动作，走全量门（技术方案 §24.1）。
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "zip"] }
 url = "2"
 tokio = { version = "1", features = ["time"] }
 tiny_http = "0.12"

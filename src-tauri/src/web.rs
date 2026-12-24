@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use encoding_rs::Encoding;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
@@ -56,12 +56,15 @@ pub struct BrowserSession {
     child: Child,
     port: u16,
     target_id: Option<String>,
+    /// 本次会话的记录文件（`<dataDir>/agent/browser-session.json`）：正常关闭时删除，留着就说明没正常关闭。
+    session_file: PathBuf,
 }
 
 impl WebRuntime {
     pub fn close_browser(&mut self) -> bool {
         if let Some(mut session) = self.browser.take() {
             kill_child_tree(&mut session.child);
+            let _ = std::fs::remove_file(&session.session_file);
             true
         } else {
             false
@@ -103,6 +106,195 @@ fn kill_child_tree(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+// ---------------------------------------------------------------------------
+// 遗留实例清扫（技术方案 §24.3）
+// ---------------------------------------------------------------------------
+
+/// 会话记录文件名（`<dataDir>/agent/` 下）：记下本次启动的浏览器进程与调试端口，供下次启动时识别遗留实例。
+const SESSION_FILE: &str = "browser-session.json";
+
+/// 会话记录：浏览器主进程的 pid 与它监听的调试端口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BrowserSessionRecord {
+    pid: u32,
+    port: u16,
+}
+
+/// 清扫结果（写日志与测试用）。
+#[derive(Debug, PartialEq, Eq)]
+enum SweepOutcome {
+    /// 记录读不出来、netstat 跑不了，或记录的端口已经没人监听。
+    NotRunning,
+    /// 端口还在监听，但属主不是记录的进程，或不是浏览器：端口 / pid 被别的程序复用了，不是我们的实例。
+    NotOurs,
+    /// 经 CDP `Browser.close` 关闭。
+    Closed,
+    /// `Browser.close` 没能关掉，已强制结束进程树。
+    Killed,
+    /// 两种办法都没关掉（记录文件保留，下次启动再试）。
+    StillRunning,
+}
+
+fn session_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("agent").join(SESSION_FILE)
+}
+
+fn save_session_record(data_dir: &Path, record: BrowserSessionRecord) {
+    let Ok(json) = serde_json::to_string(&record) else {
+        return;
+    };
+    let _ = std::fs::write(session_file_path(data_dir), json);
+}
+
+/// 应用启动后在后台调用一次：关闭上次运行遗留的助手浏览器。主进程被强杀或崩溃时它没被关掉，
+/// 会一直占着配置目录，下一次启动浏览器时 Chromium 把请求转交给它然后自己退出，浏览器工具就此失效。
+pub fn sweep_orphan(app: &AppHandle) {
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    sweep_orphan_dir(&data_dir);
+}
+
+/// 按数据目录清扫；没有会话记录文件时什么都不做。正常关闭的浏览器会删除记录文件，所以记录还在
+/// 就说明上次没有正常关闭。遗留实例确认关掉（或已经不在、不是我们的）后删除记录；没关掉则保留，下次再试。
+fn sweep_orphan_dir(data_dir: &Path) {
+    let path = session_file_path(data_dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let outcome = match serde_json::from_str::<BrowserSessionRecord>(&text) {
+        Ok(record) => close_recorded_browser(record),
+        Err(_) => SweepOutcome::NotRunning,
+    };
+    if outcome == SweepOutcome::StillRunning {
+        crate::logging::error("上次运行遗留的助手浏览器没能关闭，下次启动时再试");
+        return;
+    }
+    let _ = std::fs::remove_file(&path);
+    if matches!(outcome, SweepOutcome::Closed | SweepOutcome::Killed) {
+        crate::logging::info(&format!("已关闭上次运行遗留的助手浏览器（{outcome:?}）"));
+    }
+}
+
+/// 关闭会话记录对应的浏览器。身份判定靠「记录的 pid 仍然占着记录的端口」：只看 pid 会在它被别的
+/// 进程复用后认错，只看端口会在端口被别的程序复用后认错——两者同时对上才是我们启动的那个实例，
+/// 再确认映像是浏览器，避免误关用户自己的浏览器。
+fn close_recorded_browser(record: BrowserSessionRecord) -> SweepOutcome {
+    let Ok(output) = Command::new("netstat")
+        .args(["-ano", "-p", "tcp"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return SweepOutcome::NotRunning;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    match parse_listener_pid(&text, record.port) {
+        None => SweepOutcome::NotRunning,
+        Some(owner) if owner != record.pid => SweepOutcome::NotOurs,
+        Some(_) => {
+            if !listener_is_browser(record.pid) {
+                return SweepOutcome::NotOurs;
+            }
+            close_browser_gracefully(record.port);
+            if wait_port_closed(record.port, Duration::from_secs(5)) {
+                return SweepOutcome::Closed;
+            }
+            let _ = Command::new("taskkill")
+                .args(["/PID", &record.pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if wait_port_closed(record.port, Duration::from_secs(3)) {
+                SweepOutcome::Killed
+            } else {
+                SweepOutcome::StillRunning
+            }
+        }
+    }
+}
+
+/// 从 `netstat -ano -p tcp` 的输出里找出在 `127.0.0.1:<port>` 上监听的进程 id。
+/// 行形如 `  TCP    127.0.0.1:52345        0.0.0.0:0              LISTENING       12345`。
+fn parse_listener_pid(netstat_output: &str, port: u16) -> Option<u32> {
+    let local = format!("127.0.0.1:{port}");
+    netstat_output.lines().find_map(|line| {
+        let mut tokens = line.split_whitespace();
+        if tokens.next()? != "TCP" || tokens.next()? != local {
+            return None;
+        }
+        // 跳过外部地址，取状态：只有 LISTENING 行才算（已建立的连接本地地址也是这个端口）。
+        if tokens.nth(1)? != "LISTENING" {
+            return None;
+        }
+        tokens.next()?.parse().ok()
+    })
+}
+
+/// 该 pid 的映像是否是助手能启动的浏览器（`tasklist /FI "PID eq <pid>" /FO CSV /NH`，输出形如
+/// `"msedge.exe","1234","Console","1","200,000 K"`；没有对应进程时是本地化的一句提示，不含映像名）。
+fn listener_is_browser(pid: u32) -> bool {
+    Command::new("tasklist")
+        .arg("/FI")
+        .arg(format!("PID eq {pid}"))
+        .arg("/FO")
+        .arg("CSV")
+        .arg("/NH")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|output| is_browser_image(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or(false)
+}
+
+fn is_browser_image(tasklist_output: &str) -> bool {
+    let lower = tasklist_output.to_ascii_lowercase();
+    ["\"msedge.exe\"", "\"chrome.exe\""]
+        .iter()
+        .any(|image| lower.contains(image))
+}
+
+/// 经浏览器级调试端点发 `Browser.close`：与用户点关闭窗口相同，浏览器正常收尾并释放配置目录。
+fn close_browser_gracefully(port: u16) {
+    let Some(ws_url) = browser_websocket_url(port) else {
+        return;
+    };
+    if let Ok(mut cdp) = CdpSocket::connect(&ws_url) {
+        let _ = cdp.send("Browser.close", json!({}));
+    }
+}
+
+fn browser_websocket_url(port: u16) -> Option<String> {
+    let client = loopback_client(Duration::from_millis(1500)).ok()?;
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/json/version"))
+        .send()
+        .ok()?;
+    let value: Value = response.json().ok()?;
+    value
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn port_open(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+/// 等到调试端口不再接受连接（进程已退出）返回 true，超时返回 false。
+fn wait_port_closed(port: u16, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !port_open(port) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 struct BrowserExe {
@@ -967,11 +1159,20 @@ fn launch_browser(profile_dir: &Path, data_dir: &Path) -> Result<BrowserSession,
         child,
         port,
         target_id: None,
+        session_file: session_file_path(data_dir),
     };
     if let Err(error) = wait_cdp_ready(port, &mut session.child) {
         kill_child_tree(&mut session.child);
         return Err(error);
     }
+    // 记下这次启动的进程与端口：万一主进程被强杀、没走到正常关闭，下次启动时按它把遗留实例清扫掉。
+    save_session_record(
+        data_dir,
+        BrowserSessionRecord {
+            pid: session.child.id(),
+            port,
+        },
+    );
     Ok(session)
 }
 
@@ -984,6 +1185,8 @@ fn ensure_browser(runtime: &mut WebRuntime, data_dir: &Path) -> Result<(), Strin
             }
         }
     }
+    // 上次运行遗留的实例（如果有）还占着配置目录：先清扫，否则新进程会转交给它然后自己退出。
+    sweep_orphan_dir(data_dir);
     let profile = data_dir.join("agent").join("browser-profile");
     let session = launch_browser(&profile, data_dir)?;
     runtime.browser = Some(session);
@@ -1441,5 +1644,65 @@ mod tests {
         );
         assert!(normalize_result_url("ftp://example.com/a").is_none());
         assert!(normalize_result_url("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn netstat_listener_pid_finds_the_owner_of_a_loopback_port() {
+        // 表头在中文系统上是本地化的，数据行不变；状态列只有 LISTENING 才算监听。
+        let output = "\r\n活动连接\r\n\r\n  协议  本地地址          外部地址        状态           PID\r\n\
+                      \r\n  TCP    127.0.0.1:52345        0.0.0.0:0              LISTENING       12345\r\n  \
+                      TCP    127.0.0.1:52346        0.0.0.0:0              LISTENING       777\r\n  \
+                      TCP    0.0.0.0:52345           0.0.0.0:0              LISTENING       999\r\n  \
+                      TCP    127.0.0.1:52347        127.0.0.1:50000        ESTABLISHED     12345\r\n  \
+                      TCP    [::1]:52348             [::]:0                 LISTENING       12345\r\n";
+        assert_eq!(parse_listener_pid(output, 52345), Some(12345));
+        assert_eq!(parse_listener_pid(output, 52346), Some(777));
+        // 只有已建立的连接、只在 IPv6 或 0.0.0.0 上监听、或根本没出现：都不算。
+        assert_eq!(parse_listener_pid(output, 52347), None);
+        assert_eq!(parse_listener_pid(output, 52348), None);
+        assert_eq!(parse_listener_pid(output, 1), None);
+        assert_eq!(parse_listener_pid("", 52345), None);
+    }
+
+    #[test]
+    fn tasklist_output_is_checked_for_browser_images_only() {
+        assert!(is_browser_image(
+            "\"msedge.exe\",\"1234\",\"Console\",\"1\",\"200,000 K\"\r\n"
+        ));
+        assert!(is_browser_image(
+            "\"chrome.exe\",  \"99\", \"Console\", \"1\", \"10 K\"\r\n"
+        ));
+        assert!(!is_browser_image(
+            "\"notepad.exe\",\"1234\",\"Console\",\"1\",\"10 K\"\r\n"
+        ));
+        // 没有对应进程时 tasklist 输出的是一句本地化提示，不含映像名。
+        assert!(!is_browser_image("信息: 没有运行的任务匹配指定标准。"));
+        assert!(!is_browser_image(""));
+    }
+
+    #[test]
+    fn session_record_round_trips() {
+        let record = BrowserSessionRecord {
+            pid: 4242,
+            port: 52345,
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        let back: BrowserSessionRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, record);
+        assert!(serde_json::from_str::<BrowserSessionRecord>("not json").is_err());
+    }
+
+    #[test]
+    fn sweep_without_a_record_does_nothing_and_drops_an_unreadable_record() {
+        let dir = std::env::temp_dir().join(format!("chronote-test-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("agent")).unwrap();
+        // 没有记录文件：什么都不做。
+        sweep_orphan_dir(&dir);
+        assert!(!session_file_path(&dir).exists());
+        // 记录读不出来：删掉记录即可，不去关任何进程。
+        std::fs::write(session_file_path(&dir), "garbage").unwrap();
+        sweep_orphan_dir(&dir);
+        assert!(!session_file_path(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

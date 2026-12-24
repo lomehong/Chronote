@@ -51,9 +51,9 @@ export function NoteHistoryBody({
         const rev = await ipc.noteRevisionGet(noteId, selectedId);
         if (cancelled) return;
         setRevision(rev);
-        const html = await ipc.notePreview(rev.body);
+        const rendered = await ipc.notePreview(rev.body);
         if (cancelled) return;
-        setPreviewHtml(html);
+        setPreviewHtml(rendered.html);
       } catch (e) {
         if (!cancelled) setError(toIpcError(e).message);
       } finally {

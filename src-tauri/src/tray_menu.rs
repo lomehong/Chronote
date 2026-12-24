@@ -78,7 +78,7 @@ pub fn open(app: &AppHandle, anchor: (f64, f64)) {
             tauri::async_runtime::spawn(async move {
                 match ensure_window(&handle) {
                     Ok(window) => reveal(&handle, &window, anchor),
-                    Err(error) => eprintln!("[chronote] 无法创建托盘菜单窗口：{error}"),
+                    Err(error) => crate::logging::error(&format!("无法创建托盘菜单窗口：{error}")),
                 }
             });
         }
@@ -104,7 +104,7 @@ fn reveal(app: &AppHandle, window: &WebviewWindow, anchor: (f64, f64)) {
     place(window, anchor, size);
     // 重置界面状态（收起「前往」、焦点回到第一项）。
     if let Err(error) = window.emit(OPEN_EVENT, ()) {
-        eprintln!("[chronote] 通知托盘菜单打开失败：{error}");
+        crate::logging::error(&format!("通知托盘菜单打开失败：{error}"));
     }
     if ready {
         show(window);

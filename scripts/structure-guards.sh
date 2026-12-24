@@ -7,7 +7,9 @@
 # 4) capability 文件不含 :deny-，权限逐项列出（不用 *:default 默认集合，窗口逐项列出、不用通配）；
 # 5) 依赖版本只在根 Cargo.toml 的 [workspace.dependencies] 声明一次，成员 crate 只写 workspace = true；
 # 6) 字体：fonts.css 引用的每个分片都在 ui/public/fonts，两份 OFL 许可证随字体入库，tokens.css 引用字体族；
-# 7) 外联 HTTP 跟随系统代理（应用壳依赖图里 reqwest 启用 system-proxy），回环客户端显式 no_proxy()。
+# 7) 外联 HTTP 跟随系统代理（应用壳依赖图里 reqwest 启用 system-proxy），回环客户端显式 no_proxy()；
+# 8) IPC 命令名对齐：界面里 invoke 的每个命令都注册在 lib.rs 的 generate_handler! 里（debug_* 只能在调试清单），
+#    发布清单里的每个命令都有界面调用（防止注册了却前端漏接）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -135,4 +137,47 @@ for (const file of ["src-tauri/src/agent_process.rs", "crates/chronote-agent/src
 if (bad.length > 0) { console.log(bad.join("\n")); process.exit(1); }
 ' 2>&1) || fail "回环客户端必须显式 no_proxy()（启用系统代理后不得把 127.0.0.1 的请求送进代理）："$'\n'"$loopback_report"
 
-echo "结构守卫全部通过（unsafe / 依赖方向 / 前端零网络 / capabilities / 依赖版本 / 字体 / 系统代理）"
+# 8) IPC 命令名对齐（技术方案 §25.5）：合约镜像靠人肉同步，命令名先由脚本对齐
+ipc_report=$(node -e '
+  const fs = require("fs");
+  const path = require("path");
+  const lib = fs.readFileSync("src-tauri/src/lib.rs", "utf8");
+  const blocks = [...lib.matchAll(/generate_handler!\[([\s\S]*?)\]\)/g)].map(
+    (m) => new Set(m[1].split(",").map((s) => s.trim()).filter(Boolean).map((s) => s.split("::").pop())),
+  );
+  if (blocks.length !== 2) {
+    console.log("lib.rs 里应有调试 / 发布两个 generate_handler! 清单，实际 " + blocks.length + " 个");
+    process.exit(1);
+  }
+  const [debugList, releaseList] = blocks;
+  const invoked = new Map();
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name)) {
+        for (const line of fs.readFileSync(full, "utf8").split(/\r?\n/)) {
+          const m = line.match(/\binvoke[^(]*\(\s*"([a-z0-9_]+)"/);
+          if (m) invoked.set(m[1], (invoked.get(m[1]) || []).concat(full));
+        }
+      }
+    }
+  };
+  walk("ui/src");
+  const bad = [];
+  for (const [name, files] of invoked) {
+    if (name.startsWith("debug_")) {
+      if (!debugList.has(name)) bad.push(name + ": 调试命令没有注册在调试清单（" + files.join(", ") + "）");
+    } else if (!releaseList.has(name)) {
+      bad.push(name + ": 界面调用了，但没有注册在发布清单（" + files.join(", ") + "）");
+    }
+  }
+  for (const name of releaseList) if (!invoked.has(name)) bad.push(name + ": 已注册，但界面没有任何调用");
+  // debug_* 走查钩子只被真机走查脚本经 CDP 调用，不要求界面里有调用（上面已保证它们不在发布清单里被界面依赖）。
+  if (bad.length) {
+    console.log(bad.join("\n"));
+    process.exit(1);
+  }
+' 2>&1) || fail "IPC 命令名没有对齐（界面调用的命令 ↔ lib.rs 的 generate_handler! 清单）："$'\n'"$ipc_report"
+
+echo "结构守卫全部通过（unsafe / 依赖方向 / 前端零网络 / capabilities / 依赖版本 / 字体 / 系统代理 / IPC 命令名）"

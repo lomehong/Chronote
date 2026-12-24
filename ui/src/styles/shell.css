@@ -218,6 +218,19 @@
 .empty-title { font-size: var(--fs-empty-title); line-height: var(--lh-empty-title); font-weight: 600; color: var(--label); text-wrap: balance; }
 .empty-text { font-size: var(--fs-control); line-height: 20px; max-width: 34em; text-wrap: pretty; }
 .empty-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); flex-wrap: wrap; justify-content: center; }
+/* 空状态里的小技巧（首用提示，技术方案 §24.5）：比主文案再轻一档，纯文案、不写库。 */
+.empty-hint {
+  max-width: 34em;
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--fill-h);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  text-align: left;
+  text-wrap: pretty;
+}
+.empty-hint strong { font-weight: 600; color: var(--label); }
 .notice {
   display: flex;
   align-items: center;

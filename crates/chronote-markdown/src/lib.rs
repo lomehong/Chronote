@@ -30,6 +30,59 @@ pub fn render(markdown: &str) -> String {
     out
 }
 
+/// 渲染结果：安全 HTML，加上原文里被降级处理、用户可能在预览里找不到的内容说明。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rendered {
+    pub html: String,
+    /// 可直接展示给用户的说明（去重，按在原文中首次出现的顺序）；没有降级内容时为空。
+    pub notices: Vec<String>,
+}
+
+/// 被降级的内容种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Degradation {
+    Table,
+    Image,
+    RawHtml,
+}
+
+impl Degradation {
+    fn notice(self) -> &'static str {
+        match self {
+            Degradation::Table => "表格在预览里按纯文本显示",
+            Degradation::Image => "图片只显示替代文字",
+            Degradation::RawHtml => "原始 HTML 不会显示",
+        }
+    }
+}
+
+/// 渲染并报告被降级的内容（表格 / 图片 / 原始 HTML）。预览的静默降级由此出声（技术方案 §24.5）：
+/// 用户粘贴了一张某不支持的语法时，看得到「少了一块」而不是以为渲染成功。
+/// `html` 与 [`render`] 的结果逐字节相同。
+pub fn render_reported(markdown: &str) -> Rendered {
+    // 表格扩展平时不开（开了就会输出 <table>），所以识别表格靠另开一遍带表格扩展的解析器，而不是正则。
+    let mut options = parser_options();
+    options.insert(Options::ENABLE_TABLES);
+    let mut found: Vec<Degradation> = Vec::new();
+    for event in Parser::new_ext(markdown, options) {
+        let degradation = match event {
+            Event::Start(Tag::Table(_)) => Some(Degradation::Table),
+            Event::Start(Tag::Image { .. }) => Some(Degradation::Image),
+            Event::Html(_) | Event::InlineHtml(_) => Some(Degradation::RawHtml),
+            _ => None,
+        };
+        if let Some(degradation) = degradation {
+            if !found.contains(&degradation) {
+                found.push(degradation);
+            }
+        }
+    }
+    Rendered {
+        html: render(markdown),
+        notices: found.iter().map(|d| d.notice().to_string()).collect(),
+    }
+}
+
 #[derive(Default)]
 struct RenderState {
     /// 正处于图片内部（只保留替代文字）。图片不嵌套，这里仍用深度计数稳妥处理。

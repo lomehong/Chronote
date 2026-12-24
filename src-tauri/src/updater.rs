@@ -7,7 +7,9 @@
 //!   若用户取消保存流程，则中止本次安装并如实记录错误，不静默丢弃内容。
 //! - 设置 `meta.updates_auto` 控制是否启动后自动检查（默认开启）；手动「检查更新」始终可用。
 //! - Windows 上安装由 Tauri Updater 启动 NSIS 安装器（passive：仅显示进度条，无需交互），
-//!   应用随后退出，安装器以 `/R` 自动重新启动新版本。
+//!   应用随后退出，安装器以 `/R` 自动重新启动新版本。退出收尾（移除托盘图标、停浏览器与助手进程）
+//!   挂在更新器的 `on_before_exit` 钩子上（`build_updater` → `before_exit`）：插件启动安装器后直接结束进程，
+//!   `install()` 之后的代码在 Windows 上走不到（技术方案 §24.1）。
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -24,6 +26,10 @@ use crate::tools::{db_meta_get, db_meta_set};
 
 const META_AUTO_UPDATE: &str = "updates_auto";
 const META_LAST_CHECK: &str = "updates_last_check_at";
+
+/// 发布页面：更新失败时手动下载安装包、回滚旧版本的入口。地址只放在 Rust 侧（`ui/src` 不出现 URL 字面量）；
+/// 与 `tauri.conf.json` 里 `plugins.updater` 的端点同源。
+const RELEASES_PAGE: &str = "https://github.com/lomehong/Chronote/releases";
 
 /// 自动检查间隔（6 小时）；调试构建可用 `CHRONOTE_UPDATE_INTERVAL_MS` 缩短以便测试。
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -133,6 +139,34 @@ fn describe_update_error(prefix: &str, error: &tauri_plugin_updater::Error) -> S
     text
 }
 
+/// 安装阶段的错误文案：说明更新没有安装、应用仍可继续使用，以及接下来可以怎么做。
+fn describe_install_error(error: &tauri_plugin_updater::Error) -> String {
+    format!(
+        "安装更新失败：{}（更新没有安装，应用仍可继续使用；可以稍后重新检查更新，或到发布页面手动下载安装包。\
+         如果系统弹出过权限确认并且被取消了，请重试并在提示时选择允许）",
+        error_chain(error)
+    )
+}
+
+/// 更新器启动安装器之前的退出收尾（`UpdaterBuilder::on_before_exit` 钩子，Windows）：移除托盘图标、停掉
+/// 助手浏览器与助手进程——与 `tray::exit_app` 相同的清理，只是进程的结束由插件负责（`install()` 随后
+/// `std::process::exit(0)`，放在它后面的代码走不到）。助手进程必须停：`chronote-agent.exe`
+/// 是安装器要覆盖的文件之一。
+///
+/// 钩子在后台线程上运行，而托盘与它的隐藏窗口属于主线程，所以收尾派回主线程并等待（最多 3 秒）；
+/// 主线程没接手就在当前线程做：进程马上结束，最坏只是那个隐藏窗口来不及销毁。
+pub fn before_exit(app: &AppHandle) {
+    let handle = app.clone();
+    if crate::tray::run_on_main(app, move || crate::tray::cleanup(&handle)).is_some() {
+        crate::logging::info(
+            "在线升级退出收尾完成（主线程）：已移除托盘图标、关闭助手浏览器、停止助手进程",
+        );
+    } else {
+        crate::logging::warn("在线升级退出收尾：主线程没有接手，在当前线程收尾");
+        crate::tray::cleanup(app);
+    }
+}
+
 fn status_snapshot(state: &AppState) -> UpdateStatus {
     state
         .update
@@ -196,6 +230,8 @@ pub fn init(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(initial_delay()).await;
         loop {
+            // 搭更新循环的便车：应用常驻托盘好几天时，每醒来一次检查一次当天该不该做本地快照。
+            crate::auto_backup::run_if_due(&app_handle);
             let (auto, recovery_required) = {
                 let state = app_handle.state::<AppState>();
                 let auto = state
@@ -222,8 +258,11 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, IpcEr
     // 代理：更新请求用 reqwest 的默认代理策略，跟随系统 / 环境代理
     // （由根 Cargo.toml 里 reqwest 的 `system-proxy` feature 提供，结构守卫盯着）。
     // 超时不设单一总时长：连不上或卡死尽快失败，慢速但持续推进的下载允许慢慢下完。
+    let exit_handle = app.clone();
     let builder = app
         .updater_builder()
+        // Windows：插件启动安装器后直接结束进程——退出收尾挂在 on_before_exit 上（技术方案 §24.1）。
+        .on_before_exit(move || before_exit(&exit_handle))
         .timeout(REQUEST_TOTAL_TIMEOUT)
         .configure_client(|client| {
             client
@@ -379,17 +418,29 @@ async fn run_cycle_inner(app: &AppHandle, manual: bool) -> Result<UpdateStatus, 
         status.message = format!("正在安装更新 v{version}，应用即将重启…");
     });
 
-    update
-        .install(bytes)
-        .map_err(|e| update_error(format!("安装更新失败：{e}")))?;
+    // Windows：插件的 install() 先跑退出收尾（build_updater 里挂的 on_before_exit → before_exit），再启动安装器
+    // （passive + /R 自动重启新版本），随后直接结束进程——正常情况下不会走到下面。
+    // 只有安装器没能启动时它才返回错误（插件 2.11.0 起；2.10.1 是无条件退出）。
+    if let Err(error) = update.install(bytes) {
+        // 退出收尾已经跑过：托盘图标被移除了，而应用还要继续运行——在主线程上把图标恢复回来。
+        let handle = app.clone();
+        match crate::tray::run_on_main(app, move || crate::tray::restore(&handle)) {
+            Some(Ok(())) => {}
+            Some(Err(tray_error)) => {
+                crate::logging::error(&format!("更新安装失败后恢复托盘图标失败：{tray_error}"));
+            }
+            None => crate::logging::error("更新安装失败后没能回到主线程恢复托盘图标"),
+        }
+        // 独立的错误码：前端据此把提示标题写成「安装更新失败」而不是「检查更新失败」。
+        return Err(IpcError {
+            code: "update_install_failed",
+            message: describe_install_error(&error),
+            field: None,
+            rule: None,
+        });
+    }
 
-    // Windows：install() 启动安装器（passive + /R 自动重启新版本）后进程已退出；
-    // 其它平台或测试桩：install() 返回后显式重启。
-    publish(app, |status| {
-        status.state = "installing".to_string();
-        status.message = "更新已安装，正在重启…".to_string();
-    });
-    // 重启不运行析构：先显式移除托盘图标，否则新实例启动后任务栏会多出一个幽灵图标（技术方案 §23）。
+    // 非 Windows 平台（install() 返回后进程仍在）的显式重启：先移除托盘图标，否则会留下幽灵图标（技术方案 §23）。
     crate::tray::remove(app);
     app.restart();
 }
@@ -484,6 +535,12 @@ pub async fn updates_check(app: AppHandle) -> Result<UpdateStatus, IpcError> {
     run_cycle(&app, true).await
 }
 
+/// 在系统浏览器里打开发布页面（更新失败时的手动下载 / 回滚入口）。
+#[tauri::command]
+pub fn updates_open_releases_page(app: AppHandle) -> Result<(), IpcError> {
+    crate::commands::open_external_link(app, RELEASES_PAGE.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +613,20 @@ mod tests {
             describe_update_error("检查更新失败", &other),
             "检查更新失败：Could not fetch a valid release JSON from the remote"
         );
+    }
+
+    #[test]
+    fn install_errors_say_the_app_keeps_running() {
+        let error = tauri_plugin_updater::Error::Io(std::io::Error::other("拒绝访问"));
+        let text = describe_install_error(&error);
+        assert!(text.starts_with("安装更新失败：拒绝访问"));
+        assert!(text.contains("应用仍可继续使用"));
+        assert!(text.contains("发布页面"));
+    }
+
+    #[test]
+    fn releases_page_matches_the_updater_source() {
+        assert!(RELEASES_PAGE.starts_with("https://"));
+        assert!(RELEASES_PAGE.ends_with("/lomehong/Chronote/releases"));
     }
 }

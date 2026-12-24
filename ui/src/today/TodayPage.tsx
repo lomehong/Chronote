@@ -89,6 +89,10 @@ export function TodayPage(props: TodayPageProps) {
                       前往任务页安排
                     </button>
                   </div>
+                  {/* 首用提示（技术方案 §24.5）：纯文案，不写库。 */}
+                  <p className="empty-hint" data-field="today-empty-hint">
+                    <strong>小技巧</strong> 在任务页的新建行里写「周五 交报告」，日期会自动识别；按 ? 键查看全部快捷键。
+                  </p>
                 </div>
               ) : null}
             </>

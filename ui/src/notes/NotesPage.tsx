@@ -31,6 +31,8 @@ export interface NoteSessionView {
   previewFor: string | null;
   previewError: string;
   previewPending: boolean;
+  /** 预览里被降级的内容说明（表格 / 图片 / 原始 HTML）；与 previewHtml 一同产生 */
+  previewNotices: string[];
 }
 
 export const EMPTY_NOTE_SESSION: NoteSessionView = {
@@ -47,6 +49,7 @@ export const EMPTY_NOTE_SESSION: NoteSessionView = {
   previewFor: null,
   previewError: "",
   previewPending: false,
+  previewNotices: [],
 };
 
 export interface NotesPageProps {
@@ -525,14 +528,21 @@ export function NotesPage(props: NotesPageProps) {
                     这篇笔记还没有正文，切到「编辑」开始写。
                   </p>
                 ) : (
-                  <div
-                    className="note-preview md"
-                    id="note-preview"
-                    aria-label="笔记预览"
-                    tabIndex={0}
-                    onClick={props.onPreviewClick}
-                    dangerouslySetInnerHTML={{ __html: session.previewHtml }}
-                  />
+                  <>
+                    {session.previewNotices.length > 0 ? (
+                      <p className="note-preview-note" role="note" data-field="preview-notices">
+                        {`预览说明：${session.previewNotices.join("；")}`}
+                      </p>
+                    ) : null}
+                    <div
+                      className="note-preview md"
+                      id="note-preview"
+                      aria-label="笔记预览"
+                      tabIndex={0}
+                      onClick={props.onPreviewClick}
+                      dangerouslySetInnerHTML={{ __html: session.previewHtml }}
+                    />
+                  </>
                 )}
               </div>
             </div>
@@ -554,6 +564,12 @@ export function NotesPage(props: NotesPageProps) {
                     新建笔记
                   </button>
                 </div>
+                {props.totalNotes === 0 ? (
+                  // 首用提示（技术方案 §24.5）：把 Markdown 的能力边界提前说清楚，纯文案、不写库。
+                  <p className="empty-hint" data-field="notes-empty-hint">
+                    <strong>小技巧</strong> 正文支持 Markdown：标题、列表、引用、代码块、链接。图片只显示替代文字，表格按纯文本显示。
+                  </p>
+                ) : null}
               </div>
             </div>
           )}

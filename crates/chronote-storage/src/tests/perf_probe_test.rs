@@ -217,3 +217,52 @@ fn perf_probe_notes_history_backup() {
         s.elapsed().as_secs_f64() * 1000.0
     );
 }
+
+/// P7 证据门控探针（技术方案 §25.5）：笔记 `LIKE` 搜索在 1,000 / 3,000 / 5,000 篇下的耗时分布，
+/// 给「换成 FTS5」的触发条件一个明确的数字（预算：搜索 SQL p95 ≤ 100 ms，见 perf 报告）。
+/// 两条路径都测：界面搜索 `search_notes`（为每个命中构造片段）与助手 `list_notes` 用的
+/// `search_notes_limited(q, 50)`；查询取命中全部笔记的「性能」（种子的标题与正文都含）与命不中的词
+/// （只剩扫描本身）。
+/// 运行：cargo test --release -p chronote-storage --jobs 2 perf_probe_note_search -- --ignored --nocapture
+#[test]
+#[ignore = "P7 证据门控探针：需 --ignored 手动运行（release）"]
+fn perf_probe_note_search_scaling() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 20).expect("日期");
+    println!("note_search_scaling（10,000 任务；笔记约 5,000 字符 / 篇；每次查询的毫秒数）");
+    for notes in [1_000usize, 3_000, 5_000] {
+        let mut t = TestDb::new();
+        t.db.seed_perf_data(10_000, notes, NOW, today)
+            .expect("种子");
+        let seeded = t.db.load_workspace().expect("快照").notes.len();
+        for (label, query) in [("hit-all", "性能"), ("miss", "不存在的词组qxz")] {
+            let mut full = Vec::new();
+            for _ in 0..20 {
+                let start = std::time::Instant::now();
+                let hits = t.db.search_notes(query).expect("搜索");
+                full.push(start.elapsed().as_secs_f64() * 1000.0);
+                if label == "hit-all" {
+                    assert!(!hits.is_empty());
+                } else {
+                    assert!(hits.is_empty());
+                }
+            }
+            println!("notes={seeded} {label} search_notes: {}", stats(&full));
+            let mut limited = Vec::new();
+            for _ in 0..20 {
+                let start = std::time::Instant::now();
+                let (total, hits) = t.db.search_notes_limited(query, 50).expect("搜索");
+                limited.push(start.elapsed().as_secs_f64() * 1000.0);
+                assert!(hits.len() <= 50);
+                if label == "hit-all" {
+                    assert!(total > 0);
+                } else {
+                    assert_eq!(total, 0);
+                }
+            }
+            println!(
+                "notes={seeded} {label} search_notes_limited: {}",
+                stats(&limited)
+            );
+        }
+    }
+}

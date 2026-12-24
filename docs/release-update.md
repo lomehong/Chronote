@@ -1,6 +1,6 @@
 # 在线升级与发布流程
 
-时简 Chronote 自 S10 起内置在线升级（基于官方 `tauri-plugin-updater 2.10.1`，Windows x64 NSIS）：
+时简 Chronote 自 S10 起内置在线升级（基于官方 `tauri-plugin-updater`，Windows x64 NSIS；2026-12-24 起为 `2.14.1`，见技术方案 §24.1）：
 
 - **自动检测**：应用启动后约 4 秒自动检查一次（之后每 6 小时一次），也可在 设置 → 更新 手动「检查更新」。
 - **自动完成升级**：发现更高版本 → 下载并显示进度 → 校验 minisign 签名 → 请求主窗口完成未保存编辑 → 启动 NSIS 安装器（passive，仅进度条、无需点击）→ 安装完成后安装器自动重启新版本。
@@ -46,8 +46,9 @@
    - 运行一次 `cargo check -p chronote --jobs 2` 让 `Cargo.lock` 里的 `chronote` 版本同步。
    - 例如从 `0.1.0` 升到 `0.2.0`。
 2. 提交版本变更并推送 `main`（确保 CI 通过）。
-3. 推送 tag：`git tag v0.2.0 && git push origin v0.2.0`（或在 Actions 页面手动触发 Release workflow 并输入 tag）。
-4. 工作流会：
+3. **过一遍发布检查单**：`docs/release-checklist.md` 里自动化驱动不了的项（真实鼠标右键托盘、关闭收进托盘、窗口边框、原生对话框、已安装版本的覆盖安装与自动重启）必须由所有者真人确认，任何一项没确认就不打 tag——v0.2.4 的托盘卡死就是这样发出去的（技术方案 §23.7、§24.6）。
+4. 推送 tag：`git tag v0.2.0 && git push origin v0.2.0`（或在 Actions 页面手动触发 Release workflow 并输入 tag）。
+5. 工作流会：
    - 运行前端 `npm ci / check / build`；
    - 运行 `cargo fmt --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2`、结构守卫；
    - 先 `cargo build --release -p chronote-agent --jobs 2`（构建 rig-harness 助手进程），用 `cargo metadata` 取 target 目录并把 `chronote-agent.exe` 拷到 `src-tauri/binaries/`；
@@ -71,13 +72,15 @@
 
 - **设置 → 更新**（独立设置窗口的新分区）：
   - 显示当前版本、更新来源、自动更新开关（默认开启，持久化在 `meta.updates_auto`）、当前状态 / 进度条 / 版本说明 / 最近检查时间 / 错误详情；
+  - 出错时多一段降级指引与「打开发布页面」按钮（手动下载安装包 / 回滚旧版本，见 §6）；安装失败的提示标题是「安装更新失败」（错误码 `update_install_failed`），并说明应用仍可继续使用；
   - 「检查更新」手动触发：无论自动更新是否开启都会执行一次「检查 → 自动下载 → 校验 → 协调保存 → 安装 → 重启」；已是最新时提示「当前已是最新版本」。
   - `meta.updates_last_check_at` 记录最近一次检查时间（不进入备份）。
 - **主窗口右下角进度提示**：发现更新 / 下载中（百分比 + 已下载 / 总大小 + 进度条）/ 安装中 / 手动触发的错误；自动检查失败不会弹主窗口错误提示（错误只记录在 设置 → 更新）。
 - **安装前保存协调**：安装前通过既有 `flush_main_window` 向主窗口发 `flush-request`：
   - 主窗口没有未保存编辑 → 直接继续安装并退出重启；
   - 任务详情或笔记有未保存编辑 → 弹出保存 / 取消三选（与备份 / 恢复相同）；保存成功则继续安装；若用户取消或保存失败 → **中止本次安装**，状态变为 error（「更新未安装：主窗口还有未保存的修改未被处理」），不丢草稿、不启动安装器。
-- **安装**：Windows NSIS 安装器以 `passive` 模式运行（`/P /R /UPDATE /ARGS …`，仅显示进度条、完成后自动重启）；`tauri-plugin-updater` 在启动安装器后退出当前进程。
+- **安装**：Windows NSIS 安装器以 `passive` 模式运行（`/P /R /UPDATE /ARGS …`，仅显示进度条、完成后自动重启）；`tauri-plugin-updater` 在启动安装器后退出当前进程。退出前的收尾（移除托盘图标、关闭助手浏览器、停掉助手进程——后者是安装器要覆盖的文件）挂在更新器的 `on_before_exit` 钩子上（技术方案 §24.1）。
+- **安装器没能启动**（插件 2.11.0 起）：`install()` 返回错误而不是静默退出——应用继续运行，托盘图标被恢复，设置里显示原因。**v0.2.5 及之前用的是 2.10.1**：安装器没起来时应用直接关闭，没有更新也没有任何提示；再启动应用即可继续使用。
 - **恢复向导期间不自动升级**：数据无法打开进入恢复向导时跳过自动检查，避免在恢复数据前重启。
 - **网络**：
   - 更新请求跟随系统代理（Windows 系统代理设置及其绕过列表，或 `HTTP_PROXY` 等环境变量）。**v0.2.0 及之前的版本不读取 Windows 系统代理**，只认环境变量，会直连 GitHub（见 §5）。
@@ -135,3 +138,14 @@ node scripts/make-latest-json.mjs --version 0.1.0 --tag v0.1.0 `
 | 安装前被中止并提示未保存修改 | 主窗口有未保存的任务详情或笔记草稿，保存或放弃后重新检查更新即可 |
 | 想测试自动更新但不想发版 | 使用 debug 构建 + `CHRONOTE_UPDATE_ENDPOINT` 指向本地 mock `latest.json`（可参考 S10 验收记录中的假安装器与签名流程） |
 | 内置助手发送消息时报「找不到助手进程 chronote-agent.exe」 | 本地调试请先构建 `cargo build -p chronote-agent --jobs 2` 使两个 exe 同目录（`src-tauri/build.rs` 也会从 target 尝试补到 `src-tauri/binaries/`）；安装版请确认 `chronote-agent.exe` 与 `chronote.exe` 同在安装目录根（`tauri.bundle.conf.json` 负责打包） |
+| 「安装更新失败：…」而应用没有重启 | 安装器没有启动（例如系统权限确认被取消）。更新没有安装，应用继续以当前版本运行；重新「检查更新」，或在弹出的权限提示里选择允许；仍不行就到发布页面手动下载（见 §6）。v0.2.5 及之前没有这条提示，表现为应用直接关闭 |
+| 安装包被 Windows Defender / SmartScreen 拦截或报毒 | 安装包没有代码签名（minisign 签名只用于应用内校验），无签名的 NSIS 包会被启发式误报（[tauri#2486](https://github.com/tauri-apps/tauri/issues/2486)）。先确认安装包来自官方 Release 且 `node scripts/verify-release.mjs` 校验通过，再选择保留 / 放行；确认是误报可提交 Microsoft 安全情报页面 |
+
+---
+
+## 6. 回滚与降级
+
+- **在线升级失败不会损坏现有安装**：下载或签名校验失败不安装；安装器没能启动时应用保持运行（见 §3）。继续用当前版本，稍后重新「检查更新」即可。
+- **手动安装 / 回滚**：到 [Releases](https://github.com/lomehong/Chronote/releases) 找到目标版本，下载 `Chronote_<版本>_x64-setup.exe` 直接运行（覆盖安装；数据目录 `%LOCALAPPDATA%\com.chronote.app\` 不动）。回滚前先在 设置 → 数据管理 做一次完整备份。
+- **跨数据库结构变更的回滚要小心**：新版本一旦启动过，数据文件可能已被迁移到新的结构版本；旧版本打不开更新的结构，会把数据文件改名保留、新建空库并进入恢复向导（不丢文件，但应用里看不到原来的数据）；旧版本同样读不了新版本导出的备份。这种情况要先恢复**升级前**用旧版本做的备份。目前唯一的结构变更是 v0.2.2 的 v1 → v2（笔记历史版本）：从更新的版本回滚到 v0.2.1 或更早就属于这一类。
+- **发布说明固定写两行**：「数据库结构变更：是 / 否」「回滚方式：直接覆盖安装 / 需要先恢复升级前的备份」。

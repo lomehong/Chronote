@@ -519,14 +519,28 @@ pub async fn note_trash(app: AppHandle, id: String) -> Result<NoteSummary, IpcEr
     Ok(out)
 }
 
+/// 预览渲染结果：受限 HTML，加上原文里被降级的内容说明（表格 / 图片 / 原始 HTML；没有则为空）。
+#[derive(Debug, Clone, Serialize)]
+pub struct NotePreview {
+    pub html: String,
+    pub notices: Vec<String>,
+}
+
 /// 把 Markdown 原文渲染为受限安全 HTML（chronote-markdown：只输出白名单元素；图片只留替代文字、
 /// 链接仅 http/https、原始 HTML 丢弃；不执行脚本、不加载外部资源）。
+/// 同时报告被降级的内容（技术方案 §24.5）：预览不再静默地少掉一块。
 #[tauri::command]
-pub async fn note_preview(markdown: String) -> Result<String, IpcError> {
+pub async fn note_preview(markdown: String) -> Result<NotePreview, IpcError> {
     // Markdown 渲染放到阻塞线程，避免长正文预览阻塞窗口线程（P3/P6）。
-    tauri::async_runtime::spawn_blocking(move || chronote_markdown::render(&markdown))
-        .await
-        .map_err(|e| IpcError::storage(format!("后台渲染预览失败：{e}")))
+    tauri::async_runtime::spawn_blocking(move || {
+        let rendered = chronote_markdown::render_reported(&markdown);
+        NotePreview {
+            html: rendered.html,
+            notices: rendered.notices,
+        }
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台渲染预览失败：{e}")))
 }
 
 /// 打开预览里的外链：只允许 http / https，交给系统浏览器（不在应用内导航；用户点击时才发生）。
@@ -869,29 +883,6 @@ pub async fn note_purge(app: AppHandle, id: String) -> Result<(), IpcError> {
     .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))??;
     emit_workspace_changed(&app);
     Ok(())
-}
-
-/// 数据位置信息（数据保护类命令）：数据目录的完整路径与当前库结构版本。
-#[derive(Debug, Clone, Serialize)]
-pub struct AppDataInfo {
-    pub data_dir: String,
-    pub schema_version: String,
-}
-
-#[tauri::command]
-pub fn app_data_info(state: State<'_, AppState>) -> Result<AppDataInfo, IpcError> {
-    let db = state
-        .db
-        .lock()
-        .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
-    let schema_version = db
-        .schema_version()
-        .map_err(IpcError::from)?
-        .unwrap_or_default();
-    Ok(AppDataInfo {
-        data_dir: state.data_dir.display().to_string(),
-        schema_version,
-    })
 }
 
 // ---------- 备份与恢复（S7，技术方案 §7） ----------

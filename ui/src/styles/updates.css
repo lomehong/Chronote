@@ -99,6 +99,14 @@
 .update-meta { margin-top: var(--sp-3); }
 .update-meta .bad { color: var(--red); }
 .update-card .update-bar { margin-top: var(--sp-3); }
+/* 出错时的降级指引（技术方案 §24.1）：一段说明 + 打开发布页面。 */
+.update-fallback {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+  margin-top: var(--sp-3);
+}
+.update-fallback .settings-note { margin-top: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .update-toast { animation: none; }

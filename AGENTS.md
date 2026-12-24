@@ -4,10 +4,10 @@
 
 ## 1. 项目速览
 
-- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）、S12「笔记历史版本」（每次保存自动把旧内容留作历史版本，每篇最多 50 版，笔记工具栏「历史版本」弹层可预览 / 恢复，备份 v2 含历史版本并兼容 v1；见 §19）与 S13「联网搜索与本机浏览器」（内置助手与 MCP 共享 `web_search` / `web_fetch` 与助手专用 Edge / Chrome 的 `browser_*` 工具，设置 → 助手 可分别关闭；见 §20），以及所有者要求的「系统托盘」（主窗口关闭按钮默认收进托盘、右键菜单 显示主窗口 / 新建任务 / 前往 / 设置 / 退出，设置 → 常规 可关；见 §23）。`v0.2.5` 发布（2026-12-22）：修复托盘右键菜单把应用卡死（菜单改为应用自己的窗口）与助手回合内不实时显示（`v0.2.4` 发布于 2026-12-22：系统托盘与菜单、笔记默认进预览、助手联网能力的会话一致性；`v0.2.3` 发布于 2026-12-21：性能优化 P0～P6 与中文字体单文件根因修复、关于页去掉「（首版）」；`v0.2.2` 发布于 2026-12-21，包含 S12 笔记历史版本与 S13 联网搜索 / 本机浏览器；`v0.2.1` 发布于 2026-12-20）。
+- **产品**：`时简 Chronote` —— 单人、本地优先的桌面任务与笔记应用（任务 ↔ 笔记多对多关联、今日 / 任务 / 计划 / 笔记 / 回顾、回收站、完整备份与恢复）；数据保存在本机；另有所有者批准的扩展：S9「Agent 结合」（内置助手 + 本地 MCP，需用户主动配置 / 启用；见 `docs/agent-integration.md`）、S10「在线升级」（默认开启，启动后自动检查 GitHub Releases 公开端点并自动下载签名校验安装；可在 设置 → 更新 关闭；见 `docs/release-update.md`）与 S11「rig-harness 助手运行时」（内置助手跑在独立 headless 进程 `chronote-agent.exe`，见 `docs/technical-design-v0.1.md` §18）、S12「笔记历史版本」（每次保存自动把旧内容留作历史版本，每篇最多 50 版，笔记工具栏「历史版本」弹层可预览 / 恢复，备份 v2 含历史版本并兼容 v1；见 §19）与 S13「联网搜索与本机浏览器」（内置助手与 MCP 共享 `web_search` / `web_fetch` 与助手专用 Edge / Chrome 的 `browser_*` 工具，设置 → 助手 可分别关闭；见 §20），以及所有者要求的「系统托盘」（主窗口关闭按钮默认收进托盘、右键菜单 显示主窗口 / 新建任务 / 前往 / 设置 / 退出，设置 → 常规 可关；见 §23）。`v0.2.5` 发布（2026-12-22）：修复托盘右键菜单把应用卡死（菜单改为应用自己的窗口）与助手回合内不实时显示（`v0.2.4` 发布于 2026-12-22：系统托盘与菜单、笔记默认进预览、助手联网能力的会话一致性；`v0.2.3` 发布于 2026-12-21：性能优化 P0～P6 与中文字体单文件根因修复、关于页去掉「（首版）」；`v0.2.2` 发布于 2026-12-21，包含 S12 笔记历史版本与 S13 联网搜索 / 本机浏览器；`v0.2.1` 发布于 2026-12-20）。**2026-12-24 另完成两批改动（v0.2.6）**：「清账与稳」（技术方案 §24）与「地基」（§25：应用日志与崩溃记录、每日本地快照、诊断信息导出、修饰键快捷键），见 §7 表末两行。
 - **形态**：Tauri 2 桌面应用（Windows 10 / 11 x64，WebView2，NSIS 安装包）。
 - **技术栈**：Rust workspace（`chronote-core` 纯领域逻辑 / `chronote-storage` SQLite / `chronote-markdown` 受限 Markdown / `chronote-agent` rig-harness headless 助手进程）+ `src-tauri` 应用壳 + `ui/`（React 19 + TypeScript + Vite，npm）。Rust 工具链 1.98.1（`rust-toolchain.toml`；rig-harness 0.47.1 要求 ≥ 1.97.1）。
-- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL，schema v2 含 `note_revisions`；`agent/` 下是助手进程日志、rig 会话 `sessions/` 与助手专用浏览器配置 `browser-profile/`）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
+- **数据目录**：`%LOCALAPPDATA%\com.chronote.app\`（`chronote.db`，WAL，schema v2 含 `note_revisions`；`agent/` 下是助手进程日志、rig 会话 `sessions/` 与助手专用浏览器配置 `browser-profile/`；`logs/app.log` 是应用日志；`backups/chronote-auto-*.json` 是每日本地快照，保留最近 7 份）。**不要**改、删、清空真实用户数据目录（测试一律用临时目录或内存库）。
 - **界面**：macOS 风格、系统蓝强调色、深浅两套主题；取值以 `docs/ui-design-v0.3.md` 为准。
 
 ## 2. 权威文档
@@ -45,6 +45,15 @@ node scripts/perf-ui-smoke.mjs
 
 # 发布资产验证（先 gh release download vX.Y.Z --dir <空目录>；校验签名 / latest.json / 安装包内容）
 node scripts/verify-release.mjs X.Y.Z <空目录>
+
+# 搜索数据量探针（P7 FTS5 的证据门控；release 构建，手动运行）
+cargo test --release -p chronote-storage --jobs 2 perf_probe_note_search -- --ignored --nocapture
+
+# 解包版冒烟（发布检查单第 4 节；需要 7-Zip；先退出已安装的 Chronote——应用是单实例，否则被挡掉）
+node scripts/unpacked-smoke.mjs --installer <Chronote_X.Y.Z_x64-setup.exe>
+
+# 发布前：逐项过 docs/release-checklist.md——含所有者必须亲手确认的壳层交互，任何一项没确认就不打 tag；
+# 另外 release 配置再 lint 一次（cargo clippy -p chronote --release --jobs 2 -- -D warnings，有些告警只在关闭 debug_assertions 时出现）
 ```
 
 ### Cargo 资源红线（必须遵守）
@@ -78,9 +87,11 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 - **中文字体必须保持单文件**：`Noto Sans SC Variable` 只有一条不带 `unicode-range` 的 `@font-face`（`ui/public/fonts/NotoSansSC-common.woff2`，由 `scripts/gen-fonts-noto.py` 从完整可变字体按码点并集子集化，sidecar `NotoSansSC-common.json` 记录 fontsource 版本与 SHA-256，`gen-fonts.mjs` 每次运行都会校验）。不要按字频拆回多个 unicode-range 子集：自然中文会每隔几个字切换字体，Blink 行布局代价 ≈ 行数 × 字体运行段数，9 万字预览的一次布局会从几十毫秒涨到约 750 ms（历史版本面板曾因此接近 1 秒）。改字体版本走 `node scripts/gen-fonts.mjs --regen-noto`（完整字体按 Google Fonts 仓库提交号 + SHA-256 锁定，缓存目录 `scripts/.font-cache/` 不入库）。
 - **助手能力与会话一致性（2026-12-22，技术方案 §22）**：系统提示词按本次注册的工具清单声明能力（`Capabilities` 由工具名推断），明确「以本次请求的工具清单为准，不以对话历史里你自己说过的话为准」；旧会话还没见过当前工具清单时（应用升级 / 开关变化），助手进程在下一条用户消息前以 plugin 作者 + `DeliveryMode::Inform` 注入一条能力变化提示（记录在 `<dataDir>/agent/tools-seen.txt`，清空对话一并删除）；联网工具可用而模型回答开头仍在否认联网能力时自动纠正一回合（每条消息最多一次）。三道保障缺一不可：v0.2.3 上真实发生过「工具清单已含 web_search，模型仍沿用两天前『我没有联网能力』的回答」。
 - **笔记默认进预览（2026-12-22，所有者要求）**：`App.loadNote` 打开已有笔记默认停在预览；`focus !== null`（任务详情「新建笔记」）或正文为空时进编辑；历史版本恢复保持当前模式。见 ui-design v0.3 §7.4 / S15。
-- **系统托盘（2026-12-22，所有者要求，技术方案 §23）**：托盘图标在应用壳 Rust 侧（`src-tauri/src/tray.rs`，`tauri` 的 `tray-icon` feature）。**托盘不挂任何原生菜单**：v0.2.4 用 tray-icon / muda 的 `TrackPopupMenu`，它在主线程（Tauri 主事件循环所在线程）里跑阻塞式模态循环，Win11 隐藏图标区下菜单进入「显示着但点不动、关不掉」的状态后整个应用卡死（技术方案 §23.7，所有者实际遇到）。右键菜单是应用自己的窗口（`src-tauri/src/tray_menu.rs` + `ui/src/tray/TrayMenuApp.tsx`，能力清单 `tray-menu.json` 只有事件监听）：首次右键经 `tauri::async_runtime::spawn` 创建（在主线程的事件回调 / 同步命令里等待建窗口会等自己、整个应用卡死），页面就绪后显示，之后常驻隐藏。主窗口关闭按钮由前端拦截：`meta.tray_close_to_tray`（缺省开）决定处理完未保存内容后是 `hide()` 还是销毁；托盘「退出」不在 Rust 侧直接结束进程，而是把主窗口叫到前台并广播 `tray-action { action: "quit" }`，由前端走同一套未保存内容处理后再销毁窗口（`Destroyed` → `tray::exit_app`）。退出（`exit_app`）与在线升级重启（`app.restart()` 之前）都必须先 `tray::remove`——`app.exit` / `app.restart` 不保证运行析构，图标只在句柄 drop 时才 `NIM_DELETE`，否则留下幽灵图标。恢复向导期间关闭与「退出」都直接退出，右键 / 「设置…」只叫出向导。Windows 11 把新图标默认放进「^」隐藏区。关闭默认收进托盘与菜单项是所有者未作答时按推荐值定的，可改。
+- **系统托盘（2026-12-22，所有者要求，技术方案 §23）**：托盘图标在应用壳 Rust 侧（`src-tauri/src/tray.rs`，`tauri` 的 `tray-icon` feature）。**托盘不挂任何原生菜单**：v0.2.4 用 tray-icon / muda 的 `TrackPopupMenu`，它在主线程（Tauri 主事件循环所在线程）里跑阻塞式模态循环，Win11 隐藏图标区下菜单进入「显示着但点不动、关不掉」的状态后整个应用卡死（技术方案 §23.7，所有者实际遇到）。右键菜单是应用自己的窗口（`src-tauri/src/tray_menu.rs` + `ui/src/tray/TrayMenuApp.tsx`，能力清单 `tray-menu.json` 只有事件监听）：首次右键经 `tauri::async_runtime::spawn` 创建（在主线程的事件回调 / 同步命令里等待建窗口会等自己、整个应用卡死），页面就绪后显示，之后常驻隐藏。主窗口关闭按钮由前端拦截：`meta.tray_close_to_tray`（缺省开）决定处理完未保存内容后是 `hide()` 还是销毁；托盘「退出」不在 Rust 侧直接结束进程，而是把主窗口叫到前台并广播 `tray-action { action: "quit" }`，由前端走同一套未保存内容处理后再销毁窗口（`Destroyed` → `tray::exit_app`）。退出（`exit_app`）前先 `tray::cleanup`；**在线升级的退出不经过 `app.restart()`**：Windows 上更新器插件启动安装器后直接 `process::exit(0)`，收尾（移除托盘图标、关助手浏览器、停助手进程）挂在更新器的 `on_before_exit` 钩子上（`updater::before_exit`，技术方案 §24.1）——`app.exit` / `app.restart` 不保证运行析构，图标只在句柄 drop 时才 `NIM_DELETE`，否则留下幽灵图标。托盘图标只能在主线程创建与销毁（tray-icon 的隐藏窗口属于创建线程），后台线程要用 `tray::run_on_main`。恢复向导期间关闭与「退出」都直接退出，右键 / 「设置…」只叫出向导。Windows 11 把新图标默认放进「^」隐藏区。关闭默认收进托盘与菜单项是所有者未作答时按推荐值定的，可改。
 - **助手回合里的实时对话（2026-12-22，所有者反馈，技术方案 §22.5）**：`AgentPage` 在回合进行中按事件顺序维护实时条目（`ui/src/agent/liveTranscript.ts`）——发送立刻显示用户消息，文字增量接到当前一段，工具调用先落下已到达的文字再记一行工具（之后的文字另起一段，之前的文字留着），「重新回答：」撤掉本回合的助手文字；回合结束整体换成后端的正式消息。后端只在整轮结束后才把这一轮写进会话，所以任何「回合里就要看到」的东西都必须走实时条目，不能等 `agent_send_message` 的返回。
 - **已安装应用是单实例**：所有者正在运行 Chronote 时，直接启动测试用的 `chronote.exe` 会立刻退出并把所有者的窗口带到前台。需要并行跑真机走查时，用临时标识符单独构建一次：`TAURI_CONFIG='{"identifier":"com.chronote.app.e2e"}' cargo build -p chronote --features chronote/custom-protocol --jobs 2`（测完按普通命令重建）。另：经 IPC 直接写种子后主窗口快照不会刷新，任务详情按快照查任务——走查前 `location.reload()` 或走真实 UI 流程。托盘走查（仅调试构建的钩子）：`debug_tray_open_menu` 走与真实右键相同的入口打开菜单窗口（菜单窗口是 `/json/list` 里除主窗口之外的另一个页面目标，用 CDP 连上去操作 `.tray-menu`），`debug_tray_menu_state` 看窗口状态，`debug_tray_menu_action(id)` 绕过菜单窗口直接分发动作，`debug_tray_click` / `debug_main_window_state` / `debug_tray_info` 同前；每一轮都必须以托盘「退出」正常结束，不要 `taskkill`（会留下幽灵图标）；模拟关闭按钮走 `plugin:window|close` 时标签必须是真实窗口标签 `main`（`"current"` 会报 `window not found`）。**所有者正在用鼠标时不要做自动化的真实点击**：Win11 隐藏区弹出区会随指针移开而关闭，自动点击会落到别的托盘图标上。
+- **应用日志、本地快照与诊断信息（2026-12-24，技术方案 §25）**：应用壳的日志走 `crate::logging`（`<dataDir>/logs/app.log`，1 MiB 轮转到 `app.log.1`；panic 钩子与页面的未捕获错误 `client_log` 也写到这里；调试构建镜像到标准错误），应用壳里不要再新写 `eprintln!` 记录事件。**日志只记事件与错误：不写任务 / 笔记的标题与正文，不写 API Key 与令牌**（比「标题可入日志」的方案更保守，是默认取值）。每日本地快照（`auto_backup.rs`）复用完整备份的写出：`<dataDir>/backups/chronote-auto-<本地时间>.json`，只留 7 份，`meta.auto_backup_enabled` 显式存 `"0"` 才关；代码里不叫 snapshot——那指内存里的工作区快照。诊断信息导出（`diagnostics.rs`）只写用户指定的路径、不上传，写出前把已知的 API Key、`Bearer` 令牌与 32 位以上的十六进制串换成 `***`。往日志或诊断里加字段之前先问一句：它会不会带上用户写的东西或机密。
+- **修饰键快捷键（2026-12-24，技术方案 §25.4）**：清单与匹配在 `ui/src/shared/keymap.ts`（纯函数 `matchShortcut`），分发在 `ui/src/app/globalKeys.ts`，落地在 `App.runShortcut`；新增组合键只往 `SHORTCUTS` 里加一行，速查面板与匹配自动跟上。`focusSoon` 排的动作**只在渲染提交之后执行**——不改状态的分支必须直接聚焦（「已经在今日页按 Ctrl+N 没反应」就是这么来的）。各页面始终挂在 DOM 里（非活动页只是隐藏），找当前页的元素要按 id，不能按文档顺序取第一个。速查面板里同一项的多个键表示「或」，组合键写成一枚按键帽（`Ctrl+N`）。
 
 ## 5. 硬约束（红线）
 
@@ -95,6 +106,7 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 9. 不自动创建示例数据或欢迎笔记；界面不显示虚假的成功（保存成功前不显示“已保存”）。
 10. Rig / Bevy 版本只在根 `Cargo.toml` 精确锁版（`=0.47.1` / `=0.20.1`）；升级是显式动作，必须跑全量测试。助手进程回环接口与工具网关只监听 `127.0.0.1` 且校验 Bearer Token；模型 API Key 只经子进程环境变量传递，不写日志。
 11. 联网与浏览器工具（S13）：`web_fetch` 必须保留公网地址守卫（SSRF：拒绝本机 / 内网 / 链路本地 / 非常规端口，重定向逐跳复核）；浏览器只使用助手专用配置目录与独立实例，不读取、不附带用户日常浏览器配置；`ui/src` 仍保持零网络；备份恢复必须继续兼容旧版（v1）备份并拒绝格式 / 校验 / 关联不合法的备份。
+12. 日志、诊断与快照（技术方案 §25）：应用日志与诊断信息不得包含任务 / 笔记的标题与正文、API Key 或令牌；诊断信息只写用户指定的位置，不上传；本地快照必须是普通的备份文件（格式与校验不变），始终能被「从备份恢复…」与恢复向导读取。
 
 ## 6. 不要做
 
@@ -107,6 +119,8 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 - 不要做拖拽排序 / 拖拽改期；不要加入提醒、账号、同步、云、协作、附件等首版排除的能力。Agent 结合仅限已批准的 S9 可选扩展及其 S11 rig-harness 运行时、S12 笔记历史版本与 S13 联网搜索 / 本机浏览器工具（内置助手 + 本地 MCP，默认关闭、需用户配置；联网工具可在设置里分别关闭；在线升级仅访问固定 GitHub Releases 端点且必须验签；所有网络只在 Rust 侧，`ui/src` 仍保持零网络），不要扩展成其它 AI 能力。系统托盘仅限 显示主窗口 / 新建任务 / 前往 / 设置 / 退出 与「关闭收进托盘」开关；不要做最小化到托盘、开机自启、托盘通知 / 气泡、随状态变化的图标。
 - 系统托盘：不要让「退出」绕过前端的未保存内容处理直接结束进程；不要在没 `tray::remove` 的情况下 `app.exit` / `app.restart`；不要把关闭按钮的默认行为改回「直接退出」（想退出的用户在 设置 → 常规 关掉开关，或用托盘「退出」）。**不要给托盘挂 tray-icon / muda 的原生菜单，也不要调用 `Menu::popup`**——都是主线程上的阻塞式模态循环，v0.2.4 上让所有者的应用卡死；菜单只能是应用自己的窗口。不要在主线程的事件回调或同步命令里等待创建窗口（放到 `tauri::async_runtime::spawn` 里）。托盘相关改动必须经菜单窗口的走查（CDP 连到 `tray-menu`），只模拟「菜单项被选中」不算验过。
 - 不要 `git init`、提交、推送或发版，除非所有者明确要求。
+- 不要在 `docs/release-checklist.md` 第 3 节的真人确认项还没过的时候就打 tag / 发版：托盘真实右键这类自动化驱动不了的壳层交互，所有者必须亲手确认——所有者的已安装应用会在发布后几分钟内自动更新，v0.2.4 的托盘卡死就是这样发出去的。
+- 不要往应用日志或诊断信息里写任务 / 笔记的标题、正文，也不要写 API Key 与令牌；诊断信息不要改成自动上传；本地快照不要做成另一种格式的文件。不要给快捷键加「不改状态却靠 `focusSoon` 聚焦」的分支（不会有渲染，动作永远不执行）。界面不要调用没有注册、或注册了却没人调用的 IPC 命令（结构守卫第 8 条会拦；`debug_*` 走查钩子除外）。解包冒烟在 CI 上跑通一次之前，不要去掉 release.yml 里那一步的 `continue-on-error`，也不要把它当成已经验过。
 - 不要用 `pnpm`（本机 pnpm shim 不可用），用 `npm`。
 
 ## 7. 当前切片状态
@@ -132,3 +146,5 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 | 笔记默认进预览（所有者要求） | 打开已有笔记默认停在预览；新建 / 空正文 / 任务详情「新建笔记」直接进编辑；历史恢复保持当前模式；空正文预览提示 | 已落地（v0.2.4，2026-12-22），验收记录见 `docs/reports/S3-notes.md` §6；说明见 `docs/technical-design-v0.1.md` §22.4、`docs/ui-design-v0.3.md` §7.4 / S15 节 |
 | 系统托盘（所有者要求） | 托盘图标；左键单击或双击显示主窗口；右键菜单是应用自己的窗口（显示主窗口 / 新建任务 / 前往六个页面 / 设置 / 退出）；关闭按钮默认收进托盘（设置 → 常规「关闭主窗口时收进托盘」可关，关掉后与之前相同）；「退出」走未保存内容处理；退出与升级重启前移除图标；恢复向导期间直接退出 | 已落地（v0.2.4，2026-12-22）；v0.2.4 的原生右键菜单会把应用卡死，已改为菜单窗口（v0.2.5，2026-12-22），验收记录见 `docs/reports/system-tray-2026-12-22.md` §4 与 §8；说明见 `docs/technical-design-v0.1.md` §23、`docs/ui-design-v0.3.md` S16 节 |
 | 助手回合里的实时对话（所有者反馈） | 回合进行中实时显示用户消息、分段流式文字与工具行（执行中 → 已返回结果），不再清空已流出的文字；回合结束换成正式消息 | 已落地（v0.2.5，2026-12-22），验收记录见 `docs/reports/S9-agent-enhancements.md` §7；说明见 `docs/technical-design-v0.1.md` §22.5、`docs/ui-design-v0.3.md` S17 节 |
+| 清账与稳（所有者批准） | 发布检查单；在线升级的退出收尾（`updater::before_exit`，主线程上移除托盘图标）与更新器插件升到 2.14.1（安装器启动失败不再静默退出）；更新失败时的降级指引与「打开发布页面」；agent.log 轮转；助手浏览器遗留实例清扫；回顾页「安排到今天」；首用提示与 Markdown 边界提示 | 已落地（v0.2.6，2026-12-24）；在线升级退出收尾 20 / 20、遗留实例清扫 14 / 14、界面 14 / 14；验收记录见 `docs/reports/cleanup-foundation-2026-12-24.md`；说明见 `docs/technical-design-v0.1.md` §24、`docs/ui-design-v0.3.md` S18 节 |
+| 地基（所有者批准的第二批） | 应用日志 + panic 钩子 + 页面错误回传；每日本地快照（保留 7 份，可关）；诊断信息导出（脱敏、不上传）；修饰键快捷键（Ctrl+N / Ctrl+1～6 / Ctrl+E / Ctrl+F）与 `globalKeys.ts`；IPC 命令名守卫（顺带移除死命令 `app_data_info`）；搜索数据量探针；解包冒烟脚本（发布流水线里暂不阻塞） | 已落地（v0.2.6，2026-12-24）；走查 48 / 48；验收记录见 `docs/reports/cleanup-foundation-2026-12-24.md`；说明见 `docs/technical-design-v0.1.md` §25、`docs/ui-design-v0.3.md` S19 节 |

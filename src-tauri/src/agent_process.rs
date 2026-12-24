@@ -6,7 +6,7 @@
 //! 所有监听都只在 127.0.0.1 随机端口；每次启动生成新 Token；前端不直接访问这些端口。
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -25,6 +25,27 @@ use crate::tools::{execute_tool, is_read_only, visible_tool_defs};
 const AGENT_EXE_NAME: &str = "chronote-agent.exe";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const SAY_TIMEOUT: Duration = Duration::from_secs(600);
+/// 助手日志超过这个大小就在下次拉起进程前轮转（保留一份 `agent.log.1`）。
+const AGENT_LOG_ROTATE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 助手日志轮转（技术方案 §24.2）：日志超过 `max_bytes` 时改名为 `<原名>.1`，覆盖更旧的一份。
+/// 只在两次进程启动之间调用——进程运行期间日志句柄被子进程占着，动不了文件。
+/// 任何一步失败都不影响启动：日志继续追加写。
+fn rotate_log_if_needed(log_path: &Path, max_bytes: u64) {
+    let oversized = std::fs::metadata(log_path)
+        .map(|meta| meta.len() > max_bytes)
+        .unwrap_or(false);
+    if !oversized {
+        return;
+    }
+    let mut previous = log_path.as_os_str().to_os_string();
+    previous.push(".1");
+    let previous = PathBuf::from(previous);
+    let _ = std::fs::remove_file(&previous);
+    if let Err(error) = std::fs::rename(log_path, &previous) {
+        crate::logging::error(&format!("助手日志轮转失败：{error}"));
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct GatewayInfo {
@@ -77,7 +98,7 @@ pub fn init(app: &AppHandle) {
     let server = match Server::http("127.0.0.1:0") {
         Ok(server) => server,
         Err(error) => {
-            eprintln!("[chronote] 助手工具网关监听失败：{error}");
+            crate::logging::error(&format!("助手工具网关监听失败：{error}"));
             return;
         }
     };
@@ -93,7 +114,7 @@ pub fn init(app: &AppHandle) {
                 });
             }
             Err(_) => {
-                eprintln!("[chronote] 助手运行态不可用，工具网关未登记");
+                crate::logging::error("助手运行态不可用，工具网关未登记");
                 return;
             }
         };
@@ -112,7 +133,7 @@ pub fn init(app: &AppHandle) {
             }
         });
     if spawned.is_err() {
-        eprintln!("[chronote] 无法启动助手工具网关线程");
+        crate::logging::error("无法启动助手工具网关线程");
     }
 }
 
@@ -264,7 +285,7 @@ fn remove_agent_sessions(app: &AppHandle) {
             Ok(()) => break,
             Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(error) if attempt == 7 => {
-                eprintln!("[chronote] 清理助手会话目录失败：{error}");
+                crate::logging::error(&format!("清理助手会话目录失败：{error}"));
             }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -274,7 +295,7 @@ fn remove_agent_sessions(app: &AppHandle) {
     match std::fs::remove_file(&seen) {
         Ok(()) => {}
         Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => eprintln!("[chronote] 清理助手工具清单记录失败：{error}"),
+        Err(error) => crate::logging::error(&format!("清理助手工具清单记录失败：{error}")),
     }
 }
 
@@ -348,6 +369,7 @@ fn spawn_agent_process(
         return Err(gateway_error(format!("无法创建助手数据目录：{error}")));
     }
     let log_path = log_dir.join("agent.log");
+    rotate_log_if_needed(&log_path, AGENT_LOG_ROTATE_BYTES);
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -549,6 +571,7 @@ pub fn send_message(app: &AppHandle, text: &str) -> Result<Vec<AgentEntry>, IpcE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
 
     #[test]
     fn parse_agent_entries_defaults_tool_name() {
@@ -560,5 +583,82 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries[0].tool_name.is_none());
         assert_eq!(entries[1].tool_name.as_deref(), Some("list_tasks"));
+    }
+
+    /// 临时目录下的一个独一文件名（测试用；调用方负责删除）。
+    fn temp_test_path(tag: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "chronote-test-{tag}-{}-{unique}",
+            std::process::id()
+        ))
+    }
+
+    /// 用真实的 HTTP 请求验证网关鉴权：没有 Token、错的 Token、不带 Bearer 前缀的都是 401，
+    /// 只有「Bearer + 本次运行的 Token」才放行。
+    #[test]
+    fn gateway_authorization_requires_the_exact_bearer_token() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_string();
+        let token = "0123456789abcdef0123456789abcdef";
+        let headers = [
+            String::new(),
+            "Authorization: Bearer wrong-token-000000000000\r\n".to_string(),
+            "Authorization: 0123456789abcdef0123456789abcdef\r\n".to_string(),
+            format!("Authorization: Bearer {token}\r\n"),
+        ];
+        let expected = [false, false, false, true];
+        for (header, allowed) in headers.iter().zip(expected) {
+            let target = addr.trim_start_matches("http://").to_string();
+            let wire = header.clone();
+            let client = std::thread::spawn(move || {
+                if let Ok(mut stream) = std::net::TcpStream::connect(target) {
+                    let _ = write!(
+                        stream,
+                        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n{wire}Connection: close\r\n\r\n"
+                    );
+                    let _ = stream.read_to_string(&mut String::new());
+                }
+            });
+            let request = server.recv().unwrap();
+            assert_eq!(gateway_authorized(&request, token), allowed, "{header:?}");
+            let _ = request.respond(Response::from_string("{}").with_status_code(StatusCode(200)));
+            client.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn log_rotates_only_when_oversized() {
+        let dir = temp_test_path("agentlog");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("agent.log");
+        let old = dir.join("agent.log.1");
+        std::fs::write(&log, b"small").unwrap();
+
+        // 没超限：原样不动，也不产生 .1。
+        rotate_log_if_needed(&log, 100);
+        assert_eq!(std::fs::read(&log).unwrap(), b"small");
+        assert!(!old.exists());
+
+        // 超限：改名为 .1，原文件消失，下次打开即是新文件。
+        std::fs::write(&log, vec![b'x'; 101]).unwrap();
+        rotate_log_if_needed(&log, 100);
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(&old).unwrap().len(), 101);
+
+        // 再次超限：新的 .1 覆盖旧的。
+        std::fs::write(&log, vec![b'y'; 200]).unwrap();
+        rotate_log_if_needed(&log, 100);
+        assert_eq!(std::fs::read(&old).unwrap(), vec![b'y'; 200]);
+
+        // 日志不存在：什么都不做。
+        std::fs::remove_file(&old).unwrap();
+        rotate_log_if_needed(&log, 100);
+        assert!(!old.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -32,6 +32,27 @@ import { createThemeController, type ThemePref } from "./shared/theme.ts";
 const container = document.getElementById("root");
 if (!container) throw new Error("找不到 #root 挂载点");
 
+// 未捕获的页面错误交给应用壳写进应用日志（技术方案 §25.1）：崩溃之后至少留下一条记录。
+// 只传错误文本，不传任何用户内容；界面零网络不变，这只是一次 IPC。调用失败时静默，
+// 并且一定接住 rejection——否则「上报失败」本身又会触发 unhandledrejection，无限循环。
+function reportClientError(message: string): void {
+  if (!message.trim()) return;
+  void ipc.clientLog("error", message.slice(0, 2000)).catch(() => {});
+}
+window.addEventListener("error", (event) => {
+  reportClientError(`${event.message}（${event.filename}:${event.lineno}）`);
+});
+window.addEventListener("unhandledrejection", (event) => {
+  const reason: unknown = event.reason;
+  const text =
+    reason instanceof Error
+      ? `${reason.name}: ${reason.message}`
+      : typeof reason === "string"
+        ? reason
+        : "未处理的 Promise 拒绝";
+  reportClientError(text);
+});
+
 function cachedTheme(): ThemePref {
   try {
     const raw = localStorage.getItem("chronote-theme-pref");

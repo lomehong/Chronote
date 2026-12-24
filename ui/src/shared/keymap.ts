@@ -1,7 +1,7 @@
 // 集中维护的键盘快捷键清单：`?` 速查面板与各窗口的按键分发共用这一份，避免文案与实现漂移。
 
 export interface ShortcutItem {
-  /** 按键 / 组合键逐项展示；同一项内多个键表示「或」 */
+  /** 按键逐项展示；同一项内多个键表示「或」。组合键写成一枚按键帽（`Ctrl+N`），不要拆成两项 */
   keys: string[];
   label: string;
 }
@@ -12,15 +12,56 @@ export interface ShortcutGroup {
   items: ShortcutItem[];
 }
 
+/** 修饰键快捷键的动作（技术方案 §25.4）。`goto:<page>` 的页面 id 与侧栏 `PageId` 同名。 */
+export type ShortcutAction = "new-task" | `goto:${string}` | "toggle-note-mode" | "focus-search";
+
+export interface ShortcutDef {
+  /** 速查面板里显示的按键帽 */
+  keys: string[];
+  /** 匹配用：不带修饰键的按键名（小写） */
+  key: string;
+  action: ShortcutAction;
+  label: string;
+}
+
+const PAGE_LABELS: Record<string, string> = {
+  today: "今日",
+  tasks: "任务",
+  plan: "计划",
+  notes: "笔记",
+  review: "回顾",
+  agent: "助手",
+};
+
+/** Ctrl+1 … Ctrl+6 对应的页面，顺序与侧栏一致。 */
+export const SHORTCUT_PAGES: readonly string[] = ["today", "tasks", "plan", "notes", "review", "agent"];
+
+/**
+ * 修饰键快捷键清单：速查面板的文案与按键分发共用这一份。Ctrl 与 Meta 同义；输入法组字中不响应。
+ * 命令面板（产品文档 §4.2 候选项，未批准）将来只是这张表里多一行。
+ */
+export const SHORTCUTS: readonly ShortcutDef[] = [
+  { keys: ["Ctrl+N"], key: "n", action: "new-task", label: "新建任务（聚焦快速录入）" },
+  ...SHORTCUT_PAGES.map((page, index) => ({
+    keys: [`Ctrl+${index + 1}`],
+    key: String(index + 1),
+    action: `goto:${page}` as ShortcutAction,
+    label: `前往${PAGE_LABELS[page] ?? page}`,
+  })),
+  { keys: ["Ctrl+E"], key: "e", action: "toggle-note-mode", label: "笔记切换编辑 / 预览" },
+  { keys: ["Ctrl+F"], key: "f", action: "focus-search", label: "聚焦搜索" },
+];
+
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     id: "global",
     title: "全局",
     items: [
+      ...SHORTCUTS.map((shortcut) => ({ keys: [...shortcut.keys], label: shortcut.label })),
       { keys: ["?"], label: "打开 / 关闭这张快捷键速查" },
       { keys: ["Esc"], label: "关闭面板、弹出层或任务详情；取消当前编辑" },
       { keys: ["Tab"], label: "移动焦点；在面板内循环" },
-      { keys: ["Shift", "Tab"], label: "反向移动焦点" },
+      { keys: ["Shift+Tab"], label: "反向移动焦点" },
       { keys: ["Enter"], label: "提交新建任务、激活按钮或打开当前项" },
       { keys: ["↑", "↓", "←", "→"], label: "在列表、菜单、日历与主题卡之间移动" },
     ],
@@ -68,4 +109,23 @@ export function isShortcutHelpKey(e: {
   altKey?: boolean;
 }): boolean {
   return e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey;
+}
+
+/** 按键事件里与快捷键判定有关的字段。 */
+export interface ShortcutKeyEvent {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+}
+
+/** 这个按键事件对应的快捷键动作；不是清单里的组合键时返回 null。 */
+export function matchShortcut(e: ShortcutKeyEvent): ShortcutAction | null {
+  if (e.isComposing || e.altKey || e.shiftKey) return null;
+  if (!(e.ctrlKey || e.metaKey)) return null;
+  const pressed = e.key.toLowerCase();
+  const found = SHORTCUTS.find((shortcut) => shortcut.key === pressed);
+  return found ? found.action : null;
 }

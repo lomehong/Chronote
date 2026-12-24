@@ -7,6 +7,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AgentProvider,
   AgentSettings,
+  AutoBackupStatus,
   BackupCounts,
   SettingsInfo,
   SettingsOpenRequest,
@@ -27,8 +28,8 @@ import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
 import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
 import { WindowControls } from "../app/WindowControls.tsx";
-import { pickBackupOpenPath, pickBackupSavePath } from "./dialogs.ts";
-import { isUpdateBusy, updateProgressPct, updateStatusText } from "./updates.ts";
+import { pickBackupOpenPath, pickBackupSavePath, pickDiagnosticsSavePath } from "./dialogs.ts";
+import { fmtBytes, isUpdateBusy, updateProgressPct, updateStatusText } from "./updates.ts";
 
 type SettingsView = "general" | "data" | "trash" | "appearance" | "agent" | "updates" | "about";
 type TrashKind = "task" | "note";
@@ -105,6 +106,8 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const [agentBusy, setAgentBusy] = useState("");
   const agentOpRef = useRef(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  // 本地快照的状态（技术方案 §25.2）：进入数据管理时读取，开关 / 立即创建后更新。
+  const [autoBackup, setAutoBackup] = useState<AutoBackupStatus | null>(null);
   const [updatePending, setUpdatePending] = useState(false);
   const [trayPending, setTrayPending] = useState(false);
 
@@ -223,7 +226,10 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   useEffect(() => {
     setNotice(null);
     if (view === "trash") void refreshTrash();
-    else if (view === "data" || view === "appearance" || view === "general") void refreshInfo();
+    else if (view === "data" || view === "appearance" || view === "general") {
+      void refreshInfo();
+      if (view === "data") void refreshAutoBackup();
+    }
     else if (view === "agent") void refreshAgentSettings(true);
     else if (view === "updates") void refreshUpdateStatus();
   }, [view]);
@@ -867,7 +873,12 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
       const err = toIpcError(e);
       setNotice({
         kind: "error",
-        title: err.code === "update_cancelled" ? "更新未安装" : "检查更新失败",
+        title:
+          err.code === "update_cancelled"
+            ? "更新未安装"
+            : err.code === "update_install_failed"
+              ? "安装更新失败"
+              : "检查更新失败",
         body: err.message,
       });
       await refreshUpdateStatus();
@@ -875,6 +886,82 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
       setUpdatePending(false);
     }
   };
+
+  /** 更新失败时的降级入口（技术方案 §24.1）：到发布页面手动下载安装包或回滚旧版本。 */
+  const openReleasesPage = async (): Promise<void> => {
+    setNotice(null);
+    try {
+      await ipc.updatesOpenReleasesPage();
+    } catch (e) {
+      setNotice({ kind: "error", title: "无法打开发布页面", body: toIpcError(e).message });
+    }
+  };
+
+  // ---------- 本地快照与诊断信息（技术方案 §25.2 / §25.3） ----------
+  const refreshAutoBackup = async (): Promise<void> => {
+    try {
+      setAutoBackup(await ipc.autoBackupStatusGet());
+    } catch (e) {
+      setNotice({ kind: "error", title: "读取本地快照状态失败", body: toIpcError(e).message });
+    }
+  };
+
+  const toggleAutoBackup = async (next: boolean): Promise<void> => {
+    setNotice(null);
+    try {
+      setAutoBackup(await ipc.autoBackupEnabledSet(next));
+    } catch (e) {
+      setNotice({ kind: "error", title: "保存本地快照设置失败", body: toIpcError(e).message });
+      await refreshAutoBackup();
+    }
+  };
+
+  const runAutoBackupNow = async (): Promise<void> => {
+    if (busyRef.current) return;
+    setNotice(null);
+    busyRef.current = true;
+    try {
+      setAutoBackup(await ipc.autoBackupRunNow());
+      setNotice({ kind: "info", title: "本地快照已创建" });
+    } catch (e) {
+      setNotice({ kind: "error", title: "创建本地快照失败", body: toIpcError(e).message });
+      await refreshAutoBackup();
+    } finally {
+      busyRef.current = false;
+    }
+    focusSoon(() => focusFirst('.settings-body [data-action="auto-backup-now"]'));
+  };
+
+  const exportDiagnostics = async (): Promise<void> => {
+    if (busyRef.current) return;
+    setNotice(null);
+    busyRef.current = true;
+    try {
+      const path = await pickDiagnosticsSavePath();
+      if (!path) return;
+      const res = await ipc.diagnosticsExport(path);
+      setNotice({
+        kind: "info",
+        title: "诊断信息已导出",
+        body: `已保存到 ${res.path}（${fmtBytes(res.bytes)}）${
+          res.warnings.length > 0 ? `；有 ${res.warnings.length} 项没能收集，见文件里的 collection_warnings` : ""
+        }`,
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "导出诊断信息失败", body: toIpcError(e).message });
+    } finally {
+      busyRef.current = false;
+    }
+    focusSoon(() => focusFirst('.settings-body [data-action="export-diagnostics"]'));
+  };
+
+  const autoBackupText = !autoBackup
+    ? "正在读取…"
+    : autoBackup.last_error
+      ? `最近一次失败：${autoBackup.last_error}`
+      : autoBackup.last_day
+        ? `最近一次：${autoBackup.last_day}；现有 ${autoBackup.files.length} 份。`
+        : "还没有创建过。";
 
   // ---------- 内容 ----------
   let body: ReactNode = null;
@@ -935,12 +1022,61 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
           </div>
         </div>
         <div className="set-card">
+          <h3>本地快照</h3>
+          <p>每天自动在数据目录里留一份完整备份，只保留最近 7 份，不需要记得去点。应用升级、新代码每天接触你的数据，这一份是最近的退路。</p>
+          <label className="update-auto">
+            <input
+              type="checkbox"
+              className="cb"
+              data-action="auto-backup"
+              checked={autoBackup?.enabled ?? true}
+              disabled={!autoBackup}
+              onChange={(e) => void toggleAutoBackup(e.target.checked)}
+            />
+            <span className="update-auto-copy">
+              <strong>每天自动创建本地快照</strong>
+              <span className="meta settings-note" data-field="auto-backup-status">
+                {autoBackupText}
+              </span>
+            </span>
+          </label>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              data-action="auto-backup-now"
+              disabled={!autoBackup}
+              onClick={() => void runAutoBackupNow()}
+            >
+              立即创建快照
+            </button>
+          </div>
+          <p className="meta settings-note" data-field="auto-backup-dir">
+            {`位置：${autoBackup?.dir ?? "…"}。快照是普通的备份文件，可以用下面的「从备份恢复…」恢复；关掉开关后不再创建新的，已有的不会删。`}
+          </p>
+        </div>
+        <div className="set-card">
           <h3>从备份恢复</h3>
           <p>恢复前会先检查文件，再为当前数据生成一份恢复前备份，最后整体替换当前数据。不会合并。</p>
           <div className="actions">
             <button type="button" className="btn" data-action="restore" onClick={() => startRestore()}>
               <Icon name="restore-file" small />
               从备份恢复…
+            </button>
+          </div>
+        </div>
+        <div className="set-card">
+          <h3>诊断信息</h3>
+          <p>把版本、数据概况、更新与助手设置、最近的日志整理成一个文件，方便排查问题。只保存到你指定的位置，不会上传；不含 API Key，也不含任务与笔记内容。</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              data-action="export-diagnostics"
+              onClick={() => void exportDiagnostics()}
+            >
+              <Icon name="info" small />
+              导出诊断信息…
             </button>
           </div>
         </div>
@@ -1112,6 +1248,21 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
               </>
             ) : null}
           </dl>
+          {st?.state === "error" ? (
+            <div className="update-fallback" data-field="update-fallback">
+              <p className="settings-note">
+                更新没有完成时，应用会继续以当前版本运行，数据不受影响。可以稍后重新检查更新；如果一直失败，或者新版本有问题想退回旧版，可以到发布页面手动下载对应的安装包，覆盖安装即可。
+              </p>
+              <button
+                type="button"
+                className="btn btn--plain btn--sm"
+                data-action="update-releases"
+                onClick={() => void openReleasesPage()}
+              >
+                打开发布页面
+              </button>
+            </div>
+          ) : null}
           <div className="actions">
             <button
               type="button"

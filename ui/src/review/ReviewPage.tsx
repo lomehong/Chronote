@@ -35,6 +35,8 @@ export interface ReviewPageProps {
   onTaskMenu: (id: string, anchor: HTMLElement) => void;
   onToggle: (id: string, done: boolean) => void;
   onOpenNote: (noteId: string) => void;
+  /** 就地安排到今天（技术方案 §24.4）：走与任务菜单「安排到今天」相同的写路径 */
+  onScheduleToday: (taskId: string) => void;
   onReschedule: (taskId: string, anchor: HTMLElement) => void;
   onUnschedule: (taskId: string) => void;
 }
@@ -215,6 +217,16 @@ export function ReviewPage(props: ReviewPageProps) {
                           <span className="row-meta">
                             {overdue ? <span className="tag tag--amber">待续</span> : null}
                             <span className="meta num">{task.planned_date ? relDay(task.planned_date, props.today) : ""}</span>
+                            <button
+                              type="button"
+                              className="btn btn--plain btn--sm"
+                              data-action="schedule-today"
+                              data-id={task.id}
+                              disabled={task.planned_date === props.today}
+                              onClick={() => props.onScheduleToday(task.id)}
+                            >
+                              安排到今天
+                            </button>
                             <button
                               type="button"
                               className="btn btn--plain btn--sm"

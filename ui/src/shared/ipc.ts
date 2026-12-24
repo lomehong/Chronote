@@ -5,13 +5,16 @@ import type {
   AgentConfirmation,
   AgentSettings,
   AgentUiState,
+  AutoBackupStatus,
   BackupCounts,
   BackupCreated,
   BackupRestored,
+  DiagnosticsExported,
   LinkOutcome,
   NewTask,
   Note,
   NoteLinksView,
+  NotePreview,
   NoteRevision,
   NoteRevisionSummary,
   NoteSearchHit,
@@ -184,9 +187,9 @@ export function noteTrash(id: string): Promise<NoteSummary> {
   return invoke<NoteSummary>("note_trash", { id });
 }
 
-/** 把 Markdown 原文渲染为受限安全 HTML（后端白名单渲染，单一安全边界）。 */
-export function notePreview(markdown: string): Promise<string> {
-  return invoke<string>("note_preview", { markdown });
+/** 把 Markdown 原文渲染为受限安全 HTML（后端白名单渲染，单一安全边界），并带回被降级内容的说明。 */
+export function notePreview(markdown: string): Promise<NotePreview> {
+  return invoke<NotePreview>("note_preview", { markdown });
 }
 
 // ---------- 回收站与设置窗口（S6） ----------
@@ -374,4 +377,36 @@ export function updatesSetAuto(autoUpdate: boolean): Promise<UpdateStatus> {
 /** 手动检查更新：发现新版本会自动下载、校验签名并安装（安装前协调主窗口保存）。 */
 export function updatesCheck(): Promise<UpdateStatus> {
   return invoke<UpdateStatus>("updates_check");
+}
+
+/** 在系统浏览器里打开发布页面（更新失败时手动下载安装包 / 回滚旧版本；地址只在 Rust 侧）。 */
+export function updatesOpenReleasesPage(): Promise<void> {
+  return invoke<void>("updates_open_releases_page");
+}
+
+// ---------- 本地快照、诊断信息、页面日志（技术方案 §25） ----------
+
+/** 本地快照的状态：开关、最近快照日期、目录、现有文件、最近一次错误。 */
+export function autoBackupStatusGet(): Promise<AutoBackupStatus> {
+  return invoke<AutoBackupStatus>("auto_backup_status_get");
+}
+
+/** 保存「每天自动创建本地快照」开关；打开时顺手检查今天该不该做一份。 */
+export function autoBackupEnabledSet(enabled: boolean): Promise<AutoBackupStatus> {
+  return invoke<AutoBackupStatus>("auto_backup_enabled_set", { enabled });
+}
+
+/** 立即创建一份本地快照。 */
+export function autoBackupRunNow(): Promise<AutoBackupStatus> {
+  return invoke<AutoBackupStatus>("auto_backup_run_now");
+}
+
+/** 把诊断信息写到指定位置（不上传；不含 API Key、令牌与任务 / 笔记内容）。 */
+export function diagnosticsExport(path: string): Promise<DiagnosticsExported> {
+  return invoke<DiagnosticsExported>("diagnostics_export", { path });
+}
+
+/** 把页面的未捕获错误交给应用日志（只是一次 IPC，界面仍然零网络）。 */
+export function clientLog(level: "info" | "warn" | "error", message: string): Promise<void> {
+  return invoke<void>("client_log", { level, message });
 }

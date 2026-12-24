@@ -363,3 +363,31 @@ export interface UpdateStatus {
   /** 本次检查 / 安装是否由用户手动触发（自动检查失败不弹主窗口错误提示） */
   manual: boolean;
 }
+
+/** 笔记预览的渲染结果（命令 note_preview）：受限 HTML + 原文里被降级的内容说明 */
+export interface NotePreview {
+  html: string;
+  /** 可直接显示的中文说明（表格 / 图片 / 原始 HTML）；没有降级内容时为空 */
+  notices: string[];
+}
+
+/** 本地快照（技术方案 §25.2）的状态；Rust 侧在 auto_backup.rs */
+export interface AutoBackupStatus {
+  enabled: boolean;
+  /** 最近一次快照的本地日期 YYYY-MM-DD；从未有过时为 null */
+  last_day: string | null;
+  /** 快照目录 */
+  dir: string;
+  /** 现有的快照文件名，新的在前 */
+  files: string[];
+  /** 最近一次失败的原因；没有失败过为 null */
+  last_error: string | null;
+}
+
+/** 诊断信息导出（命令 diagnostics_export）的结果；Rust 侧在 diagnostics.rs */
+export interface DiagnosticsExported {
+  path: string;
+  bytes: number;
+  /** 收集过程中遇到的、不影响导出的问题 */
+  warnings: string[];
+}

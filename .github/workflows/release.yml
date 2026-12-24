@@ -121,6 +121,15 @@ jobs:
           echo "ASSET_PATH=$ASSET" >> "$GITHUB_ENV"
           echo "SIG_PATH=$SIG" >> "$GITHUB_ENV"
 
+      # 解包冒烟（技术方案 §25.6）：解开刚构建的安装包，用临时数据目录启动，经 CDP 确认主窗口就绪、
+      # 数据可写、助手进程能拉起，再正常退出。先设为不阻塞发布（continue-on-error）：这一步没法在
+      # 开发机上对着 CI 环境验证（已安装的 Chronote 在运行时解包版会被单实例机制挡掉），
+      # 等第一次真实发布运行证明它在 runner 上能跑通，再去掉 continue-on-error 改成硬门。
+      - name: Unpacked installer smoke (informational until proven on CI)
+        continue-on-error: true
+        shell: bash
+        run: node scripts/unpacked-smoke.mjs --installer "$ASSET_PATH"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

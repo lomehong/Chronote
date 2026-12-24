@@ -64,3 +64,46 @@ impl From<StorageError> for IpcError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn optional_fields_are_left_out_when_empty() {
+        // 前端按 code 分支、不解析文案；空的可选字段不出现在 JSON 里（合约镜像与此一致）。
+        assert_eq!(
+            serde_json::to_value(IpcError::storage("数据库暂不可用")).unwrap(),
+            json!({ "code": "storage", "message": "数据库暂不可用" })
+        );
+        assert_eq!(
+            serde_json::to_value(IpcError {
+                code: "validation",
+                message: "请填写标题".to_string(),
+                field: Some("title".to_string()),
+                rule: Some("required".to_string()),
+            })
+            .unwrap(),
+            json!({ "code": "validation", "message": "请填写标题", "field": "title", "rule": "required" })
+        );
+    }
+
+    #[test]
+    fn storage_errors_map_to_stable_codes() {
+        let code = |error: IpcError| {
+            let value = serde_json::to_value(error).unwrap();
+            value["code"].as_str().unwrap().to_string()
+        };
+        assert_eq!(code(StorageError::NotFound.into()), "not_found");
+        assert_eq!(code(StorageError::Database("x".into()).into()), "storage");
+        assert_eq!(
+            code(StorageError::InvalidBackup("x".into()).into()),
+            "invalid_backup"
+        );
+        assert_eq!(
+            code(StorageError::UnsupportedVersion("x".into()).into()),
+            "unsupported_version"
+        );
+    }
+}
