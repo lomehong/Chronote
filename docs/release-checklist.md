@@ -34,7 +34,7 @@
 ## 4. 资产与发布后
 
 - [ ] `gh release download vX.Y.Z --dir <空目录>` 后 `node scripts/verify-release.mjs X.Y.Z <空目录>` 全部通过。
-- [ ] 解包版冒烟：`node scripts/unpacked-smoke.mjs --installer <Chronote_X.Y.Z_x64-setup.exe>`（需要 7-Zip；要先退出已安装的 Chronote，否则被单实例机制挡掉）。它解开安装包、用临时数据目录启动，经 CDP 确认主窗口就绪、数据可写、助手进程能拉起、版本一致，再经托盘「退出」结束。
+- [ ] 解包版冒烟：`node scripts/unpacked-smoke.mjs --installer <Chronote_X.Y.Z_x64-setup.exe>`（需要 7-Zip；要先退出已安装的 Chronote，否则被单实例机制挡掉）。它解开安装包、用临时数据目录启动，经 CDP 确认主窗口就绪、数据可写、助手进程能拉起、版本一致，再经托盘「退出」结束。这一项在本机跑；发布流水线里那一步目前跑不通（GitHub 的 Windows runner 镜像没有 WebView2 运行时，见技术方案 §25.6），它在运行摘要里显示成功不代表通过。
 - [ ] 所有者的已安装应用确认已经自动更新到新版本。
 - [ ] 发布说明写明「数据库结构变更：是 / 否」与「回滚方式」（见 `docs/release-update.md` §6）。
 
@@ -44,4 +44,4 @@
 
 | 版本 | 日期 | 未确认的项 | 说明 |
 | --- | --- | --- | --- |
-| （尚未发版） | — | 第 3 节全部、第 2 节的在线升级链路 | 本清单随技术方案 §24 新增，此前没有 |
+| v0.2.6 | 2026-12-25（UTC 2026-12-24 发布） | 第 3 节末项「在已安装版本上再做一遍」、窗口边框（更新后由所有者做）；第 1 节 `perf-ui-smoke` 未跑（当时已安装版在运行；预览多解析一遍 Markdown 的代价单独实测，见验收记录 §10）；第 4 节解包冒烟在 runner 上没有跑通（缺 WebView2 运行时） | 第 3 节其余各项由所有者用调试构建副本亲手确认（答复「没问题」）后才打 tag；Release run 51620230042 成功，资产校验 7 / 7；真实在线升级链路待所有者下次启动时观察。记录见 `docs/reports/cleanup-foundation-2026-12-24.md` §10 |
