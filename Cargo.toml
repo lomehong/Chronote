@@ -54,7 +54,7 @@ rig-ecs = "=0.47.1"
 rig-harness = "=0.47.1"
 rig-basics = { version = "=0.47.1", default-features = false }
 rig-memory = "=0.47.1"
-rig-core = { version = "=0.47.1", default-features = false }
+rig-core = { version = "=0.47.2", default-features = false }
 bevy_app = { version = "=0.20.1", default-features = false }
 bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "bevy_reflect"] }
 
