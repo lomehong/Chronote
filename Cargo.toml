@@ -32,7 +32,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-dialog = "=2.6.0"
+tauri-plugin-dialog = "=2.8.4"
 # 全局热键（快速捕获，技术方案 §26.2）：只在应用壳 Rust 侧注册与处理，不引入插件的 JS API，能力清单不变。
 tauri-plugin-global-shortcut = "2"
 # `system-proxy`：reqwest 0.13 起「读取系统代理（Windows 注册表 / 环境变量）」是可选 feature，必须显式开启；
