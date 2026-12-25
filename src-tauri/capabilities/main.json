@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主窗口：只列真正用到的权限——窗口按钮（最小化 / 最大化 / 关闭 / 销毁用于关闭前落盘）、拖动区、关闭请求事件监听、收进系统托盘时隐藏主窗口（allow-hide，技术方案 §23）、恢复向导选择备份文件（dialog 仅 allow-open）；不使用 core:default，不用 deny-。托盘本身只在应用壳 Rust 侧实现，不需要托盘 / 菜单的 JS 权限。",
+  "description": "主窗口：只列真正用到的权限——窗口按钮（最小化 / 最大化 / 关闭 / 销毁用于关闭前落盘）、拖动区、关闭请求事件监听、收进系统托盘时隐藏主窗口（allow-hide，技术方案 §23）、恢复向导选择备份文件与笔记「导出为 Markdown…」的保存对话框（dialog 的 allow-open / allow-save，技术方案 §26.3）、事件监听；不使用 core:default，不用 deny-。托盘本身只在应用壳 Rust 侧实现，不需要托盘 / 菜单的 JS 权限。",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-start-dragging",
@@ -13,6 +13,7 @@
     "core:window:allow-hide",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

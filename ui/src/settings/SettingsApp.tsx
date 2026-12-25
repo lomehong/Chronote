@@ -9,6 +9,7 @@ import type {
   AgentSettings,
   AutoBackupStatus,
   BackupCounts,
+  CaptureSettings,
   SettingsInfo,
   SettingsOpenRequest,
   ThemePref,
@@ -17,6 +18,12 @@ import type {
   TrashTaskRow,
   TrashView,
 } from "../shared/contract.ts";
+import {
+  DEFAULT_CAPTURE_HOTKEY,
+  hotkeyStatusText,
+  hotkeyTextFromEvent,
+  hotkeyTokens,
+} from "../capture/hotkeyLabel.ts";
 import { isShown } from "../shared/dom.ts";
 import { fmtStamp, fmtStampFull } from "../shared/format.ts";
 import { Icon, Glyph, Sprite } from "../shared/icons.tsx";
@@ -29,6 +36,7 @@ import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
 import { WindowControls } from "../app/WindowControls.tsx";
 import { pickBackupOpenPath, pickBackupSavePath, pickDiagnosticsSavePath } from "./dialogs.ts";
+import { pickDirectoryPath } from "../shared/fileDialogs.ts";
 import { fmtBytes, isUpdateBusy, updateProgressPct, updateStatusText } from "./updates.ts";
 
 type SettingsView = "general" | "data" | "trash" | "appearance" | "agent" | "updates" | "about";
@@ -110,6 +118,11 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const [autoBackup, setAutoBackup] = useState<AutoBackupStatus | null>(null);
   const [updatePending, setUpdatePending] = useState(false);
   const [trayPending, setTrayPending] = useState(false);
+  // 快速捕获的设置与热键状态（技术方案 §26.2）：进入常规时读取，改开关 / 热键后更新。
+  const [capture, setCapture] = useState<CaptureSettings | null>(null);
+  const [capturePending, setCapturePending] = useState(false);
+  // 热键录制框正在等用户按下新的组合键（点一下录制框开始，Esc 或失焦取消）。
+  const [captureRecording, setCaptureRecording] = useState(false);
 
   const sheetRef = useRef<SheetModel | null>(null);
   const sheetRestoreRef = useRef<HTMLElement | null>(null);
@@ -222,13 +235,14 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     };
   }, []);
 
-  // 切换分区时按需读取：回收站视图 / 数据管理（最近备份时间）/ 外观 / 常规（托盘开关）。
+  // 切换分区时按需读取：回收站视图 / 数据管理（最近备份时间）/ 外观 / 常规（托盘开关、快速捕获）。
   useEffect(() => {
     setNotice(null);
     if (view === "trash") void refreshTrash();
     else if (view === "data" || view === "appearance" || view === "general") {
       void refreshInfo();
       if (view === "data") void refreshAutoBackup();
+      if (view === "general") void refreshCapture();
     }
     else if (view === "agent") void refreshAgentSettings(true);
     else if (view === "updates") void refreshUpdateStatus();
@@ -361,6 +375,52 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     } finally {
       setTrayPending(false);
     }
+  };
+
+  // ---------- 快速捕获（技术方案 §26.2） ----------
+  const refreshCapture = async (): Promise<void> => {
+    try {
+      setCapture(await ipc.captureSettingsGet());
+    } catch (e) {
+      setNotice({ kind: "error", title: "读取快速捕获设置失败", body: toIpcError(e).message });
+    }
+  };
+
+  /** 保存开关与热键：应用壳随即注销旧的、注册新的，返回实际状态（无效 / 被占用都如实显示在卡片里）。 */
+  const saveCapture = async (enabled: boolean, hotkey: string): Promise<void> => {
+    if (capturePending) return;
+    setNotice(null);
+    setCapturePending(true);
+    try {
+      setCapture(await ipc.captureSettingsSet(enabled, hotkey));
+    } catch (e) {
+      setNotice({ kind: "error", title: "保存快速捕获设置失败", body: toIpcError(e).message });
+      await refreshCapture();
+    } finally {
+      setCapturePending(false);
+    }
+  };
+
+  /** 录制框里的按键：带修饰键的组合键就是新的热键；Esc 取消录制；其余按键（含只按修饰键）继续等。 */
+  const onCaptureHotkeyKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>): void => {
+    if (!captureRecording) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setCaptureRecording(false);
+      return;
+    }
+    const hotkey = hotkeyTextFromEvent(e.nativeEvent);
+    if (hotkey === null) return;
+    e.preventDefault();
+    setCaptureRecording(false);
+    void saveCapture(capture?.enabled ?? true, hotkey);
+  };
+
+  /** 打开捕获窗（与热键同一条路径），让用户马上试。 */
+  const tryCapture = (): void => {
+    void ipc.captureOpen().catch((e: unknown) => {
+      setNotice({ kind: "error", title: "无法打开快速捕获", body: toIpcError(e).message });
+    });
   };
 
   // ---------- 回收站 ----------
@@ -955,6 +1015,28 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     focusSoon(() => focusFirst('.settings-body [data-action="export-diagnostics"]'));
   };
 
+  /** 把全部笔记各导出成一个 Markdown 文件（技术方案 §26.3）：选文件夹 → 后端写出；取消对话框不做任何事。 */
+  const exportAllMarkdown = async (): Promise<void> => {
+    if (busyRef.current) return;
+    setNotice(null);
+    busyRef.current = true;
+    try {
+      const dir = await pickDirectoryPath({ title: "选择导出笔记的文件夹" });
+      if (dir === null) return;
+      const exported = await ipc.notesExportAll(dir);
+      setNotice({
+        kind: "info",
+        title: "已导出全部笔记",
+        body: `共 ${exported.files.length} 篇，保存在 ${exported.dir}`,
+      });
+    } catch (e) {
+      setNotice({ kind: "error", title: "导出失败", body: toIpcError(e).message });
+    } finally {
+      busyRef.current = false;
+    }
+    focusSoon(() => focusFirst('.settings-body [data-action="export-markdown-all"]'));
+  };
+
   const autoBackupText = !autoBackup
     ? "正在读取…"
     : autoBackup.last_error
@@ -988,6 +1070,81 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
           </label>
         </div>
         <p className="meta settings-note">托盘右键菜单：显示主窗口、新建任务、前往（今日 / 任务 / 计划 / 笔记 / 回顾 / 助手）、设置、退出。</p>
+        <div className="set-card" data-card="capture">
+          <h3>快速捕获</h3>
+          <label className="update-auto">
+            <input
+              type="checkbox"
+              className="cb"
+              data-action="capture-enabled"
+              checked={capture?.enabled ?? true}
+              disabled={!capture || capturePending}
+              onChange={(e) => void saveCapture(e.target.checked, capture?.hotkey ?? DEFAULT_CAPTURE_HOTKEY)}
+            />
+            <span className="update-auto-copy">
+              <strong>启用快速捕获</strong>
+              <span className="meta settings-note">
+                在任何一个应用里按下热键，弹出一个小输入框；写一句、回车就记到「今天」。句子里带日期（如「周五 交报告」）会自动安排到那天。按 Esc 收起。
+              </span>
+            </span>
+          </label>
+          <div className="capture-hotkey-row">
+            <span className="capture-hotkey-label">热键</span>
+            <button
+              type="button"
+              className={`btn btn--sm capture-hotkey${captureRecording ? " is-recording" : ""}`}
+              data-action="capture-hotkey"
+              aria-label="快速捕获的热键，点击后按下新的组合键"
+              disabled={!capture || capturePending}
+              onClick={() => setCaptureRecording(true)}
+              onKeyDown={onCaptureHotkeyKeyDown}
+              onBlur={() => setCaptureRecording(false)}
+            >
+              {captureRecording ? (
+                "请按下新的组合键…"
+              ) : capture ? (
+                <span className="shortcut-keys">
+                  {hotkeyTokens(capture.hotkey).map((token, i) => (
+                    <span className="kbd" key={`${token}-${i}`}>
+                      {token}
+                    </span>
+                  ))}
+                </span>
+              ) : (
+                "…"
+              )}
+            </button>
+            {capture && capture.hotkey !== DEFAULT_CAPTURE_HOTKEY ? (
+              <button
+                type="button"
+                className="btn btn--sm btn--plain"
+                data-action="capture-hotkey-reset"
+                disabled={capturePending}
+                onClick={() => void saveCapture(capture.enabled, DEFAULT_CAPTURE_HOTKEY)}
+              >
+                恢复默认
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn--sm"
+              data-action="capture-try"
+              disabled={!capture || !capture.enabled}
+              onClick={tryCapture}
+            >
+              试一下
+            </button>
+          </div>
+          <p
+            className={`meta settings-note capture-status${
+              capture && (capture.status.state === "invalid" || capture.status.state === "taken") ? " is-error" : ""
+            }`}
+            data-role="capture-status"
+            role="status"
+          >
+            {capture ? hotkeyStatusText(capture.status) : "正在读取…"}
+          </p>
+        </div>
       </>
     );
   } else if (view === "data") {
@@ -1062,6 +1219,21 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
             <button type="button" className="btn" data-action="restore" onClick={() => startRestore()}>
               <Icon name="restore-file" small />
               从备份恢复…
+            </button>
+          </div>
+        </div>
+        <div className="set-card">
+          <h3>导出为 Markdown</h3>
+          <p>把全部笔记各存成一个 .md 文件（第一行是标题）到你选择的文件夹。只保存到你指定的位置，不会上传；不含历史版本、关联与回收站里的笔记。文件夹里已有的文件不会被覆盖，重名时自动加序号。</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              data-action="export-markdown-all"
+              onClick={() => void exportAllMarkdown()}
+            >
+              <Icon name="doc" small />
+              导出全部笔记…
             </button>
           </div>
         </div>

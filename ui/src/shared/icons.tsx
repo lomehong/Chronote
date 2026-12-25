@@ -106,6 +106,11 @@ export function Sprite() {
       <rect x="10.7" y="12.5" width="8.2" height="1.8" rx=".9" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
       <rect x="7.4" y="15.5" width="9.2" height="1.5" rx=".75" fill="var(--glyph-cut, rgba(0,0,0,.28))"/>
       </symbol>
+      {/* 命令面板：提示符 + 光标（技术方案 §26.1）。注意 g-palette 是「外观」，这里叫 g-command */}
+      <symbol id="g-command" viewBox="0 0 24 24">
+      <rect x="2.9" y="4.6" width="18.2" height="14.8" rx="3.4" fill="currentColor"/>
+      <path d="m7.5 9.3 2.9 2.7-2.9 2.7M12.4 14.9h4.1" fill="none" stroke="var(--glyph-cut, rgba(0,0,0,.28))" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+      </symbol>
       <symbol id="g-agent" viewBox="0 0 24 24">
       <path d="M10.8 2.9 13 8.8l5.9 2.2-5.9 2.2-2.2 5.9-2.2-5.9L2.7 11l5.9-2.2 2.2-5.9Z" fill="currentColor"/>
       <path d="m18.2 14.2 1 2.7 2.7 1-2.7 1-1 2.7-1-2.7-2.7-1 2.7-1 1-2.7Z" fill="currentColor"/>

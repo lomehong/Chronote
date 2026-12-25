@@ -7,6 +7,11 @@
 // 环境变量：CHRONOTE_DEBUG_EXE / CHRONOTE_RELEASE_EXE / CHRONOTE_RELEASE_AGENT 覆盖可执行文件路径，
 //           CHRONOTE_PERF_CDP_PORT 覆盖 CDP 端口（默认 9336）。
 // 只用临时数据目录（结束后删除），不触碰真实用户数据；不修改任何构建产物。
+//
+// 口径说明（2026-12-25）：v0.2.4 起打开已有笔记默认停在预览（编辑框不挂载），所以
+//   - 「打开长笔记」量到正文呈现为止（默认流程下就是预览渲染完成）；输入类指标量之前先切到编辑模式；
+//   - 「切到编辑模式」单独记一项（不设预算，只用于发现回退）；
+//   - 写完种子后把临时库里的快速捕获关掉：否则测量的这几分钟里应用会真的占着全局热键 Ctrl+Shift+Space。
 
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -186,6 +191,13 @@ const openNote = async (match) => {
   await cdp.eval(`(() => { const el = ${longNoteRows}.find((n) => { const t = n.innerText; return ${match}; }); if (el) el.click(); return !!el; })()`);
 };
 const editorLength = () => cdp.eval(`document.querySelector('textarea[aria-label="笔记正文"]')?.value.length ?? 0`);
+/** 正文已经呈现在页面上的字数：编辑框里的，或者预览里的（打开笔记默认停在预览）。 */
+const shownLength = () =>
+  cdp.eval(`(document.querySelector('textarea[aria-label="笔记正文"]')?.value ?? document.querySelector('#note-preview')?.textContent ?? '').length`);
+const MODE_RADIOS = `[...document.querySelectorAll('[role="radiogroup"][aria-label="编辑或预览"] [role="radio"]')]`;
+/** 点分段控件里的「编辑」或「预览」；已经是这个模式时不做任何事。 */
+const setNoteMode = (label) =>
+  cdp.eval(`(() => { const b = ${MODE_RADIOS}.find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (b && b.getAttribute('aria-checked') !== 'true') b.click(); return !!b; })()`);
 const inputOnce = async (suffixExpr) => {
   const t = Date.now();
   await cdp.eval(
@@ -200,6 +212,8 @@ async function main() {
   cdp = await connectApp();
   console.log("seeded", JSON.stringify(await cdp.invoke("debug_seed_perf_data", { tasks: 10000, notes: 1000 })));
   await cdp.invoke("updates_set_auto", { autoUpdate: false });
+  // 临时库里没有这条 meta 时快速捕获默认开，应用会真的注册全局热键；测量期间不需要它。
+  await cdp.invoke("capture_settings_set", { enabled: false, hotkey: "Ctrl+Shift+Space" }).catch(() => {});
   kill(app.pid);
   app = null;
   cdp.ws.close();
@@ -227,17 +241,30 @@ async function main() {
   record("notes_page_switch", noteSwitch);
   console.log("PERF notes_dom_rows:", await cdp.eval(`document.querySelectorAll('.note-item').length`));
 
-  // 4) 打开长笔记（首次之后同一篇再点不重新加载）
+  // 4) 打开长笔记（首次之后同一篇再点不重新加载）：量到正文呈现为止——默认停在预览，也就是预览渲染完成。
   const openLong = [];
   for (let i = 0; i < 10; i++) {
     await cdp.click('button[data-page="notes"]');
     await waitFor("notes list", () => cdp.eval(`document.querySelectorAll('.note-item').length > 0`));
     const t = Date.now();
     await openNote("t.includes('长笔记 100k')");
-    await waitFor("long note loaded", async () => (await editorLength()) > 90000);
+    await waitFor("long note loaded", async () => (await shownLength()) > 90000);
     openLong.push(Date.now() - t);
   }
   record("open_100k_note", openLong);
+
+  // 4b) 预览 → 编辑：编辑框挂载并拿到 10 万字（不设预算，只用于发现回退）
+  const editSwitch = [];
+  for (let i = 0; i < 10; i++) {
+    await setNoteMode("预览");
+    await waitFor("preview mode", () => cdp.eval(`document.querySelector('#note-preview') !== null`));
+    await waitFor("preview rendered", async () => (await shownLength()) > 90000);
+    const t = Date.now();
+    await setNoteMode("编辑");
+    await waitFor("editor has long note", async () => (await editorLength()) > 90000);
+    editSwitch.push(Date.now() - t);
+  }
+  record("edit_mode_100k_note", editSwitch);
 
   // 5) 输入到绘制（双 rAF）。长笔记已在 10 万字上限：定长编辑（替换末尾 7 字），追加会超限而无法保存
   const inputLong = [];
@@ -248,6 +275,11 @@ async function main() {
   // 5b) 普通笔记（约 5k 字）
   await openNote("!t.includes('长笔记 100k')");
   await waitFor("normal note", async () => {
+    const n = await shownLength();
+    return n > 1000 && n < 20000;
+  });
+  await setNoteMode("编辑");
+  await waitFor("normal note in editor", async () => {
     const n = await editorLength();
     return n > 1000 && n < 20000;
   });
@@ -256,7 +288,9 @@ async function main() {
   record("input_to_paint_5k", inputNormal);
   await sleep(1700);
   await openNote("t.includes('长笔记 100k')");
-  await waitFor("long note again", async () => (await editorLength()) > 90000);
+  await waitFor("long note again", async () => (await shownLength()) > 90000);
+  await setNoteMode("编辑");
+  await waitFor("long note in editor again", async () => (await editorLength()) > 90000);
   await sleep(300);
 
   // 6) 搜索（含 150ms 防抖）

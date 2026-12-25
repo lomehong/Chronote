@@ -18,12 +18,12 @@ mod tasks;
 mod tests;
 
 pub use backup::{
-    inspect_backup, quarantine_database_files, BackupCounts, BackupCreated, RestoreOutcome,
-    MAX_BACKUP_BYTES,
+    inspect_backup, quarantine_database_files, write_text_atomic, BackupCounts, BackupCreated,
+    RestoreOutcome, MAX_BACKUP_BYTES,
 };
 pub use chronote_core::views::notes::NoteSearchHit;
 pub use db::Db;
 pub use error::StorageError;
 pub use links::{CreatedNote, CreatedTask, LinkOutcome};
-pub use notes::NoteSaveOutcome;
+pub use notes::{NoteExportSource, NoteSaveOutcome};
 pub use schema::SCHEMA_VERSION;

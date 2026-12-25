@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 
 # 依赖版本只在这里声明一次；成员 crate 一律 `{ workspace = true }`（scripts/structure-guards.sh 守着）。
@@ -33,6 +33,8 @@ tauri-build = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "=2.6.0"
+# 全局热键（快速捕获，技术方案 §26.2）：只在应用壳 Rust 侧注册与处理，不引入插件的 JS API，能力清单不变。
+tauri-plugin-global-shortcut = "2"
 # `system-proxy`：reqwest 0.13 起「读取系统代理（Windows 注册表 / 环境变量）」是可选 feature，必须显式开启；
 # 漏开时应用内更新与助手连通性测试会无视系统代理直连（v0.1.0～v0.2.0 升级失败的根因）。
 # 访问 127.0.0.1 的回环客户端一律显式 `.no_proxy()`。

@@ -25,7 +25,8 @@ pub struct TaskQuery {
     /// 只看未安排（planned_date 为空）
     #[serde(default)]
     pub unscheduled: bool,
-    /// 关键字：去首尾空白；空则不过滤；否则标题包含该串，ASCII 字母不区分大小写
+    /// 关键字：去首尾空白；空则不过滤；否则**标题或描述**包含该串，ASCII 字母不区分大小写
+    /// （描述自技术方案 §26.5 起参与，2026-12-25 所有者批准）
     #[serde(default)]
     pub search: String,
 }
@@ -52,7 +53,10 @@ pub fn view_tasks(ws: &Workspace, query: &TaskQuery) -> TasksView {
         if query.unscheduled && t.planned_date.is_some() {
             continue;
         }
-        if !q.is_empty() && !search::contains_ascii_ci(&t.title, q) {
+        if !q.is_empty()
+            && !search::contains_ascii_ci(&t.title, q)
+            && !search::contains_ascii_ci(&t.description, q)
+        {
             continue;
         }
         match t.status {

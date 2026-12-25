@@ -1,0 +1,64 @@
+/* 快速捕获窗口（技术方案 §26.2、ui-design S20.2）：窗口本身无边框、置顶、不进任务栏（应用壳创建时定），
+   面板铺满整个窗口；圆角与投影由系统绘制（Windows 11 自动圆角，与托盘菜单窗口相同）。
+   内容固定两行——一行输入框、一行提示——窗口高度在应用壳里写死，这里把内容垂直居中。 */
+
+body.capture-body { background: var(--float-a); overflow: hidden; }
+
+.capture {
+  height: 100vh;
+  box-sizing: border-box;
+  padding: 0 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+.capture-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.capture-glyph { width: 18px; height: 18px; color: var(--label-3); flex: none; }
+.capture-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  outline: none;
+  font-family: inherit;
+  font-size: 17px;
+  line-height: 24px;
+  color: var(--label);
+}
+.capture-input::placeholder { color: var(--label-3); }
+.capture-close {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--label-3);
+  cursor: default;
+  flex: none;
+}
+.capture-close:hover { background: var(--fill-h); color: var(--label); }
+.capture-close .icon { width: 14px; height: 14px; }
+
+.capture-foot { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; padding-left: 28px; }
+.capture-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  line-height: 20px;
+  color: var(--label-3);
+}
+.capture-status.is-saved { color: var(--label-2); }
+.capture-status.is-error { color: var(--red); }
+.capture-keys { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); white-space: nowrap; }
+.capture-keys .kbd { height: 18px; min-width: 18px; padding: 0 5px; font-size: var(--fs-meta); vertical-align: 1px; }
+.capture-keys-sep { margin: 0 6px; }

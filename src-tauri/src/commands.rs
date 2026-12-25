@@ -140,9 +140,21 @@ async fn run_write(
 }
 
 /// 新建任务（一行 INSERT）。标题校验失败返回 `validation`（含 field 与 message）。
+///
+/// 主窗口自己创建时照旧不广播（它按返回的任务本地更新）。从别的窗口创建（快速捕获窗）时主窗口不知道
+/// 数据变了：提交后广播 `workspace-changed`，主窗口据此刷新列表（技术方案 §26.2）。
 #[tauri::command]
-pub async fn task_create(app: AppHandle, input: NewTask) -> Result<Task, IpcError> {
-    run_write(app, move |db, now| db.create_task(&input, now)).await
+pub async fn task_create(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    input: NewTask,
+) -> Result<Task, IpcError> {
+    let from_main = window.label() == "main";
+    let task = run_write(app.clone(), move |db, now| db.create_task(&input, now)).await?;
+    if !from_main {
+        emit_workspace_changed(&app);
+    }
+    Ok(task)
 }
 
 /// 改任务标题与描述（详情里的显式保存）；内容未变时不写行、不动 `updated_at`。
@@ -519,7 +531,7 @@ pub async fn note_trash(app: AppHandle, id: String) -> Result<NoteSummary, IpcEr
     Ok(out)
 }
 
-/// 预览渲染结果：受限 HTML，加上原文里被降级的内容说明（表格 / 图片 / 原始 HTML；没有则为空）。
+/// 预览渲染结果：受限 HTML，加上原文里被降级的内容说明（图片 / 原始 HTML；没有则为空）。表格正常渲染（技术方案 §26.4）。
 #[derive(Debug, Clone, Serialize)]
 pub struct NotePreview {
     pub html: String,

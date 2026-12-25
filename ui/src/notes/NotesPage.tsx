@@ -31,7 +31,7 @@ export interface NoteSessionView {
   previewFor: string | null;
   previewError: string;
   previewPending: boolean;
-  /** 预览里被降级的内容说明（表格 / 图片 / 原始 HTML）；与 previewHtml 一同产生 */
+  /** 预览里被降级的内容说明（图片 / 原始 HTML；表格自技术方案 §26.4 起正常渲染）；与 previewHtml 一同产生 */
   previewNotices: string[];
 }
 
@@ -567,7 +567,7 @@ export function NotesPage(props: NotesPageProps) {
                 {props.totalNotes === 0 ? (
                   // 首用提示（技术方案 §24.5）：把 Markdown 的能力边界提前说清楚，纯文案、不写库。
                   <p className="empty-hint" data-field="notes-empty-hint">
-                    <strong>小技巧</strong> 正文支持 Markdown：标题、列表、引用、代码块、链接。图片只显示替代文字，表格按纯文本显示。
+                    <strong>小技巧</strong> 正文支持 Markdown：标题、列表、引用、代码块、链接、表格。图片只显示替代文字。
                   </p>
                 ) : null}
               </div>

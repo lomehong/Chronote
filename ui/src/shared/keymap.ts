@@ -12,8 +12,8 @@ export interface ShortcutGroup {
   items: ShortcutItem[];
 }
 
-/** 修饰键快捷键的动作（技术方案 §25.4）。`goto:<page>` 的页面 id 与侧栏 `PageId` 同名。 */
-export type ShortcutAction = "new-task" | `goto:${string}` | "toggle-note-mode" | "focus-search";
+/** 修饰键快捷键的动作（技术方案 §25.4、§26.1）。`goto:<page>` 的页面 id 与侧栏 `PageId` 同名。 */
+export type ShortcutAction = "new-task" | `goto:${string}` | "toggle-note-mode" | "focus-search" | "open-palette";
 
 export interface ShortcutDef {
   /** 速查面板里显示的按键帽 */
@@ -38,7 +38,7 @@ export const SHORTCUT_PAGES: readonly string[] = ["today", "tasks", "plan", "not
 
 /**
  * 修饰键快捷键清单：速查面板的文案与按键分发共用这一份。Ctrl 与 Meta 同义；输入法组字中不响应。
- * 命令面板（产品文档 §4.2 候选项，未批准）将来只是这张表里多一行。
+ * 命令面板（技术方案 §26.1）也只是这张表里的一行。
  */
 export const SHORTCUTS: readonly ShortcutDef[] = [
   { keys: ["Ctrl+N"], key: "n", action: "new-task", label: "新建任务（聚焦快速录入）" },
@@ -50,6 +50,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   })),
   { keys: ["Ctrl+E"], key: "e", action: "toggle-note-mode", label: "笔记切换编辑 / 预览" },
   { keys: ["Ctrl+F"], key: "f", action: "focus-search", label: "聚焦搜索" },
+  { keys: ["Ctrl+K"], key: "k", action: "open-palette", label: "打开命令面板" },
 ];
 
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [

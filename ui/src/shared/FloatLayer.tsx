@@ -549,8 +549,8 @@ function ScheduleBody({
         <input
           ref={inputRef}
           id="sched-q"
-          placeholder="搜索任务标题"
-          aria-label="搜索任务标题"
+          placeholder="搜索任务标题与描述"
+          aria-label="搜索任务标题与描述"
           autoComplete="off"
           value={float.query}
           onChange={(e) => float.onQueryChange(e.target.value)}

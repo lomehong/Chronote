@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture",
+  "description": "快速捕获小窗（应用自己的无边框置顶小窗口，技术方案 §26.2）：只列真正用到的权限——事件监听（接收 capture-open 打开事件与 theme-changed 主题同步）。提交任务、收起窗口都经应用自己的命令回到应用壳；热键由应用壳 Rust 侧注册，插件 global-shortcut 的 JS 命令没有任何权限；不使用 core:default，不用 deny-。",
+  "windows": ["capture"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

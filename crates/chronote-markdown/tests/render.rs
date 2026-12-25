@@ -212,10 +212,6 @@ fn href_is_attribute_escaped() {
 fn extensions_are_not_enabled() {
     // 删除线不开启：按字面文字
     check("~~删掉~~", "<p>~~删掉~~</p>\n");
-    // 表格不开启：不产生 <table>
-    let table = render("| a | b |\n|---|---|\n| 1 | 2 |");
-    assert!(!table.contains("<table"));
-    assert!(table.contains("| a | b |"));
     // 脚注不开启
     let fn_html = render("文字[^1]\n\n[^1]: 注");
     assert!(!fn_html.contains("footnote"));
@@ -224,9 +220,104 @@ fn extensions_are_not_enabled() {
 }
 
 #[test]
+fn gfm_tables_are_rendered() {
+    // 基本结构：thead 里是带 scope 的 th，tbody 里是 td（技术方案 §26.4）。
+    check(
+        "| 列一 | 列二 |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n",
+        "<table>\n<thead>\n<tr><th scope=\"col\">列一</th><th scope=\"col\">列二</th></tr>\n\
+         </thead>\n<tbody>\n<tr><td>1</td><td>2</td></tr>\n<tr><td>3</td><td>4</td></tr>\n\
+         </tbody>\n</table>\n",
+    );
+    // 只有表头、没有数据行
+    check(
+        "| a |\n| - |\n",
+        "<table>\n<thead>\n<tr><th scope=\"col\">a</th></tr>\n</thead>\n<tbody>\n</tbody>\n</table>\n",
+    );
+    // 缺分隔行的「伪表格」不是表格：仍是普通段落
+    let text = render("| a | b |\n| 1 | 2 |");
+    assert!(!text.contains("<table"), "{text}");
+    assert!(text.contains("| a | b |"));
+}
+
+#[test]
+fn table_alignment_is_expressed_with_classes_not_inline_styles() {
+    let table =
+        render("| 左 | 中 | 右 | 默认 |\n| :--- | :---: | ---: | --- |\n| a | b | c | d |\n");
+    assert!(
+        table.contains("<th scope=\"col\" class=\"md-a-left\">左</th>"),
+        "{table}"
+    );
+    assert!(
+        table.contains("<th scope=\"col\" class=\"md-a-center\">中</th>"),
+        "{table}"
+    );
+    assert!(
+        table.contains("<th scope=\"col\" class=\"md-a-right\">右</th>"),
+        "{table}"
+    );
+    assert!(table.contains("<th scope=\"col\">默认</th>"), "{table}");
+    assert!(table.contains("<td class=\"md-a-left\">a</td>"), "{table}");
+    assert!(
+        table.contains("<td class=\"md-a-center\">b</td>"),
+        "{table}"
+    );
+    assert!(table.contains("<td class=\"md-a-right\">c</td>"), "{table}");
+    assert!(table.contains("<td>d</td>"), "{table}");
+    assert!(!table.contains("style="), "对齐不写内联样式：{table}");
+}
+
+#[test]
+fn table_cells_follow_the_inline_rules() {
+    // 行内元素照常
+    let table = render("| a | b |\n| --- | --- |\n| **粗** `码` | [链](https://example.com) |\n");
+    assert!(
+        table.contains("<td><strong>粗</strong> <code>码</code></td>"),
+        "{table}"
+    );
+    assert!(
+        table.contains("<td><a href=\"https://example.com\">链</a></td>"),
+        "{table}"
+    );
+    // 与正文相同的降级：非法协议的链接只剩文字、图片只剩替代文字、原始 HTML 丢弃、文本转义
+    let table = render(
+        "| a | b | c | d |\n| - | - | - | - |\n| [x](javascript:alert(1)) | ![图](x.png) | <b onclick=\"x()\">粗</b> | 1 < 2 |\n",
+    );
+    assert!(table.contains("<td>x</td>"), "{table}");
+    assert!(table.contains("<td>图</td>"), "{table}");
+    assert!(table.contains("<td>粗</td>"), "{table}");
+    assert!(table.contains("<td>1 &lt; 2</td>"), "{table}");
+    assert!(
+        !table.contains("href") && !table.contains("<img") && !table.contains("onclick"),
+        "{table}"
+    );
+}
+
+#[test]
+fn table_rows_shorter_or_longer_than_the_header() {
+    // 行比表头长：解析器只交出表头那么多个单元格（多出来的在语法阶段就被丢弃），渲染器不会越界。
+    let table = render("| a | b |\n| :--- | :--- |\n| 1 | 2 | 3 |\n");
+    assert!(
+        table.contains("<tr><td class=\"md-a-left\">1</td><td class=\"md-a-left\">2</td></tr>"),
+        "{table}"
+    );
+    assert!(!table.contains(">3<"), "{table}");
+    // 行比表头短：缺的单元格由解析器补成空单元格，每行的列数与表头一致。
+    let table = render("| a | b | c |\n| - | - | - |\n| 1 |\n");
+    assert!(
+        table.contains("<tr><td>1</td><td></td><td></td></tr>"),
+        "{table}"
+    );
+    // 代码块里的表格写法是字面内容，不是表格。
+    check(
+        "```\n| a | b |\n| - | - |\n```\n",
+        "<pre><code>| a | b |\n| - | - |\n</code></pre>\n",
+    );
+}
+
+#[test]
 fn whitelist_only_output() {
     // 综合样例：输出里只可能出现白名单标签
-    let md = "# 标题\n\n段落 **粗** *斜* `码` [链](https://example.com) ![图](x.png)\n\n> 引\n\n- [x] 项\n  - 子\n\n1. 一\n\n```\ncode\n```\n\n<script>x</script>";
+    let md = "# 标题\n\n段落 **粗** *斜* `码` [链](https://example.com) ![图](x.png)\n\n> 引\n\n- [x] 项\n  - 子\n\n1. 一\n\n```\ncode\n```\n\n<script>x</script>\n\n| 左 | 中 | 右 | 默认 |\n| :--- | :---: | ---: | --- |\n| **粗** | `码` | [链](https://example.com) | ![图](x.png) |";
     let html = render(md);
     let allowed = [
         "<p>",
@@ -258,6 +349,24 @@ fn whitelist_only_output() {
         "<br>",
         "<input type=\"checkbox\" disabled>",
         "<input type=\"checkbox\" disabled checked>",
+        "<table>",
+        "</table>",
+        "<thead>",
+        "</thead>",
+        "<tbody>",
+        "</tbody>",
+        "<tr>",
+        "</tr>",
+        "<th scope=\"col\">",
+        "<th scope=\"col\" class=\"md-a-left\">",
+        "<th scope=\"col\" class=\"md-a-center\">",
+        "<th scope=\"col\" class=\"md-a-right\">",
+        "</th>",
+        "<td>",
+        "<td class=\"md-a-left\">",
+        "<td class=\"md-a-center\">",
+        "<td class=\"md-a-right\">",
+        "</td>",
     ];
     let mut rest = html.as_str();
     while let Some(pos) = rest.find('<') {

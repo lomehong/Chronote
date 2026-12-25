@@ -35,12 +35,14 @@ export function Sidebar({
   onNavigate,
   onOpenSettings,
   onOpenShortcuts,
+  onOpenPalette,
 }: {
   page: PageId;
   counts?: NavCounts;
   onNavigate: (page: PageId) => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
+  onOpenPalette: () => void;
 }) {
   const countFor = (id: PageId): number => {
     if (!counts) return 0;
@@ -87,6 +89,21 @@ export function Sidebar({
         {LIBRARY_ITEMS.map(renderItem)}
       </div>
       <div className="nav-foot">
+        {/* 命令面板（技术方案 §26.1）：键盘入口是 Ctrl+K，这里给鼠标用户一个同样的入口 */}
+        <button
+          type="button"
+          className="nav-item"
+          id="palette-trigger"
+          data-action="palette"
+          aria-keyshortcuts="Control+k"
+          onClick={onOpenPalette}
+        >
+          <span className="nav-tile">
+            <Glyph name="command" />
+          </span>
+          <span className="nav-label">命令面板</span>
+          <span className="nav-key nav-key-wide" aria-hidden="true">Ctrl K</span>
+        </button>
         <button type="button" className="nav-item" data-action="shortcuts" onClick={onOpenShortcuts}>
           <span className="nav-tile">
             <Glyph name="keys" />

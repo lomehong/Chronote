@@ -4,9 +4,11 @@
 mod agent;
 mod agent_process;
 mod auto_backup;
+mod capture;
 mod commands;
 mod diagnostics;
 mod error;
+mod export;
 mod logging;
 mod mcp;
 mod state;
@@ -41,6 +43,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // 文件选择 / 保存对话框只由前端经 dialog 插件打开，路径传给后端命令。
         .plugin(tauri_plugin_dialog::init())
+        // 全局热键（快速捕获，技术方案 §26.2）：只在 Rust 侧注册与处理；插件的 JS 命令没有任何权限。
+        // 插件的 setup 先于下面的 setup 运行，所以 setup 里就能注册热键。
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(capture::on_hotkey)
+                .build(),
+        )
         // 主窗口关闭后应用退出（设置窗口若还开着也一并关闭，不留在后台）。
         // 「关闭主窗口时收进托盘」开启时前端不会让窗口真正关闭（改为隐藏），不会走到这里。
         .on_window_event(|window, event| {
@@ -101,6 +110,8 @@ pub fn run() {
             if let Err(error) = tray::setup(app) {
                 crate::logging::error(&format!("创建系统托盘失败：{error}"));
             }
+            // 快速捕获：读设置并注册全局热键；注册不上不影响主流程（设置窗口里如实显示状态）。
+            capture::init(app.handle());
             // 上次运行遗留的助手浏览器（主进程被强杀 / 崩溃时没来得及关）在后台清扫，不拖慢启动（技术方案 §24.3）。
             let sweep_handle = app.handle().clone();
             if let Err(error) = std::thread::Builder::new()
@@ -176,12 +187,19 @@ pub fn run() {
         auto_backup::auto_backup_enabled_set,
         auto_backup::auto_backup_run_now,
         diagnostics::diagnostics_export,
+        export::note_export_markdown,
+        export::notes_export_all,
         logging::client_log,
         commands::tray_close_set,
         tray_menu::tray_menu_ready,
         tray_menu::tray_menu_select,
         tray_menu::tray_menu_close,
         tray_menu::tray_menu_resize,
+        capture::capture_settings_get,
+        capture::capture_settings_set,
+        capture::capture_open,
+        capture::capture_hide,
+        capture::capture_ready,
         commands::debug_set_fail_note_save,
         commands::debug_set_dry_open_external,
         commands::debug_take_opened_external,
@@ -198,7 +216,9 @@ pub fn run() {
         tray::debug_tray_menu_action,
         tray::debug_tray_click,
         tray::debug_main_window_state,
-        tray_menu::debug_tray_menu_state
+        tray_menu::debug_tray_menu_state,
+        capture::debug_capture_state,
+        capture::debug_capture_hotkey
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -264,12 +284,19 @@ pub fn run() {
         auto_backup::auto_backup_enabled_set,
         auto_backup::auto_backup_run_now,
         diagnostics::diagnostics_export,
+        export::note_export_markdown,
+        export::notes_export_all,
         logging::client_log,
         commands::tray_close_set,
         tray_menu::tray_menu_ready,
         tray_menu::tray_menu_select,
         tray_menu::tray_menu_close,
-        tray_menu::tray_menu_resize
+        tray_menu::tray_menu_resize,
+        capture::capture_settings_get,
+        capture::capture_settings_set,
+        capture::capture_open,
+        capture::capture_hide,
+        capture::capture_ready
     ]);
     let result = builder.run(tauri::generate_context!());
     if let Err(err) = result {

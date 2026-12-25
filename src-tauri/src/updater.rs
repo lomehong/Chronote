@@ -148,10 +148,11 @@ fn describe_install_error(error: &tauri_plugin_updater::Error) -> String {
     )
 }
 
-/// 更新器启动安装器之前的退出收尾（`UpdaterBuilder::on_before_exit` 钩子，Windows）：移除托盘图标、停掉
-/// 助手浏览器与助手进程——与 `tray::exit_app` 相同的清理，只是进程的结束由插件负责（`install()` 随后
-/// `std::process::exit(0)`，放在它后面的代码走不到）。助手进程必须停：`chronote-agent.exe`
-/// 是安装器要覆盖的文件之一。
+/// 更新器启动安装器之前的退出收尾（`UpdaterBuilder::on_before_exit` 钩子，Windows）：移除托盘图标、注销
+/// 快速捕获的全局热键、停掉助手浏览器与助手进程——与 `tray::exit_app` 相同的清理（`tray::cleanup`），
+/// 只是进程的结束由插件负责（`install()` 随后 `std::process::exit(0)`，放在它后面的代码走不到）。
+/// 助手进程必须停：`chronote-agent.exe` 是安装器要覆盖的文件之一。安装失败时应用继续运行，
+/// 调用方把托盘图标与热键恢复回来（§26.2）。
 ///
 /// 钩子在后台线程上运行，而托盘与它的隐藏窗口属于主线程，所以收尾派回主线程并等待（最多 3 秒）；
 /// 主线程没接手就在当前线程做：进程马上结束，最坏只是那个隐藏窗口来不及销毁。
@@ -159,7 +160,7 @@ pub fn before_exit(app: &AppHandle) {
     let handle = app.clone();
     if crate::tray::run_on_main(app, move || crate::tray::cleanup(&handle)).is_some() {
         crate::logging::info(
-            "在线升级退出收尾完成（主线程）：已移除托盘图标、关闭助手浏览器、停止助手进程",
+            "在线升级退出收尾完成（主线程）：已移除托盘图标、注销快速捕获热键、关闭助手浏览器、停止助手进程",
         );
     } else {
         crate::logging::warn("在线升级退出收尾：主线程没有接手，在当前线程收尾");
@@ -431,6 +432,8 @@ async fn run_cycle_inner(app: &AppHandle, manual: bool) -> Result<UpdateStatus, 
             }
             None => crate::logging::error("更新安装失败后没能回到主线程恢复托盘图标"),
         }
+        // 快速捕获的全局热键同样在退出收尾里注销了：应用继续运行，按设置重新注册。
+        crate::capture::apply(app);
         // 独立的错误码：前端据此把提示标题写成「安装更新失败」而不是「检查更新失败」。
         return Err(IpcError {
             code: "update_install_failed",

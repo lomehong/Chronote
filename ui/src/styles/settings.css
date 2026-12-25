@@ -183,3 +183,13 @@
 .mcp-kv { margin-top: var(--sp-4); }
 .mcp-kv .path { max-width: 100%; }
 .path--token { font-size: var(--fs-small); line-height: 18px; word-break: break-all; }
+
+/* 设置 · 常规：快速捕获（技术方案 §26.2、ui-design S20.3）——热键录制框、恢复默认与「试一下」 */
+.capture-hotkey-row { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
+.capture-hotkey-label { font-size: var(--fs-control); line-height: var(--lh-control); color: var(--label-2); }
+.capture-hotkey { min-width: 132px; }
+.capture-hotkey .kbd { height: 20px; min-width: 20px; padding: 0 6px; }
+/* 录制中：强调色描边，提示文字就是「请按下新的组合键…」 */
+.capture-hotkey.is-recording { color: var(--accent); box-shadow: 0 0 0 .5px var(--accent); }
+.capture-status { margin-top: var(--sp-2); }
+.capture-status.is-error { color: var(--red); }

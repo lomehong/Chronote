@@ -29,6 +29,8 @@ import type {
   Workspace,
 } from "../shared/contract.ts";
 import { isShown, setCaretEnd } from "../shared/dom.ts";
+import { CommandPalette } from "../palette/CommandPalette.tsx";
+import type { PaletteItem } from "../palette/paletteLogic.ts";
 import {
   FloatLayer,
   type FloatState,
@@ -36,6 +38,8 @@ import {
   type MenuItem,
 } from "../shared/FloatLayer.tsx";
 import { addDays, fmtMD, fmtMDW, localDateOf, relDay, weekStart, weekday } from "../shared/format.ts";
+import { pickSavePath } from "../shared/fileDialogs.ts";
+import { MARKDOWN_FILTERS, markdownFileName } from "../shared/markdownExport.ts";
 import { Sprite } from "../shared/icons.tsx";
 import { AgentPage } from "../agent/AgentPage.tsx";
 import { isLinked, matchesTitle } from "../shared/links.ts";
@@ -63,6 +67,7 @@ import { reviewRange, type ReviewRangeMode } from "../review/range.ts";
 import { RecoveryWizard } from "../recovery/RecoveryWizard.tsx";
 import { Sidebar, type PageId } from "./Sidebar.tsx";
 import { parseTrayAction } from "./trayActions.ts";
+import { buildPaletteCommands } from "./paletteCommands.ts";
 import { WindowControls } from "./WindowControls.tsx";
 
 interface Qrow {
@@ -123,6 +128,9 @@ export function App() {
   const [sheet, setSheet] = useState<SheetModel | null>(null);
   const [sheetOut, setSheetOut] = useState<SheetModel | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** 打开命令面板之前焦点在哪：面板收起时还回去 */
+  const paletteRestoreRef = useRef<HTMLElement | null>(null);
   const [agentConfirms, setAgentConfirms] = useState<AgentConfirmation[]>([]);
   const agentConfirmsRef = useRef<AgentConfirmation[]>([]);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
@@ -1519,15 +1527,44 @@ export function App() {
     });
   };
 
+  /** 把当前笔记导出为 Markdown（技术方案 §26.3）：先把待保存的内容落盘，再选保存位置；取消对话框不做任何事。 */
+  const exportNoteMarkdown = async (): Promise<void> => {
+    const id = noteRef.current.id;
+    if (!id) return;
+    const saved = await flushNote();
+    if (!saved) {
+      showError("导出失败", "当前笔记还有未能保存的修改，请先处理保存失败后重试。");
+      return;
+    }
+    if (noteRef.current.id !== id) return;
+    const path = await pickSavePath({
+      title: "导出为 Markdown",
+      defaultPath: markdownFileName(noteRef.current.title),
+      filters: MARKDOWN_FILTERS,
+    });
+    if (path === null || noteRef.current.id !== id) return;
+    try {
+      const exported = await ipc.noteExportMarkdown(id, path);
+      setNotice({ kind: "info", title: "已导出为 Markdown", body: exported.path });
+    } catch (e) {
+      showError("导出失败", toIpcError(e).message);
+    }
+  };
+
   const openNoteMenu = (anchor: HTMLElement): void => {
     setFloat({
       kind: "menu",
       anchor,
       label: "笔记操作",
-      items: [{ label: "移入回收站", action: "trash", danger: true }],
+      items: [
+        { label: "导出为 Markdown…", action: "export" },
+        { label: "移入回收站", action: "trash", danger: true },
+      ],
       onSelect: (action) => {
-        if (action === "trash") {
-          closeFloat(false);
+        closeFloat(false);
+        if (action === "export") {
+          void exportNoteMarkdown();
+        } else if (action === "trash") {
           const id = noteRef.current.id;
           if (id) confirmNoteTrash(id);
         }
@@ -2478,8 +2515,77 @@ export function App() {
       focusFirst(current === "notes" ? "#notes-q" : "#tasks-q");
       return;
     }
+    if (action === "open-palette") {
+      openPalette();
+      return;
+    }
     switchPage(action.slice("goto:".length) as PageId);
   };
+
+  // ---------- 命令面板（技术方案 §26.1） ----------
+  /** 面板本身的按键、搜索与列表在 ui/src/palette；这里只负责打开、收起，以及选中之后做什么。 */
+  const openPalette = (): void => {
+    paletteRestoreRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPaletteOpen(true);
+  };
+
+  /** 收起面板；`restoreFocus` 为真时把焦点还给打开它的入口（执行命令时不还，由命令自己决定焦点去哪）。 */
+  const closePalette = (restoreFocus: boolean): void => {
+    setPaletteOpen(false);
+    if (!restoreFocus) return;
+    const target = paletteRestoreRef.current;
+    if (!target || !target.isConnected) return;
+    focusSoon(() => {
+      target.focus();
+      return true;
+    });
+  };
+
+  /** 侧栏「命令面板」按钮：从面板打开的任务详情关闭后，焦点回到这里。 */
+  const PALETTE_TRIGGER = "#palette-trigger";
+
+  const pickPalette = (item: PaletteItem): void => {
+    // 先收起面板再执行：命令里的聚焦、切页与离开保护的询问都不会被面板挡住。
+    closePalette(false);
+    if (item.kind === "command") {
+      item.run();
+    } else if (item.kind === "task") {
+      // 任务详情在哪个页面都能打开（详情层是全局的），不切页。
+      openTaskLayer(item.id, PALETTE_TRIGGER);
+    } else {
+      openReviewNote(item.id);
+    }
+  };
+
+  const openCaptureWindow = (): void => {
+    void ipc.captureOpen().catch((e: unknown) => {
+      showError("无法打开快速捕获", toIpcError(e).message);
+    });
+  };
+
+  const paletteCommands = buildPaletteCommands({
+    gotoPage: (next) => switchPage(next),
+    newTask: () => runShortcut("new-task"),
+    newNote: createNote,
+    openCapture: openCaptureWindow,
+    focusSearch: () => runShortcut("focus-search"),
+    setTheme: (theme) => {
+      void ipc.themeSet(theme).catch((e: unknown) => {
+        showError("切换外观失败", toIpcError(e).message);
+      });
+    },
+    openSettings: (view) => openSettingsWindow(view),
+    createSnapshotNow: () => {
+      setNotice(null);
+      void ipc
+        .autoBackupRunNow()
+        .then(() => setNotice({ kind: "info", title: "本地快照已创建" }))
+        .catch((e: unknown) => {
+          showError("创建本地快照失败", toIpcError(e).message);
+        });
+    },
+    openShortcuts: () => setShortcutsOpen(true),
+  });
 
   // ---------- 全局键盘 ----------
   // 分派逻辑在 globalKeys.ts（技术方案 §25.7）：这里只把「当前是什么局面、能做什么动作」交出去。
@@ -2487,6 +2593,7 @@ export function App() {
     const currentFloat = floatRef.current;
     handleGlobalKey(e, {
       shortcutsOpen,
+      paletteOpen,
       confirmations: agentConfirmsRef.current,
       float: currentFloat
         ? { kind: currentFloat.kind, mode: "mode" in currentFloat ? currentFloat.mode : undefined }
@@ -3051,6 +3158,7 @@ export function App() {
             onNavigate={switchPage}
             onOpenSettings={() => openSettingsWindow()}
             onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenPalette={openPalette}
           />
           <main className="main">
             {pageContent}
@@ -3158,6 +3266,9 @@ export function App() {
           </div>
         ) : null}
         {shortcutsOpen ? <ShortcutsSheet onClose={() => setShortcutsOpen(false)} /> : null}
+        {paletteOpen ? (
+          <CommandPalette commands={paletteCommands} onPick={pickPalette} onClose={closePalette} />
+        ) : null}
         {updateStatus ? (
           <UpdateToast
             status={updateStatus}

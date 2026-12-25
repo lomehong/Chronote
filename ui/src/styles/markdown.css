@@ -20,6 +20,18 @@
 .md a { color: var(--accent); text-underline-offset: 3px; }
 .md a:hover { text-decoration: underline; }
 
+/* 表格（GFM，ui-design v0.3 S20.4、技术方案 §26.4）：只读展示；表头底色、行间细线，没有竖线。
+   不压缩单元格：每列至少 6em（再窄文字会被挤成一两个字一行），列数多的表格因此比预览区宽，
+   由预览容器（.note-preview / .note-history-markdown）横向滚动；列数少的表格按内容收缩，不拉满整行。
+   对齐由渲染器给出的类名表达（md-a-left / center / right），没有内联样式。 */
+.md table { margin: 0 0 var(--sp-3); border-collapse: collapse; font-size: var(--fs-body); line-height: var(--lh-body); }
+.md th, .md td { padding: 6px 12px; min-width: 6em; border-bottom: 1px solid var(--sep); text-align: left; vertical-align: top; }
+.md th { background: var(--fill); font-weight: 600; }
+.md tbody tr:last-child td { border-bottom: 0; }
+.md .md-a-left { text-align: left; }
+.md .md-a-center { text-align: center; }
+.md .md-a-right { text-align: right; }
+
 /* 勾选列表：只展示、不可交互（14px 小圆勾，同周视图 / 关联胶囊）；任务项不显示列表圆点 */
 .md li:has(> input[type="checkbox"]) { list-style: none; }
 .md input[type="checkbox"] {

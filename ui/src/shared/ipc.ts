@@ -9,16 +9,19 @@ import type {
   BackupCounts,
   BackupCreated,
   BackupRestored,
+  CaptureSettings,
   DiagnosticsExported,
   LinkOutcome,
   NewTask,
   Note,
+  NoteExported,
   NoteLinksView,
   NotePreview,
   NoteRevision,
   NoteRevisionSummary,
   NoteSearchHit,
   NoteSummary,
+  NotesExported,
   NotesView,
   PlanDay,
   PlanWeek,
@@ -409,4 +412,43 @@ export function diagnosticsExport(path: string): Promise<DiagnosticsExported> {
 /** 把页面的未捕获错误交给应用日志（只是一次 IPC，界面仍然零网络）。 */
 export function clientLog(level: "info" | "warn" | "error", message: string): Promise<void> {
   return invoke<void>("client_log", { level, message });
+}
+
+// ---------- Markdown 导出（技术方案 §26.3） ----------
+
+/** 把一篇笔记写成 Markdown 文件（位置由保存对话框选定；只写这个位置，不上传）。 */
+export function noteExportMarkdown(noteId: string, path: string): Promise<NoteExported> {
+  return invoke<NoteExported>("note_export_markdown", { noteId, path });
+}
+
+/** 把全部笔记各写成一个 .md 文件到指定文件夹（已有的文件不覆盖）。 */
+export function notesExportAll(dir: string): Promise<NotesExported> {
+  return invoke<NotesExported>("notes_export_all", { dir });
+}
+
+// ---------- 快速捕获（技术方案 §26.2） ----------
+
+/** 读取快速捕获的开关、热键与它此刻的实际状态。 */
+export function captureSettingsGet(): Promise<CaptureSettings> {
+  return invoke<CaptureSettings>("capture_settings_get");
+}
+
+/** 保存开关与热键；后端立即注销旧的、注册新的，并返回实际状态。 */
+export function captureSettingsSet(enabled: boolean, hotkey: string): Promise<CaptureSettings> {
+  return invoke<CaptureSettings>("capture_settings_set", { enabled, hotkey });
+}
+
+/** 显示快速捕获窗（命令面板与设置里的「试一下」调用；打开与热键走同一条路径）。 */
+export function captureOpen(): Promise<void> {
+  return invoke<void>("capture_open");
+}
+
+/** 收起快速捕获窗（页面在提交成功、按 Esc，或输入框为空时失焦后调用）。 */
+export function captureHide(): Promise<void> {
+  return invoke<void>("capture_hide");
+}
+
+/** 页面加载完成后告诉应用壳：此后显示不会露出空白（首次创建窗口时由它补上显示）。 */
+export function captureReady(): Promise<void> {
+  return invoke<void>("capture_ready");
 }

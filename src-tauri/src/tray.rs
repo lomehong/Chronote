@@ -80,11 +80,12 @@ fn tray_builder(icon: tauri::image::Image<'_>) -> TrayIconBuilder<tauri::Wry> {
         .on_tray_icon_event(|tray, event| on_tray_event(tray.app_handle(), event))
 }
 
-/// 进程结束前的统一收尾（不含退出动作）：移除托盘图标 → 停浏览器 → 停助手进程。
+/// 进程结束前的统一收尾（不含退出动作）：移除托盘图标 → 注销快速捕获热键 → 停浏览器 → 停助手进程。
 /// 退出应用（`exit_app`）与在线升级的退出钩子（`updater::before_exit`）共用，两条路径做同样的清理。
 /// 需要在主线程上调用：托盘句柄的析构要销毁它自己的隐藏窗口，Windows 不允许跨线程 `DestroyWindow`。
 pub fn cleanup(app: &AppHandle) {
     remove(app);
+    crate::capture::cleanup(app);
     crate::web::shutdown(app);
     crate::agent_process::stop(app);
 }

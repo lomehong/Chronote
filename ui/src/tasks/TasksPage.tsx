@@ -177,8 +177,8 @@ export function TasksPage(props: TasksPageProps) {
           <Icon name="search" />
           <input
             id="tasks-q"
-            placeholder="搜索标题"
-            aria-label="搜索任务标题"
+            placeholder="搜索标题与描述"
+            aria-label="搜索任务的标题与描述"
             autoComplete="off"
             value={filter.search}
             onChange={(e) => props.onFilterChange({ ...filter, search: e.target.value })}

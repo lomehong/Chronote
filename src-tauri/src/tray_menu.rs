@@ -236,8 +236,8 @@ fn place(window: &WebviewWindow, anchor: (f64, f64), size: (f64, f64)) {
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-/// 客户区左上角相对外框左上角的偏移（物理像素）；读不到时按 0 处理。
-fn frame_offset(window: &WebviewWindow) -> (f64, f64) {
+/// 客户区左上角相对外框左上角的偏移（物理像素）；读不到时按 0 处理。快速捕获窗口（`capture.rs`）定位时共用。
+pub(crate) fn frame_offset(window: &WebviewWindow) -> (f64, f64) {
     match (window.outer_position(), window.inner_position()) {
         (Ok(outer), Ok(inner)) => (f64::from(inner.x - outer.x), f64::from(inner.y - outer.y)),
         _ => (0.0, 0.0),

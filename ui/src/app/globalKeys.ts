@@ -1,10 +1,11 @@
 // 全局键盘分发（技术方案 §25.7）：从 App.tsx 拆出，逻辑不变。
 // 这里不持有任何状态——每次按键时 App 把「当前是什么局面」和「能做什么动作」交进来，
-// 本模块只决定这一下按键该由谁处理。命令面板等新的键盘入口将来也加在这里。
+// 本模块只决定这一下按键该由谁处理。新的键盘入口（命令面板）也从这里接入。
 //
 // 优先级（前者拦住就不再往下走）：
 //   助手确认卡片 → 浮层（弹出菜单 / 日历 / 选择器 / 新建表单）→ 面板（Sheet）→ 修饰键快捷键
 //   → `?` 速查 → 笔记编辑区 Esc → 任务详情 Esc。
+// `?` 速查面板与命令面板（§26.1）开着时这里直接返回：它们各自接管全部按键。
 
 import { isShown } from "../shared/dom.ts";
 import { isEditableTarget, isShortcutHelpKey, matchShortcut, type ShortcutAction } from "../shared/keymap.ts";
@@ -18,6 +19,8 @@ export interface GlobalKeyFloat {
 export interface GlobalKeyDeps {
   /** `?` 速查面板开着时其它按键都交给它 */
   shortcutsOpen: boolean;
+  /** 命令面板开着时按键都由它自己的输入框接管（技术方案 §26.1） */
+  paletteOpen: boolean;
   /** 等待用户决定的高风险操作（非空时只响应 Esc） */
   confirmations: ReadonlyArray<{ id: string }>;
   /** 当前打开的浮层；没有为 null */
@@ -62,7 +65,7 @@ function moveFocus(
 }
 
 export function handleGlobalKey(e: KeyboardEvent, deps: GlobalKeyDeps): void {
-  if (deps.shortcutsOpen) return;
+  if (deps.shortcutsOpen || deps.paletteOpen) return;
   const key = e.key;
   const active = document.activeElement as HTMLElement | null;
   if (deps.confirmations.length > 0) {

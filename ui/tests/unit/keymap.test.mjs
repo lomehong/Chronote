@@ -37,14 +37,14 @@ test("isShortcutHelpKey 只认不带修饰键的问号", () => {
   assert.equal(isShortcutHelpKey({ key: "/" }), false);
 });
 
-test("修饰键快捷键清单：N、1～6、E、F 共九项，页面顺序与侧栏一致", () => {
+test("修饰键快捷键清单：N、1～6、E、F、K 共十项，页面顺序与侧栏一致", () => {
   assert.deepEqual(
     SHORTCUTS.map((s) => s.keys.join("+")),
-    ["Ctrl+N", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+E", "Ctrl+F"],
+    ["Ctrl+N", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+E", "Ctrl+F", "Ctrl+K"],
   );
   assert.deepEqual(
     SHORTCUTS.map((s) => s.action),
-    ["new-task", "goto:today", "goto:tasks", "goto:plan", "goto:notes", "goto:review", "goto:agent", "toggle-note-mode", "focus-search"],
+    ["new-task", "goto:today", "goto:tasks", "goto:plan", "goto:notes", "goto:review", "goto:agent", "toggle-note-mode", "focus-search", "open-palette"],
   );
   for (const shortcut of SHORTCUTS) assert.ok(shortcut.label.length > 0);
   // 速查面板里同一项的多个键表示「或」：组合键必须是一枚按键帽，不能拆成「Ctrl」「N」两项。
@@ -64,6 +64,8 @@ test("matchShortcut：Ctrl 与 Meta 同义，Alt / Shift / 组字中 / 无修饰
   assert.equal(matchShortcut({ key: "6", ctrlKey: true }), "goto:agent");
   assert.equal(matchShortcut({ key: "e", ctrlKey: true }), "toggle-note-mode");
   assert.equal(matchShortcut({ key: "f", ctrlKey: true }), "focus-search");
+  assert.equal(matchShortcut({ key: "k", ctrlKey: true }), "open-palette");
+  assert.equal(matchShortcut({ key: "K", metaKey: true }), "open-palette");
   for (const event of [
     { key: "n" },
     { key: "n", ctrlKey: true, shiftKey: true },

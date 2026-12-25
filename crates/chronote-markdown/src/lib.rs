@@ -5,29 +5,27 @@
 //! - 图片不输出 `<img>`，只输出替代文字；
 //! - 链接仅放行 `http:` / `https:`，其他协议降为纯文字；
 //! - 原始 HTML（块级与行内）整体丢弃；
-//! - 表格、脚注、删除线、标题属性等扩展不开启解析；
+//! - 表格按 GFM 渲染（技术方案 §26.4，2026-12-25 所有者批准）：单元格里只会有行内元素，
+//!   走与正文相同的行内规则；对齐用类名表达，不写内联样式；
+//! - 脚注、删除线、标题属性等扩展不开启解析；
 //! - 主题分隔线不在白名单内，不输出。
 //!
 //! 勾选列表只渲染为禁用的复选框：只是展示，不是应用任务。
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use pulldown_cmark_escape::{escape_href, escape_html};
 
-/// 只开启 tasklist；其余扩展（表格、脚注、删除线、标题属性、GFM 等）一律不开。
+/// 只开启 tasklist 与表格；其余扩展（脚注、删除线、标题属性等）一律不开。
 fn parser_options() -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_TABLES);
     options
 }
 
 /// 把 Markdown 原文渲染为受限的安全 HTML。
 pub fn render(markdown: &str) -> String {
-    let mut out = String::new();
-    let mut state = RenderState::default();
-    for event in Parser::new_ext(markdown, parser_options()) {
-        state.handle(event, &mut out);
-    }
-    out
+    render_inner(markdown).html
 }
 
 /// 渲染结果：安全 HTML，加上原文里被降级处理、用户可能在预览里找不到的内容说明。
@@ -41,7 +39,6 @@ pub struct Rendered {
 /// 被降级的内容种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Degradation {
-    Table,
     Image,
     RawHtml,
 }
@@ -49,37 +46,50 @@ enum Degradation {
 impl Degradation {
     fn notice(self) -> &'static str {
         match self {
-            Degradation::Table => "表格在预览里按纯文本显示",
             Degradation::Image => "图片只显示替代文字",
             Degradation::RawHtml => "原始 HTML 不会显示",
         }
     }
 }
 
-/// 渲染并报告被降级的内容（表格 / 图片 / 原始 HTML）。预览的静默降级由此出声（技术方案 §24.5）：
+/// 渲染并报告被降级的内容（图片 / 原始 HTML）。预览的静默降级由此出声（技术方案 §24.5）：
 /// 用户粘贴了一张某不支持的语法时，看得到「少了一块」而不是以为渲染成功。
 /// `html` 与 [`render`] 的结果逐字节相同。
 pub fn render_reported(markdown: &str) -> Rendered {
-    // 表格扩展平时不开（开了就会输出 <table>），所以识别表格靠另开一遍带表格扩展的解析器，而不是正则。
-    let mut options = parser_options();
-    options.insert(Options::ENABLE_TABLES);
-    let mut found: Vec<Degradation> = Vec::new();
-    for event in Parser::new_ext(markdown, options) {
-        let degradation = match event {
-            Event::Start(Tag::Table(_)) => Some(Degradation::Table),
-            Event::Start(Tag::Image { .. }) => Some(Degradation::Image),
-            Event::Html(_) | Event::InlineHtml(_) => Some(Degradation::RawHtml),
-            _ => None,
-        };
-        if let Some(degradation) = degradation {
-            if !found.contains(&degradation) {
-                found.push(degradation);
-            }
-        }
+    render_inner(markdown)
+}
+
+fn render_inner(markdown: &str) -> Rendered {
+    let mut out = String::new();
+    let mut state = RenderState::default();
+    for event in Parser::new_ext(markdown, parser_options()) {
+        state.handle(event, &mut out);
     }
     Rendered {
-        html: render(markdown),
-        notices: found.iter().map(|d| d.notice().to_string()).collect(),
+        html: out,
+        notices: state
+            .notices
+            .iter()
+            .map(|notice| notice.to_string())
+            .collect(),
+    }
+}
+
+/// 正在渲染的表格：每一列的对齐方式（来自分隔行）、当前写到第几列、当前行是不是表头。
+#[derive(Debug, Clone)]
+struct TableState {
+    alignments: Vec<Alignment>,
+    column: usize,
+    head: bool,
+}
+
+impl TableState {
+    /// 当前单元格的对齐方式；行比表头长时多出来的单元格没有对齐信息。
+    fn alignment(&self) -> Alignment {
+        self.alignments
+            .get(self.column)
+            .copied()
+            .unwrap_or(Alignment::None)
     }
 }
 
@@ -89,16 +99,32 @@ struct RenderState {
     image_depth: usize,
     /// 每个已打开链接是否真的输出了 `<a>`（协议不在白名单时降级为纯文字）。
     link_open: Vec<bool>,
+    table: Option<TableState>,
+    /// 遇到过的降级说明（去重，按首次出现的顺序）。
+    notices: Vec<&'static str>,
 }
 
 impl RenderState {
+    /// 记录一次降级：同一类只记一次，顺序是它在原文中第一次出现的位置。
+    fn degrade(&mut self, degradation: Degradation) {
+        let notice = degradation.notice();
+        if !self.notices.contains(&notice) {
+            self.notices.push(notice);
+        }
+    }
+
     fn handle(&mut self, event: Event<'_>, out: &mut String) {
         if self.image_depth > 0 {
             self.handle_in_image(event, out);
             return;
         }
         match event {
-            Event::Start(tag) => self.start(tag, out),
+            Event::Start(tag) => {
+                if let Tag::Image { .. } = tag {
+                    self.degrade(Degradation::Image);
+                }
+                self.start(tag, out);
+            }
             Event::End(tag) => self.end(tag, out),
             Event::Text(text) => {
                 let _ = escape_html(&mut *out, &text);
@@ -109,7 +135,7 @@ impl RenderState {
                 out.push_str("</code>");
             }
             // 原始 HTML：整体丢弃，不输出、不转义显示。
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            Event::Html(_) | Event::InlineHtml(_) => self.degrade(Degradation::RawHtml),
             Event::SoftBreak => out.push('\n'),
             Event::HardBreak => {
                 out.push_str("<br>\n");
@@ -137,6 +163,8 @@ impl RenderState {
                 let _ = escape_html(out, &text);
             }
             Event::SoftBreak | Event::HardBreak => out.push(' '),
+            // 替代文字里的原始 HTML 同样被丢弃：照常出声。
+            Event::Html(_) | Event::InlineHtml(_) => self.degrade(Degradation::RawHtml),
             _ => {}
         }
     }
@@ -173,6 +201,52 @@ impl RenderState {
                 }
             }
             Tag::Image { .. } => self.image_depth += 1,
+            // 表格（GFM）：结构原样输出，单元格里的内容走上面的行内规则。
+            Tag::Table(alignments) => {
+                self.table = Some(TableState {
+                    alignments,
+                    column: 0,
+                    head: false,
+                });
+                out.push_str("<table>\n");
+            }
+            // pulldown-cmark 不为表头行单独发 TableRow：表头自己的 <tr> 在这里开、在 TableHead 结束时关。
+            // 万一表头里出现了 TableRow 事件，也不重复开 <tr>。
+            Tag::TableHead => {
+                if let Some(table) = self.table.as_mut() {
+                    table.head = true;
+                    table.column = 0;
+                }
+                out.push_str("<thead>\n<tr>");
+            }
+            Tag::TableRow => {
+                let head = self.table.as_ref().is_some_and(|table| table.head);
+                if let Some(table) = self.table.as_mut() {
+                    table.column = 0;
+                }
+                if !head {
+                    out.push_str("<tr>");
+                }
+            }
+            Tag::TableCell => {
+                let alignment = self
+                    .table
+                    .as_ref()
+                    .map(TableState::alignment)
+                    .unwrap_or(Alignment::None);
+                let head = self.table.as_ref().is_some_and(|table| table.head);
+                if let Some(table) = self.table.as_mut() {
+                    table.column += 1;
+                }
+                out.push_str(if head { "<th scope=\"col\"" } else { "<td" });
+                match alignment {
+                    Alignment::None => {}
+                    Alignment::Left => out.push_str(" class=\"md-a-left\""),
+                    Alignment::Center => out.push_str(" class=\"md-a-center\""),
+                    Alignment::Right => out.push_str(" class=\"md-a-right\""),
+                }
+                out.push('>');
+            }
             // 不在白名单的标签只忽略标记本身，内部文字仍按普通文本处理。
             _ => {}
         }
@@ -197,6 +271,26 @@ impl RenderState {
                 }
             }
             TagEnd::Image => self.image_depth = self.image_depth.saturating_sub(1),
+            TagEnd::TableCell => {
+                let head = self.table.as_ref().is_some_and(|table| table.head);
+                out.push_str(if head { "</th>" } else { "</td>" });
+            }
+            TagEnd::TableRow => {
+                let head = self.table.as_ref().is_some_and(|table| table.head);
+                if !head {
+                    out.push_str("</tr>\n");
+                }
+            }
+            TagEnd::TableHead => {
+                if let Some(table) = self.table.as_mut() {
+                    table.head = false;
+                }
+                out.push_str("</tr>\n</thead>\n<tbody>\n");
+            }
+            TagEnd::Table => {
+                self.table = None;
+                out.push_str("</tbody>\n</table>\n");
+            }
             _ => {}
         }
     }
@@ -228,7 +322,7 @@ fn is_allowed_url(url: &str) -> bool {
 fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     if head.eq_ignore_ascii_case(prefix) {
-        s.get(prefix.len()..)
+        Some(&s[prefix.len()..])
     } else {
         None
     }

@@ -1,38 +1,33 @@
 // render_reported：预览的降级说明（技术方案 §24.5）。html 必须与 render 逐字节相同。
+// 表格自 §26.4 起正常渲染，不再是降级内容。
 
 use chronote_markdown::{render, render_reported};
 
-const TABLE_NOTICE: &str = "表格在预览里按纯文本显示";
 const IMAGE_NOTICE: &str = "图片只显示替代文字";
 const HTML_NOTICE: &str = "原始 HTML 不会显示";
 
 #[test]
 fn supported_markdown_has_no_notices() {
-    let source = "# 标题\n\n段落有 **粗体**、*斜体*、`行内代码` 与 [链接](https://example.com)。\n\n> 引用\n\n- 列表\n- [x] 勾选\n\n```rust\nfn main() {}\n```\n";
+    let source = "# 标题\n\n段落有 **粗体**、*斜体*、`行内代码` 与 [链接](https://example.com)。\n\n> 引用\n\n- 列表\n- [x] 勾选\n\n```rust\nfn main() {}\n```\n\n| 列一 | 列二 |\n| --- | --- |\n| 1 | 2 |\n";
     let rendered = render_reported(source);
     assert!(rendered.notices.is_empty(), "{:?}", rendered.notices);
     assert_eq!(rendered.html, render(source));
 }
 
 #[test]
-fn tables_are_reported_in_first_seen_order() {
+fn tables_are_rendered_and_not_reported() {
     let source = "| 列一 | 列二 |\n| --- | --- |\n| a | b |\n";
     let rendered = render_reported(source);
-    assert_eq!(rendered.notices, vec![TABLE_NOTICE]);
-    // 表格没有变成 <table>，按纯文本输出。
-    assert!(!rendered.html.contains("<table"));
-    assert!(rendered.html.contains("列一"));
+    assert!(rendered.notices.is_empty(), "{:?}", rendered.notices);
+    assert!(rendered.html.contains("<table>"), "{}", rendered.html);
     assert_eq!(rendered.html, render(source));
 }
 
 #[test]
-fn images_raw_html_and_tables_are_each_reported_once() {
+fn images_and_raw_html_are_each_reported_once() {
     let source = "![示意图](https://example.com/a.png)\n\n<div onclick=\"x()\">原始 HTML</div>\n\n![另一张](b.png)\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n<span>行内 HTML</span>\n";
     let rendered = render_reported(source);
-    assert_eq!(
-        rendered.notices,
-        vec![IMAGE_NOTICE, HTML_NOTICE, TABLE_NOTICE]
-    );
+    assert_eq!(rendered.notices, vec![IMAGE_NOTICE, HTML_NOTICE]);
     assert_eq!(rendered.html, render(source));
     assert!(rendered.html.contains("示意图"));
     assert!(!rendered.html.contains("<img"));

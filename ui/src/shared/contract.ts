@@ -367,7 +367,7 @@ export interface UpdateStatus {
 /** 笔记预览的渲染结果（命令 note_preview）：受限 HTML + 原文里被降级的内容说明 */
 export interface NotePreview {
   html: string;
-  /** 可直接显示的中文说明（表格 / 图片 / 原始 HTML）；没有降级内容时为空 */
+  /** 可直接显示的中文说明（图片 / 原始 HTML）；没有降级内容时为空 */
   notices: string[];
 }
 
@@ -391,3 +391,37 @@ export interface DiagnosticsExported {
   /** 收集过程中遇到的、不影响导出的问题 */
   warnings: string[];
 }
+
+/** 单篇笔记导出为 Markdown（命令 note_export_markdown）的结果；Rust 侧在 export.rs */
+export interface NoteExported {
+  path: string;
+  /** 写出的字节数（UTF-8，含末尾换行） */
+  bytes: number;
+}
+
+/** 全部笔记导出为 Markdown（命令 notes_export_all）的结果；Rust 侧在 export.rs */
+export interface NotesExported {
+  dir: string;
+  /** 写出的文件名，按笔记创建时间升序 */
+  files: string[];
+}
+
+/** 快速捕获的设置与热键状态（命令 capture_settings_get / capture_settings_set 的返回）；Rust 侧在 capture.rs */
+export interface CaptureSettings {
+  /** 开关：关着时不注册热键，也不响应 */
+  enabled: boolean;
+  /** 热键文本（如 Ctrl+Shift+Space）；保存的是什么就返回什么（可能无效） */
+  hotkey: string;
+  /** 热键此刻的实际状态 */
+  status: CaptureHotkeyStatus;
+}
+
+/**
+ * 热键状态：`active` 已注册生效；`off` 开关关着；`invalid` 组合键无法解析；
+ * `taken` 无法注册（多半是被别的程序占用）。`reason` 是可直接展示的中文说明。
+ */
+export type CaptureHotkeyStatus =
+  | { state: "active" }
+  | { state: "off" }
+  | { state: "invalid"; reason: string }
+  | { state: "taken"; reason: string };

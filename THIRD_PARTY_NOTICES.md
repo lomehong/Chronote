@@ -15,7 +15,7 @@
 
 | Crate | 用途 | 许可证 |
 | --- | --- | --- |
-| tauri / tauri-build / tauri-plugin-* | 桌面应用壳、单实例、外链、文件对话框 | MIT OR Apache-2.0 |
+| tauri / tauri-build / tauri-plugin-* | 桌面应用壳、单实例、外链、文件对话框、在线升级、全局热键（快速捕获） | MIT OR Apache-2.0 |
 | serde / serde_json | 序列化与 IPC 契约 | MIT OR Apache-2.0 |
 | thiserror | 错误类型 | MIT OR Apache-2.0 |
 | chrono | 日期与时间 | MIT OR Apache-2.0 |

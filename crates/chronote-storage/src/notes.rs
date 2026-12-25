@@ -160,6 +160,16 @@ pub struct NoteSaveOutcome {
     pub changed: bool,
 }
 
+/// 导出 Markdown 用的一篇笔记来源（技术方案 §26.3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteExportSource {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    /// 创建时间（UTC，RFC 3339）；「导出全部」的文件名日期取自它
+    pub created_at: String,
+}
+
 impl Db {
     /// 新建笔记：一行 INSERT。校验失败不创建对象。
     pub fn create_note(
@@ -427,6 +437,28 @@ impl Db {
             "SELECT {NOTE_SUMMARY_COLS} FROM notes ORDER BY updated_at DESC, id DESC"
         ))?;
         let mapped = stmt.query_map([], summary_from_row)?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// 导出 Markdown 用的笔记全文（技术方案 §26.3）：未在回收站的笔记，按创建时间升序、同一时间按 id。
+    /// 一次读出全部，之后导出不再持有数据库；不含历史版本与关联，也不改动任何行。
+    pub fn notes_export_source(&self) -> Result<Vec<NoteExportSource>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, body, created_at FROM notes \
+             WHERE deleted_at IS NULL ORDER BY created_at, id",
+        )?;
+        let mapped = stmt.query_map([], |row| {
+            Ok(NoteExportSource {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                body: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
         let mut out = Vec::new();
         for row in mapped {
             out.push(row?);

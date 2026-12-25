@@ -220,3 +220,70 @@ fn note_excerpt_cache_updates_on_save_and_clears_on_restore() {
         "新正文"
     );
 }
+
+#[test]
+fn notes_export_source_lists_live_notes_oldest_first_and_is_read_only() {
+    let mut t = TestDb::new();
+    let first = t.db.create_note("第一篇", "正文一", NOW).unwrap();
+    let second = t.db.create_note("第二篇", "正文二", LATER).unwrap();
+    let trashed = t.db.create_note("回收站里的", "不应导出", LATER2).unwrap();
+    t.db.trash_note(&trashed.id, LATER2).unwrap();
+    // 导出读的是全文，按创建时间排；后来改过的笔记仍按创建时间就位。
+    t.db.update_note(&first.id, "第一篇（改）", "正文一改", LATER2)
+        .unwrap();
+
+    let source = t.db.notes_export_source().unwrap();
+    assert_eq!(
+        source.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        vec![first.id.as_str(), second.id.as_str()],
+        "未在回收站的笔记，按创建时间升序"
+    );
+    assert_eq!(source[0].title, "第一篇（改）");
+    assert_eq!(source[0].body, "正文一改");
+    assert_eq!(source[0].created_at, NOW);
+    assert_eq!(source[1].body, "正文二");
+    assert_eq!(source[1].created_at, LATER);
+
+    // 只读：不改任何行（更新时间原样）。
+    let stamps = |t: &TestDb| -> Vec<String> {
+        t.db.list_notes()
+            .unwrap()
+            .into_iter()
+            .map(|note| note.updated_at)
+            .collect()
+    };
+    let before = stamps(&t);
+    t.db.notes_export_source().unwrap();
+    assert_eq!(stamps(&t), before);
+}
+
+#[test]
+fn write_text_atomic_appends_one_newline_and_replaces_an_existing_file() {
+    let t = TestDb::new();
+    let dir = t.tmp.dir();
+    let target = dir.join("笔记.md");
+    crate::write_text_atomic(&target, "# 标题\n\n正文", "导出的笔记").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "# 标题\n\n正文\n",
+        "末尾恰好一个换行"
+    );
+    // 目标已存在：整体替换（保存对话框里用户已确认覆盖）。
+    crate::write_text_atomic(&target, "新内容", "导出的笔记").unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "新内容\n");
+    // 目录里不留临时文件。
+    let leftovers: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // 父目录不存在：如实报错，不是静默成功。
+    let missing = dir.join("没有这个目录").join("x.md");
+    let error = crate::write_text_atomic(&missing, "x", "导出的笔记").unwrap_err();
+    assert!(
+        matches!(error, StorageError::Database(ref message) if message.contains("导出的笔记")),
+        "{error:?}"
+    );
+}

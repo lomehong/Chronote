@@ -102,6 +102,8 @@
 .nav-item[data-value="updates"] .nav-tile { --tile-hi: var(--tile-update-hi); --tile: var(--tile-update); --tile-ink: var(--tile-update-ink); }
 .nav-item[data-page="settings"] .nav-tile,
 .nav-item[data-action="open-settings"] .nav-tile { --tile-hi: var(--tile-settings-hi); --tile: var(--tile-settings); --tile-ink: var(--tile-settings-ink); }
+/* 侧栏底部的命令面板入口（技术方案 §26.1）：取系统蓝 */
+.nav-item[data-action="palette"] .nav-tile { --tile-hi: var(--tile-tasks-hi); --tile: var(--tile-tasks); --tile-ink: var(--tile-tasks-ink); }
 /* 设置窗口四节（S6 起使用） */
 .nav-item[data-value="data"] .nav-tile { --tile-hi: var(--tile-tasks-hi); --tile: var(--tile-tasks); --tile-ink: var(--tile-tasks-ink); }
 .nav-item[data-value="trash"] .nav-tile { --tile-hi: var(--tile-today-hi); --tile: var(--tile-today); --tile-ink: var(--tile-today-ink); }
@@ -251,7 +253,7 @@
 @container (max-width: 879px) {
   .app { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
   .titlebar { padding: var(--sp-3) 0 0; justify-content: center; align-items: center; }
-  .brand-copy, .nav-label, .nav-count, .nav-group, .nav-note { display: none; }
+  .brand-copy, .nav-label, .nav-count, .nav-group, .nav-note, .nav-key-wide { display: none; }
   .nav-list { padding: var(--sp-2) var(--sp-2) 0; align-items: center; }
   .nav-item { justify-content: center; width: var(--sp-10); height: var(--row-task); padding: 0; }
   .nav-foot { padding: var(--sp-2); }
@@ -321,3 +323,5 @@
   border-radius: 5px;
   box-shadow: inset 0 0 0 .5px var(--rim);
 }
+/* 组合键的键帽提示（命令面板的 Ctrl K）；窄窗口侧栏折叠时隐藏（上面的媒体查询），只留图标 */
+.nav-key-wide { min-width: 0; padding: 0 5px; font-weight: 500; white-space: nowrap; }

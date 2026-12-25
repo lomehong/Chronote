@@ -536,11 +536,22 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
 }
 
 /// 写入临时文件 → flush + sync → 改名到目标文件；失败清理临时文件（技术方案 7.2 步骤 3～4）。
-fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageError> {
+/// 备份、本地快照（经备份写出）与 Markdown 导出共用（技术方案 §26.3）；内容末尾补一个换行。
+pub fn write_text_atomic(target: &Path, text: &str, what: &str) -> Result<(), StorageError> {
+    write_text_atomic_inner(target, text, what, None)
+}
+
+/// 带故障注入点的写出：只有备份的测试用（`FaultPoint::BackupAfterTemp`）。
+fn write_text_atomic_inner(
+    target: &Path,
+    text: &str,
+    what: &str,
+    fault: Option<fault::FaultPoint>,
+) -> Result<(), StorageError> {
     let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| StorageError::Database("备份路径无效".to_string()))?;
+        .ok_or_else(|| StorageError::Database(format!("{what}路径无效")))?;
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -553,22 +564,22 @@ fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageEr
     let temp_path = parent.join(format!(".{file_name}.{}-{nonce}.tmp", std::process::id()));
 
     let attempt = (|| -> Result<(), StorageError> {
-        let json = serde_json::to_string_pretty(file)
-            .map_err(|e| StorageError::Database(format!("无法生成备份内容：{e}")))?;
         let mut out = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp_path)
-            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
-        out.write_all(json.as_bytes())
+            .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
+        out.write_all(text.as_bytes())
             .and_then(|_| out.write_all(b"\n"))
-            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+            .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
         out.flush()
-            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+            .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
         out.sync_all()
-            .map_err(|e| StorageError::Database(format!("无法写入备份文件：{e}")))?;
+            .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
         drop(out);
-        fault::fail_point(fault::FaultPoint::BackupAfterTemp)?;
+        if let Some(point) = fault {
+            fault::fail_point(point)?;
+        }
 
         // Windows 的 rename 不覆盖已存在的目标：保存对话框已确认覆盖时，先移除旧文件再改名。
         match std::fs::rename(&temp_path, target) {
@@ -576,13 +587,13 @@ fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageEr
             Err(first) => {
                 if target.exists() {
                     std::fs::remove_file(target).map_err(|e| {
-                        StorageError::Database(format!("无法替换目标备份文件：{e}（{first}）"))
+                        StorageError::Database(format!("无法替换目标{what}文件：{e}（{first}）"))
                     })?;
                     std::fs::rename(&temp_path, target)
-                        .map_err(|e| StorageError::Database(format!("无法完成备份文件写入：{e}")))
+                        .map_err(|e| StorageError::Database(format!("无法完成{what}文件写入：{e}")))
                 } else {
                     Err(StorageError::Database(format!(
-                        "无法完成备份文件写入：{first}"
+                        "无法完成{what}文件写入：{first}"
                     )))
                 }
             }
@@ -593,6 +604,17 @@ fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageEr
         let _ = std::fs::remove_file(&temp_path);
     }
     attempt
+}
+
+fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageError> {
+    let json = serde_json::to_string_pretty(file)
+        .map_err(|e| StorageError::Database(format!("无法生成备份内容：{e}")))?;
+    write_text_atomic_inner(
+        target,
+        &json,
+        "备份",
+        Some(fault::FaultPoint::BackupAfterTemp),
+    )
 }
 
 fn insert_task_full(conn: &Connection, task: &Task) -> Result<(), StorageError> {

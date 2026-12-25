@@ -220,7 +220,7 @@ fn tasks_workspace() -> Workspace {
     );
     with_desc.description = "描述里才有 rust 这个词".to_string();
     let mut unsched = mk_open("o_unscheduled", "未安排的事", None, C_1220_0800);
-    unsched.description = "rust".to_string(); // 描述不参与搜索（4.3 只匹配标题）
+    unsched.description = "rust".to_string(); // 描述也参与搜索（§26.5）
     ws(
         vec![
             mk_open("o_today", "今天的任务", Some(nd(2026, 12, 20)), C_1219_0900),
@@ -230,12 +230,7 @@ fn tasks_workspace() -> Workspace {
                 Some(nd(2026, 12, 21)),
                 C_1218_1000,
             ),
-            mk_open(
-                "o_desc",
-                "标题里没有关键字",
-                Some(nd(2026, 12, 22)),
-                C_1220_0800,
-            ),
+            with_desc,
             unsched,
             mk_done("d_late", "晚完成", None, C_1218_1000, DONE_1220_0930),
             mk_done(
@@ -332,7 +327,7 @@ fn tasks_unscheduled_and_search_intersect() {
     assert!(all_ids.contains(&"d_late"));
     assert_eq!(all_ids.len(), 2);
 
-    // 搜索：标题包含关键字，ASCII 不区分大小写；首尾空白归一
+    // 搜索：标题或描述包含关键字（技术方案 §26.5），ASCII 不区分大小写；首尾空白归一
     let search = view_tasks(
         &w,
         &TaskQuery {
@@ -340,18 +335,29 @@ fn tasks_unscheduled_and_search_intersect() {
             ..TaskQuery::default()
         },
     );
+    let mut ids = row_ids(&search.rows);
+    ids.sort_unstable();
     assert_eq!(
-        row_ids(&search.rows),
-        vec!["o_named"],
-        "只匹配标题，描述不参与"
+        ids,
+        vec!["o_desc", "o_named", "o_unscheduled"],
+        "标题命中（o_named）与描述命中（o_desc、o_unscheduled）都算"
     );
     assert_eq!(
         (search.open_count, search.done_count),
         (4, 2),
         "搜索不改变计数"
     );
+    // 只出现在描述里的词也能搜到
+    let only_desc = view_tasks(
+        &w,
+        &TaskQuery {
+            search: "描述里".to_string(),
+            ..TaskQuery::default()
+        },
+    );
+    assert_eq!(row_ids(&only_desc.rows), vec!["o_desc"], "描述里的词");
 
-    // 三个条件取交集：未安排 ∩ 搜索 rust → 空（o_unscheduled 只有描述含 rust）
+    // 三个条件取交集：未安排 ∩ 搜索 rust → 只剩 o_unscheduled（它的命中来自描述）
     let both = view_tasks(
         &w,
         &TaskQuery {
@@ -360,7 +366,7 @@ fn tasks_unscheduled_and_search_intersect() {
             ..TaskQuery::default()
         },
     );
-    assert!(both.rows.is_empty());
+    assert_eq!(row_ids(&both.rows), vec!["o_unscheduled"]);
 
     // 已完成 ∩ 搜索 rust → 空
     let done_search = view_tasks(
