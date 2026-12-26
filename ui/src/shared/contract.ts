@@ -311,8 +311,29 @@ export interface AgentSettings {
   web_enabled: boolean;
   /** 本机浏览器操作工具（S13，默认开启） */
   browser_enabled: boolean;
+  /** 自定义模型的上下文窗口（tokens，第四批 §27）；null = 未设置（长对话不自动压缩） */
+  context_window: number | null;
+  /** 常用模型预设（第四批 §27）：点一下填 Base URL 与示例模型名；URL 由壳侧下发 */
+  presets: AgentPreset[];
   /** 检测到的本机浏览器名称（Microsoft Edge / Google Chrome）；未检测到为 null */
   browser_available: string | null;
+}
+
+/** 常用模型预设（第四批 §27） */
+export interface AgentPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+}
+
+/** 工具行的执行明细（第四批 §27）：完整参数与结果，随会话持久化，历史回合也能展开 */
+export interface AgentToolDetail {
+  name: string;
+  args: unknown;
+  /** 结果文本（成功为 JSON 紧凑串，失败为错误信息），截到 8 KiB */
+  result: string;
+  ok: boolean;
 }
 
 /** 内置助手对话里的一条展示消息 */
@@ -322,6 +343,7 @@ export interface AgentDisplayMessage {
   role: "user" | "assistant" | "tool" | "error";
   text: string;
   tool_name?: string | null;
+  detail?: AgentToolDetail | null;
   created_at: string;
 }
 
@@ -336,12 +358,27 @@ export interface AgentConfirmation {
   created_at: string;
 }
 
+/** 助手会话列表的摘要（第四批 §27，不含消息） */
+export interface AgentSessionSummary {
+  id: string;
+  /** 本会话第一条用户消息的前 20 个字符 */
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
 /** 助手页状态 */
 export interface AgentUiState {
   configured: boolean;
   provider: string;
   model: string;
   messages: AgentDisplayMessage[];
+  /** 展示记录被裁剪过：较早的消息不再显示（第四批 §27） */
+  display_truncated: boolean;
+  /** 全部会话（第四批 §27），按创建时间升序 */
+  sessions: AgentSessionSummary[];
+  active_session: string;
   pending: AgentConfirmation[];
 }
 

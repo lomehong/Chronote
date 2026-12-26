@@ -1525,3 +1525,55 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 - **UI 性能冒烟**（`scripts/perf-ui-smoke.mjs`，本地 release 构建）：连跑两遍全部预算达标（切到笔记页 47–94 ms、打开 10 万字笔记 76–92 ms、10 万字输入到绘制 46–50 ms、搜索含防抖 257–271 ms、历史列表 10–12 ms、完整预览 94–98 ms）。这个脚本自 v0.2.4 起就跑不通（它等的是编辑框里出现正文，而 v0.2.4 起打开笔记默认停在预览），本批顺手修好：「打开」量到正文呈现为止，输入类指标先切到编辑模式并单独记「预览 → 编辑」一项（不设预算）；写完种子后关掉临时库里的快速捕获，测量期间不占全局热键。
 - **真机走查**：本批 58 / 58；回归——第一批 14 / 14（表格相关的断言已更新）、托盘菜单 23 / 23、第二批 48 / 48、浏览器清扫 14 / 14、在线升级退出收尾 20 / 20。细节、截图与两处需要替身进程的前提见 `docs/reports/efficiency-2026-12-25.md`。
 - **未验**（要真人或在发布件上做）：真实热键按键后的焦点与输入法 / 其它软件的冲突；「被占用」状态的真实触发；真实的窗口失焦；多显示器与不同缩放比例；Windows 10 上的观感；退出收尾里的热键注销；已安装版本上的以上各项。发布检查单第 3 节已加对应的条目。
+
+## 27. 第四批「助手真正可用 + 对话交互完善」（2026-12-26，所有者批准）
+
+原始六件 + 并入八件交互完善项，范围与所有者的批准记录见验收文档开头。产品文档不动（助手本就是所有者批准的扩展）。
+
+### 27.1 rig 0.47.2
+
+五个直接依赖（rig-ecs / rig-harness / rig-basics / rig-memory / rig-core）与其余 9 个传递 rig crate 锁 `=0.47.2`（根 `Cargo.toml` 精确锁版）；bevy 0.20.1 不动。0.48 仍是 rc 不跟。
+
+### 27.2 国产模型预设与本地模型代理
+
+- 设置 → 助手「常用预设」chips（DeepSeek / Kimi / 智谱 GLM / Ollama 本地）。**清单由壳侧下发**（`agent.rs` 的 `agent_presets()`，进 `AgentSettingsView.presets`）：`ui/src` 不得出现 URL 字面量（结构守卫第 4 条），所以预设表不能放前端常量。四个端点已对照官方文档核实。
+- **代理核实结论（静态）**：rig-reqwest 0.47.2 自带 `reqwest/system-proxy`——模型客户端一定读 Windows 系统代理；回环绕过跟注册表 `ProxyOverride` 走（hyper-util 把 `127.*` 通配转成 CIDR）。`NO_PROXY` 环境变量只影响 `from_env` 路径，对 system matcher 无效，**不存在子进程 env 修复**。所有者机器的绕过名单含回环，Ollama 不受影响；真机复核在联调门。
+
+### 27.3 上下文窗口与压缩
+
+`meta.agent_context_window`（留空 = 未设置）→ 壳校验（1024–2,000,000，两端同口径：越界按未设置处理，不让手改数据挡启动）→ 子进程 env `CHRONOTE_AGENT_CONTEXT_WINDOW` → `AgentConfig.context_window` → `build_models` 里 `spec.with_context_window(n)`。只在插入自定义 spec 或目录模型缺该字段时生效，不覆盖官方目录值。压缩本体是 harness 的 CompactionPlugin（S11 起挂着），此前没有 context_window 时对自定义模型不会触发——这就是「压缩时机悬空」的根因；真实触发验证在联调门（设小窗口 + 长对话看日志）。
+
+### 27.4 停止回合（本批最重要的 rig 发现）
+
+- 通道：`bridge.rs` `POST /cancel`（幂等置位 `HttpShared.cancel`）→ runtime 的 `check_cancel`（Update、AgentLoop 前）消费标志并触发 rig 的 `StopTurn::new(agent)`。壳侧 `agent_stop` IPC；前端 busy 时发送按钮变「停止」。
+- **rig 语义（实测确认）**：流式模型请求进行中收到 StopTurn，rig 把回合实体**直接 despawn**——`TurnOutcome` / `Settled` 都不会写，`(&TurnOutcome, &ForAgent), Added<Settled>` 的收尾查询永远匹配不到（正常 Answered / Failed 路径不受影响）。rig 的官方「回合已移除」信号是 **`StopReached`**（`reach_once_gone` 在 ActiveTurn 移除时发出）。因此：
+  - 助手进程加 `StopObserved` 资源 + `On<StopReached>` 观察者置位；`finalize_turn` 在 Settled 查询为空且 `StopObserved` 置位时按 `TurnEnd::Stopped` 收尾（补「本次回复已停止。」错误条目并回传），收尾后清标志。
+  - 部分文字与被砍的工具结果由 rig 的 `stop()` 在移除回合**之前**写进对话（`AssistantMessage::aborted` + stopped 结果），`scan_conversation` 照常收集——已流出的文字保留。
+- 诊断时的弯路记一笔：`StopReached` / `StopTurn` 的事件字段是私有的，观察者只能「看到了」不能读内容；单助手进程不需要区分。
+- **耗时显示**：前端 busy 期间思考行每秒走一格「（Ns）」。
+
+### 27.5 重新生成本回合
+
+`/say` 加 `regenerate` 标志。助手进程在投递前把 rig 会话截到最后一条用户消息之前：`Conversation` **整体替换**（`insert` 新组件，不先 remove）——rig 把「组件插在另一个之上」记为 `Change::Reset`，日志折叠后等于截断后的历史；先 remove 再 insert 会被当成全新会话，旧历史截不掉。壳侧 `agent_regenerate`：展示记录删掉最后一轮（**含用户消息**），跑完把用户消息与新一轮条目补回（run_turn 里 regenerate 与普通发送一样 push 用户条目——调用方删的是含用户消息的整轮）；本回合没跑成时把删掉的条目放回原会话。
+
+### 27.6 呈现与交互
+
+- **Markdown 渲染**：提示词规则 9 改为受限 Markdown（粗体 / 列表 / 行内代码与代码块 / http(s) 链接 / 表格；不插图片与原始 HTML）。前端 `ui/src/agent/MarkdownBubble.tsx` 复用 `note_preview` IPC（同一份 chronote-markdown 白名单），流式期间每次文本变化安排一次渲染（100ms 后、在途跳过）——最多 ~10 次/秒，流停后 ~100ms 收敛；等待期间按纯文本显示避免空白闪烁。读剪贴板在 WebView2 会挂权限——复制按钮只写不读，成功状态用按钮变对勾表达。
+- **工具行明细**：完整参数与结果只在壳网关 `POST /tool` 处存在。网关记进 `AppState.agent_tool_log`（`ToolTrace { name, args, result≤8KiB, ok }`，上限 50 条/回合），`send_message` 返回时按顺序拼到工具条目 `detail`（serde default，旧会话 JSON 兼容；随会话持久化 → 历史回合可展开），并广播 `agent-tool-detail` 事件供实时行按下标配对。
+- **接近上限**：草稿 > 7000 字显示计数（前端字数，后端 8000 拒绝不变）；`AgentUiState.display_truncated` 来自 `trim_display`（裁剪过即 true），会话 JSON 里持久化。
+- **对话导出**：`agent_export_conversation(path)` 序列化当前会话展示记录为 Markdown，`write_text_atomic` 原子写；覆盖与否由保存对话框决定。
+- **多会话**：
+  - 存储：`meta.agent_sessions` = `{active, sessions:[{id,title,created_at,updated_at,display,display_truncated}]}`；旧键 `agent_session` 首次读到时迁移为一个会话并清空旧键。标题 = 本会话第一条用户消息前 20 字。
+  - rig 侧：**每个会话一个子目录** `<dataDir>/agent/sessions/<id>/`（`CHRONOTE_AGENT_SESSION_ID`，非文件名安全字符按 `default`）。进程记住绑定的会话，`ensure_started` 发现不一致自动重启；切回原会话时进程可直接复用。
+  - **设置变化不再自动清会话**（第四批定稿）：`restart_on_settings_changed` 去掉清会话分支——换模型 / Base URL / 提供方都保留，工具清单漂移由能力变化提示（§22.2）兜底；清空对话只清当前会话（展示记录 + rig 子目录）。
+  - 新命令：`agent_session_new` / `agent_session_switch` / `agent_session_delete`（删除当前会话指针移到第一个剩余会话并停进程；工具清单记录 tools-seen.txt 保持全局）。
+
+### 27.7 工作区概览与场景入口
+
+- `workspace_overview`（第 34 个工具，只读）：口径在 `chronote-core::views::overview::workspace_overview(snapshot, clock)`（单次扫描，性能约束 §21）；返回今日待办 / 待续 / 已完成数、未来三天安排数、无日期任务数、最近七天完成数、笔记总数与最近 5 篇、回收站条数。提示词规则 1 更新。
+- 场景入口（今日简报 / 周回顾草稿）纯前端：点击填预制提示词（不自动发送）；产出不自动落库。
+
+### 27.8 走查与未验
+
+- 走查 26 / 26、回归七项（两项依赖所有者实例的前置不满足，未跑）；细节见 `docs/reports/assistant-usability-2026-12-26.md`。
+- **未验**：真实模型端点联调门（所有者亲手，清单在验收记录 §6——不过门不发版）；压缩真实触发；引用笔记任务（所有者批准范围内，实现遗漏，待所有者决定补做或挪批）；已安装版观感。

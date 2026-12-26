@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::IpcError;
 use crate::mcp;
-use crate::state::{AppState, ConfirmationInfo};
+use crate::state::{AppState, ConfirmationInfo, ToolTrace};
 use crate::tools::{self, db_meta_get, db_meta_set, list_pending_confirmations, tool_defs};
 
 const META_PROVIDER: &str = "agent_provider";
@@ -22,10 +22,33 @@ const META_BASE_URL: &str = "agent_base_url";
 const META_MODEL: &str = "agent_model";
 const META_API_KEY: &str = "agent_api_key";
 const META_SESSION: &str = "agent_session";
+/// 多会话存储（第四批 §27）：`{active, sessions: [...]}`；旧键 META_SESSION 只用于迁移。
+const META_SESSIONS: &str = "agent_sessions";
+/// 自定义模型的上下文窗口（tokens，第四批 §27）：设置后 rig 侧长对话自动压缩才有时机。
+const META_CONTEXT_WINDOW: &str = "agent_context_window";
 pub const META_WEB_ENABLED: &str = "agent_web_enabled";
 pub const META_BROWSER_ENABLED: &str = "agent_browser_enabled";
 const MAX_MESSAGE_CHARS: usize = 8000;
 const MAX_DISPLAY_MESSAGES: usize = 200;
+/// 上下文窗口的合法范围：低于 1024 没有意义，超过 200 万超出常见端点。
+const CONTEXT_WINDOW_MIN: u32 = 1024;
+const CONTEXT_WINDOW_MAX: u32 = 2_000_000;
+
+pub(crate) fn parse_context_window(raw: &str) -> Result<Option<u32>, IpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value: u32 = trimmed
+        .parse()
+        .map_err(|_| validation_err("上下文窗口需为整数（tokens）"))?;
+    if !(CONTEXT_WINDOW_MIN..=CONTEXT_WINDOW_MAX).contains(&value) {
+        return Err(validation_err(
+            "上下文窗口需在 1024 - 2,000,000 tokens 之间",
+        ));
+    }
+    Ok(Some(value))
+}
 
 fn default_base_url(provider: &str) -> &'static str {
     match provider {
@@ -84,6 +107,8 @@ pub(crate) struct ProviderSettings {
     pub(crate) base_url: String,
     pub(crate) model: String,
     pub(crate) api_key: String,
+    /// 自定义模型的上下文窗口（tokens）；None = 未设置（长对话不自动压缩）。
+    pub(crate) context_window: Option<u32>,
 }
 
 impl ProviderSettings {
@@ -105,12 +130,55 @@ pub(crate) fn load_provider_settings(state: &AppState) -> Result<ProviderSetting
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default_model(&provider).to_string());
     let api_key = db_meta_get(state, META_API_KEY)?.unwrap_or_default();
+    // 存进 meta 前已经过校验；这里读出越界或非数字的值按「未设置」处理，不让手改的数据挡住启动。
+    let context_window = db_meta_get(state, META_CONTEXT_WINDOW)?
+        .and_then(|raw| parse_context_window(&raw).ok())
+        .flatten();
     Ok(ProviderSettings {
         provider,
         base_url,
         model,
         api_key,
+        context_window,
     })
+}
+
+/// 常用模型预设（第四批 §27）：都是 OpenAI 兼容端点；URL 放在壳侧（ui/src 不出现 URL 字面量）。
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentPreset {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+pub fn agent_presets() -> Vec<AgentPreset> {
+    vec![
+        AgentPreset {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            model: "deepseek-chat".to_string(),
+        },
+        AgentPreset {
+            id: "kimi".to_string(),
+            name: "Kimi".to_string(),
+            base_url: "https://api.moonshot.cn/v1".to_string(),
+            model: "kimi-k3.1-pro".to_string(),
+        },
+        AgentPreset {
+            id: "zhipu".to_string(),
+            name: "智谱 GLM".to_string(),
+            base_url: "https://open.bigmodel.cn/api/paas/v4".to_string(),
+            model: "glm-4.6".to_string(),
+        },
+        AgentPreset {
+            id: "ollama".to_string(),
+            name: "Ollama 本地".to_string(),
+            base_url: "http://127.0.0.1:11434/v1".to_string(),
+            model: String::new(),
+        },
+    ]
 }
 
 /// 返回给设置窗口的视图：API Key 只给是否已保存与尾号提示，绝不返回明文。
@@ -133,6 +201,10 @@ pub struct AgentSettingsView {
     pub bridge_command: String,
     pub web_enabled: bool,
     pub browser_enabled: bool,
+    /// 自定义模型的上下文窗口（tokens）；None = 未设置。
+    pub context_window: Option<u32>,
+    /// 常用模型预设（第四批 §27）：点一下填 Base URL 与示例模型名。
+    pub presets: Vec<AgentPreset>,
     /// 检测到的本机浏览器名称（Microsoft Edge / Google Chrome）；未找到为 null
     pub browser_available: Option<String>,
 }
@@ -184,6 +256,8 @@ fn build_settings_view(state: &AppState) -> Result<AgentSettingsView, IpcError> 
         bridge_command,
         web_enabled,
         browser_enabled,
+        context_window: settings.context_window,
+        presets: agent_presets(),
         browser_available,
     })
 }
@@ -196,17 +270,43 @@ pub struct DisplayMessage {
     pub text: String,
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// 工具行的执行明细（第四批 §27）：完整参数与结果，随会话持久化，历史回合也能展开。
+    #[serde(default)]
+    pub detail: Option<ToolTrace>,
     pub created_at: String,
 }
 
+/// 一个助手会话的展示记录（第四批 §27 多会话）：id 也是 rig 会话子目录名。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredConversation {
+    pub id: String,
+    /// 列表里显示的名字：本会话第一条用户消息的前 20 个字符。
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub display: Vec<DisplayMessage>,
+    /// 展示记录是否被裁剪过（超过 200 条的旧消息不再显示）。
+    #[serde(default)]
+    pub display_truncated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct StoredSession {
+struct StoredSessions {
     #[serde(default)]
-    provider: String,
+    active: String,
     #[serde(default)]
-    conversation: Vec<Value>,
-    #[serde(default)]
-    display: Vec<DisplayMessage>,
+    sessions: Vec<StoredConversation>,
+}
+
+/// 会话列表的界面摘要（不含消息）。
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub message_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -215,63 +315,153 @@ pub struct AgentUiState {
     pub provider: String,
     pub model: String,
     pub messages: Vec<DisplayMessage>,
+    /// 展示记录被裁剪过（较早的消息不再显示）。
+    pub display_truncated: bool,
+    /// 全部会话（第四批 §27），按创建时间升序。
+    pub sessions: Vec<AgentSessionSummary>,
+    pub active_session: String,
     pub pending: Vec<ConfirmationInfo>,
 }
 
-fn load_session(state: &AppState, provider: &str) -> Result<StoredSession, IpcError> {
-    let raw = db_meta_get(state, META_SESSION)?.unwrap_or_default();
-    if raw.trim().is_empty() {
-        return Ok(StoredSession {
-            provider: provider.to_string(),
-            ..StoredSession::default()
-        });
+/// 旧版单会话（meta.agent_session，v0.2.x 的存储形态）：只用于迁移到多会话存储。
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+struct LegacySession {
+    #[serde(default)]
+    display: Vec<DisplayMessage>,
+    #[serde(default)]
+    display_truncated: bool,
+}
+
+fn conversation_title(display: &[DisplayMessage]) -> String {
+    let first_user = display
+        .iter()
+        .find(|message| message.role == "user")
+        .map(|message| message.text.clone())
+        .unwrap_or_default();
+    let title: String = first_user.chars().take(20).collect();
+    if title.is_empty() {
+        "新对话".to_string()
+    } else {
+        title
     }
-    match serde_json::from_str::<StoredSession>(&raw) {
-        Ok(mut session) if session.provider == provider => {
-            session.provider = provider.to_string();
-            Ok(session)
+}
+
+fn load_sessions(state: &AppState) -> Result<StoredSessions, IpcError> {
+    let raw = db_meta_get(state, META_SESSIONS)?.unwrap_or_default();
+    if !raw.trim().is_empty() {
+        if let Ok(sessions) = serde_json::from_str::<StoredSessions>(&raw) {
+            return Ok(sessions);
         }
-        _ => Ok(StoredSession {
-            provider: provider.to_string(),
-            ..StoredSession::default()
-        }),
     }
+    // 旧版单会话（meta.agent_session）迁移为一个会话；迁走后旧键清空。
+    let old = db_meta_get(state, META_SESSION)?.unwrap_or_default();
+    if let Ok(old_session) = serde_json::from_str::<LegacySession>(&old) {
+        if !old_session.display.is_empty() {
+            let id = new_id();
+            let now = SystemClock.stamp();
+            let sessions = StoredSessions {
+                active: id.clone(),
+                sessions: vec![StoredConversation {
+                    id,
+                    title: conversation_title(&old_session.display),
+                    created_at: now.clone(),
+                    updated_at: now,
+                    display: old_session.display,
+                    display_truncated: old_session.display_truncated,
+                }],
+            };
+            save_sessions(state, &sessions)?;
+            db_meta_set(state, META_SESSION, "")?;
+            return Ok(sessions);
+        }
+    }
+    Ok(StoredSessions::default())
 }
 
-fn save_session(state: &AppState, session: &StoredSession) -> Result<(), IpcError> {
+fn save_sessions(state: &AppState, sessions: &StoredSessions) -> Result<(), IpcError> {
     let text =
-        serde_json::to_string(session).map_err(|e| agent_err(format!("保存会话失败：{e}")))?;
-    db_meta_set(state, META_SESSION, &text)
+        serde_json::to_string(sessions).map_err(|e| agent_err(format!("保存会话失败：{e}")))?;
+    db_meta_set(state, META_SESSIONS, &text)
 }
 
-fn trim_display(session: &mut StoredSession) {
+/// 取当前会话的下标；列表为空或指针失效时新建一个空会话并设为当前（只在要写的时候调用）。
+fn ensure_active(sessions: &mut StoredSessions) -> usize {
+    if let Some(index) = sessions
+        .sessions
+        .iter()
+        .position(|session| session.id == sessions.active)
+    {
+        return index;
+    }
+    let id = new_id();
+    let now = SystemClock.stamp();
+    sessions.sessions.push(StoredConversation {
+        id: id.clone(),
+        title: "新对话".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        display: Vec::new(),
+        display_truncated: false,
+    });
+    sessions.active = id;
+    sessions.sessions.len() - 1
+}
+
+fn trim_display(session: &mut StoredConversation) {
     if session.display.len() > MAX_DISPLAY_MESSAGES {
         let excess = session.display.len() - MAX_DISPLAY_MESSAGES;
         session.display.drain(0..excess);
+        session.display_truncated = true;
     }
 }
 
-fn push_display(session: &mut StoredSession, role: &str, text: String, tool_name: Option<String>) {
+fn push_display(
+    session: &mut StoredConversation,
+    role: &str,
+    text: String,
+    tool_name: Option<String>,
+    detail: Option<ToolTrace>,
+) {
     session.display.push(DisplayMessage {
         id: new_id(),
         role: role.to_string(),
         text,
         tool_name,
+        detail,
         created_at: SystemClock.stamp(),
     });
+    session.updated_at = SystemClock.stamp();
+    session.title = conversation_title(&session.display);
     trim_display(session);
 }
 
 fn ui_state(
     state: &AppState,
     settings: &ProviderSettings,
-    session: &StoredSession,
+    sessions: &StoredSessions,
 ) -> AgentUiState {
+    let active = sessions
+        .sessions
+        .iter()
+        .find(|session| session.id == sessions.active);
     AgentUiState {
         configured: settings.configured(),
         provider: settings.provider.clone(),
         model: settings.model.clone(),
-        messages: session.display.clone(),
+        messages: active.map(|s| s.display.clone()).unwrap_or_default(),
+        display_truncated: active.map(|s| s.display_truncated).unwrap_or(false),
+        sessions: sessions
+            .sessions
+            .iter()
+            .map(|session| AgentSessionSummary {
+                id: session.id.clone(),
+                title: session.title.clone(),
+                created_at: session.created_at.clone(),
+                updated_at: session.updated_at.clone(),
+                message_count: session.display.len(),
+            })
+            .collect(),
+        active_session: sessions.active.clone(),
         pending: list_pending_confirmations(state),
     }
 }
@@ -291,6 +481,8 @@ pub async fn agent_settings_set(
     model: String,
     api_key: Option<String>,
     clear_api_key: bool,
+    // 上下文窗口（tokens）；None = 不修改，Some("") = 清除，Some(n) = 设置。
+    context_window: Option<String>,
 ) -> Result<AgentSettingsView, IpcError> {
     let provider = provider.trim().to_string();
     if !matches!(provider.as_str(), "openai" | "anthropic") {
@@ -328,11 +520,14 @@ pub async fn agent_settings_set(
     let new_key = api_key
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    // None = 保持不变；Some 走统一校验（空串 = 清除）。
+    let new_window = match context_window {
+        None => None,
+        Some(raw) => Some(parse_context_window(&raw)?),
+    };
 
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let old = load_provider_settings(&state)?;
-        let changed = old.provider != provider || old.base_url != base_url || old.model != model;
         {
             let mut db = state
                 .db
@@ -348,12 +543,16 @@ pub async fn agent_settings_set(
             } else if let Some(key) = new_key {
                 db.meta_set(META_API_KEY, &key).map_err(IpcError::from)?;
             }
-            if changed {
-                db.meta_set(META_SESSION, "").map_err(IpcError::from)?;
+            if let Some(window) = new_window {
+                let text = window.map(|value| value.to_string()).unwrap_or_default();
+                db.meta_set(META_CONTEXT_WINDOW, &text)
+                    .map_err(IpcError::from)?;
             }
         }
-        // 配置变化后停掉旧的助手进程；提供方 / Base URL / 模型变化同时清掉 rig 会话目录。
-        crate::agent_process::restart_on_settings_changed(&app, changed);
+        // 配置变化后停掉旧的助手进程（下次发送按新配置重拉）。
+        // 第四批 §27 起**不再清会话**：换模型 / Base URL / 提供方保留全部会话，
+        // 工具清单漂移由能力变化提示兜底。
+        crate::agent_process::restart_on_settings_changed(&app);
         let view = build_settings_view(&state)?;
         let _ = app.emit("agent-settings-changed", ());
         Ok(view)
@@ -365,22 +564,125 @@ pub async fn agent_settings_set(
 #[tauri::command]
 pub fn agent_get_state(state: State<'_, AppState>) -> Result<AgentUiState, IpcError> {
     let settings = load_provider_settings(&state)?;
-    let session = load_session(&state, &settings.provider)?;
-    Ok(ui_state(&state, &settings, &session))
+    let sessions = load_sessions(&state)?;
+    Ok(ui_state(&state, &settings, &sessions))
 }
 
+/// 清空**当前会话**的对话（第四批 §27）：展示记录清零 + 删它的 rig 会话目录。
 #[tauri::command]
 pub async fn agent_clear_session(app: AppHandle) -> Result<AgentUiState, IpcError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let settings = load_provider_settings(&state)?;
-        db_meta_set(&state, META_SESSION, "")?;
-        crate::agent_process::clear_sessions(&app);
-        let session = load_session(&state, &settings.provider)?;
-        Ok(ui_state(&state, &settings, &session))
+        let mut sessions = load_sessions(&state)?;
+        let active_id = sessions.active.clone();
+        if let Some(index) = sessions
+            .sessions
+            .iter()
+            .position(|session| session.id == active_id)
+        {
+            let session = &mut sessions.sessions[index];
+            session.display.clear();
+            session.display_truncated = false;
+            session.title = "新对话".to_string();
+            session.updated_at = SystemClock.stamp();
+            save_sessions(&state, &sessions)?;
+        }
+        crate::agent_process::clear_sessions(&app, &active_id);
+        Ok(ui_state(&state, &settings, &sessions))
     })
     .await
     .map_err(|e| agent_err(format!("后台清空会话失败：{e}")))?
+}
+
+/// 新建一个助手会话并切过去（第四批 §27）。进程绑定旧会话没关系：下次发送按新会话重拉。
+#[tauri::command]
+pub async fn agent_session_new(app: AppHandle) -> Result<AgentUiState, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = load_provider_settings(&state)?;
+        let mut sessions = load_sessions(&state)?;
+        let id = new_id();
+        let now = SystemClock.stamp();
+        sessions.sessions.push(StoredConversation {
+            id: id.clone(),
+            title: "新对话".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            display: Vec::new(),
+            display_truncated: false,
+        });
+        sessions.active = id;
+        save_sessions(&state, &sessions)?;
+        Ok(ui_state(&state, &settings, &sessions))
+    })
+    .await
+    .map_err(|e| agent_err(format!("后台新建会话失败：{e}")))?
+}
+
+/// 切换当前会话（第四批 §27）。不停进程：切回原会话时进程可直接复用，
+/// 切到别的会话由下一次发送前的 ensure_started 重启。
+#[tauri::command]
+pub async fn agent_session_switch(
+    app: AppHandle,
+    session_id: String,
+) -> Result<AgentUiState, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = load_provider_settings(&state)?;
+        let mut sessions = load_sessions(&state)?;
+        if !sessions
+            .sessions
+            .iter()
+            .any(|session| session.id == session_id)
+        {
+            return Err(validation_err("会话不存在或已删除"));
+        }
+        sessions.active = session_id;
+        save_sessions(&state, &sessions)?;
+        Ok(ui_state(&state, &settings, &sessions))
+    })
+    .await
+    .map_err(|e| agent_err(format!("后台切换会话失败：{e}")))?
+}
+
+/// 删除一个助手会话（第四批 §27）：删展示记录 + rig 会话目录；
+/// 删的是当前会话时指针移到第一个剩余会话（没有就清空，下次发送新建）。
+#[tauri::command]
+pub async fn agent_session_delete(
+    app: AppHandle,
+    session_id: String,
+) -> Result<AgentUiState, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = load_provider_settings(&state)?;
+        let mut sessions = load_sessions(&state)?;
+        let Some(index) = sessions
+            .sessions
+            .iter()
+            .position(|session| session.id == session_id)
+        else {
+            return Err(validation_err("会话不存在或已删除"));
+        };
+        sessions.sessions.remove(index);
+        let was_active = sessions.active == session_id;
+        if was_active {
+            sessions.active = sessions
+                .sessions
+                .first()
+                .map(|session| session.id.clone())
+                .unwrap_or_default();
+        }
+        crate::agent_process::remove_session_dir(&app, &session_id);
+        if was_active {
+            // 进程绑定在被删的当前会话上：停掉，下次发送按新的当前会话重拉。
+            crate::agent_process::stop(&app);
+        }
+        save_sessions(&state, &sessions)?;
+        Ok(ui_state(&state, &settings, &sessions))
+    })
+    .await
+    .map_err(|e| agent_err(format!("后台删除会话失败：{e}")))?
 }
 
 #[tauri::command]
@@ -492,7 +794,7 @@ pub async fn agent_tools_set(
             let _ = crate::web::close_browser(&app);
         }
         // 工具清单在助手进程启动时读取：停掉旧进程，下次发消息按新清单重新注册（会话保留）。
-        crate::agent_process::restart_on_settings_changed(&app, false);
+        crate::agent_process::restart_on_settings_changed(&app);
         let view = build_settings_view(&state)?;
         let _ = app.emit("agent-settings-changed", ());
         Ok(view)
@@ -648,8 +950,79 @@ fn call_anthropic(
 
 // ---------- 助手回合 ----------
 
+/// 校验用户消息并跑完本回合，把展示条目落进**当前会话**后返回界面状态。
+/// `regenerate` = 重新生成本回合：不追加用户条目（调用方已把展示记录删到上一条用户消息之前）。
+fn run_turn(
+    state: &AppState,
+    app: &AppHandle,
+    text: &str,
+    regenerate: bool,
+) -> Result<AgentUiState, IpcError> {
+    let settings = load_provider_settings(state)?;
+    if !settings.configured() {
+        return Err(IpcError {
+            code: "agent_not_configured",
+            message: "请先在 设置 → 助手 配置模型、Base URL 与 API Key".to_string(),
+            field: None,
+            rule: None,
+        });
+    }
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(validation_err("消息不能为空"));
+    }
+    if trimmed.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(validation_err("消息过长（最多 8000 字）"));
+    }
+    let mut sessions = load_sessions(state)?;
+    let index = ensure_active(&mut sessions);
+    let session_id = sessions.sessions[index].id.clone();
+    // 交给 rig-harness 助手进程完成本回合（期间经事件流推送文字增量与工具活动）。
+    let entries = crate::agent_process::send_message(app, &trimmed, regenerate, &session_id)?;
+    // 期间用户可能切换了会话：按 id 找回落点，找不到（被删）就落回当前会话。
+    let index = sessions
+        .sessions
+        .iter()
+        .position(|session| session.id == session_id)
+        .or_else(|| {
+            sessions
+                .sessions
+                .iter()
+                .position(|session| session.id == sessions.active)
+        })
+        .ok_or_else(|| agent_err("当前会话已被删除，本回合没有落点"))?;
+    let session = &mut sessions.sessions[index];
+    // regenerate 时调用方已把「用户消息及其后」的展示条目删掉，这里和普通发送一样
+    // 把用户消息补回去（助手进程侧同样由 Deliver 重新投递这段文本）。
+    push_display(session, "user", trimmed, None, None);
+    for entry in entries {
+        push_display(
+            session,
+            &entry.role,
+            entry.text,
+            entry.tool_name,
+            entry.detail,
+        );
+    }
+    save_sessions(state, &sessions)?;
+    Ok(ui_state(state, &settings, &sessions))
+}
+
 #[tauri::command]
 pub async fn agent_send_message(app: AppHandle, text: String) -> Result<AgentUiState, IpcError> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        run_turn(&state, &app2, &text, false)
+    })
+    .await
+    .map_err(|e| agent_err(format!("后台助手任务失败：{e}")))?
+}
+
+/// 重新生成本回合：当前会话展示记录里删掉最后一条用户消息及其后的全部条目，
+/// 助手进程把会话截回该消息之前，再原样重跑同一段文本。
+#[tauri::command]
+pub async fn agent_regenerate(app: AppHandle) -> Result<AgentUiState, IpcError> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
@@ -662,25 +1035,111 @@ pub async fn agent_send_message(app: AppHandle, text: String) -> Result<AgentUiS
                 rule: None,
             });
         }
-        let trimmed = text.trim().to_string();
-        if trimmed.is_empty() {
-            return Err(validation_err("消息不能为空"));
+        let mut sessions = load_sessions(&state)?;
+        let index = sessions
+            .sessions
+            .iter()
+            .position(|session| session.id == sessions.active)
+            .ok_or_else(|| validation_err("没有可以重新生成的回合"))?;
+        let session_id = sessions.sessions[index].id.clone();
+        let last_user = sessions.sessions[index]
+            .display
+            .iter()
+            .rposition(|message| message.role == "user")
+            .ok_or_else(|| validation_err("没有可以重新生成的回合"))?;
+        let text = sessions.sessions[index].display[last_user].text.clone();
+        let removed: Vec<DisplayMessage> = sessions.sessions[index]
+            .display
+            .drain(last_user..)
+            .collect();
+        save_sessions(&state, &sessions)?;
+        match run_turn(&state, &app2, &text, true) {
+            Ok(view) => Ok(view),
+            Err(error) => {
+                // 本回合没跑成：把删掉的条目放回原会话，不让上一轮凭空消失。
+                let mut sessions = load_sessions(&state)?;
+                if let Some(session) = sessions
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.display.extend(removed);
+                    save_sessions(&state, &sessions)?;
+                }
+                Err(error)
+            }
         }
-        if trimmed.chars().count() > MAX_MESSAGE_CHARS {
-            return Err(validation_err("消息过长（最多 8000 字）"));
-        }
-        // 交给 rig-harness 助手进程完成本回合（期间经事件流推送文字增量与工具活动）。
-        let entries = crate::agent_process::send_message(&app2, &trimmed)?;
-        let mut session = load_session(&state, &settings.provider)?;
-        push_display(&mut session, "user", trimmed, None);
-        for entry in entries {
-            push_display(&mut session, &entry.role, entry.text, entry.tool_name);
-        }
-        save_session(&state, &session)?;
-        Ok(ui_state(&state, &settings, &session))
     })
     .await
     .map_err(|e| agent_err(format!("后台助手任务失败：{e}")))?
+}
+
+/// 请求停止当前回合。进程没在运行时是 no-op；不等待回合真正结束——
+/// 在途的 agent_send_message 会带着已生成的部分结果返回。
+#[tauri::command]
+pub fn agent_stop(app: AppHandle) -> Result<(), IpcError> {
+    crate::agent_process::cancel(&app);
+    Ok(())
+}
+
+/// 把当前对话导出为 Markdown（第四批 §27）：展示记录序列化后经
+/// [`chronote_storage::write_text_atomic`] 原子写，不覆盖对话框里未确认覆盖的文件——
+/// 覆盖与否由保存对话框决定，这里拿到的是用户确认过的路径。
+#[tauri::command]
+pub async fn agent_export_conversation(app: AppHandle, path: String) -> Result<String, IpcError> {
+    let target = path.trim().to_string();
+    if target.is_empty() {
+        return Err(validation_err("请选择导出位置"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = load_provider_settings(&state)?;
+        let sessions = load_sessions(&state)?;
+        let display = sessions
+            .sessions
+            .iter()
+            .find(|session| session.id == sessions.active)
+            .map(|session| session.display.clone())
+            .unwrap_or_default();
+        if display.is_empty() {
+            return Err(validation_err("当前对话是空的，没有可导出的内容"));
+        }
+        let mut text = String::new();
+        text.push_str("# 助手对话\n\n");
+        text.push_str(&format!("- 导出时间：{}\n", SystemClock.stamp()));
+        text.push_str(&format!(
+            "- 模型：{} · {}\n\n---\n\n",
+            settings.provider, settings.model
+        ));
+        for message in &display {
+            match message.role.as_str() {
+                "user" => {
+                    text.push_str("**我：**\n\n");
+                    text.push_str(message.text.trim_end());
+                    text.push_str("\n\n");
+                }
+                "assistant" => {
+                    text.push_str(message.text.trim_end());
+                    text.push_str("\n\n");
+                }
+                "tool" => {
+                    text.push_str(&format!(
+                        "> 工具 `{}`：{}\n\n",
+                        message.tool_name.as_deref().unwrap_or("工具"),
+                        message.text
+                    ));
+                }
+                _ => {
+                    text.push_str(&format!("> ⚠ {}\n\n", message.text));
+                }
+            }
+        }
+        chronote_storage::write_text_atomic(std::path::Path::new(&target), &text, "导出的助手对话")
+            .map_err(IpcError::from)?;
+        Ok(target)
+    })
+    .await
+    .map_err(|e| agent_err(format!("后台导出任务失败：{e}")))?
 }
 
 #[tauri::command]
@@ -731,6 +1190,18 @@ pub async fn agent_test_connection(app: AppHandle) -> Result<String, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_context_window_validates_range_and_empty() {
+        assert_eq!(parse_context_window("").unwrap(), None);
+        assert_eq!(parse_context_window("  ").unwrap(), None);
+        assert_eq!(parse_context_window("8192").unwrap(), Some(8192));
+        assert_eq!(parse_context_window(" 131072 ").unwrap(), Some(131_072));
+        assert!(parse_context_window("abc").is_err());
+        assert!(parse_context_window("1023").is_err());
+        assert!(parse_context_window("2000001").is_err());
+        assert!(parse_context_window("-1").is_err());
+    }
 
     #[test]
     fn endpoint_normalizes_base_urls() {

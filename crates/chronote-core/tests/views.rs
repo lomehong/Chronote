@@ -888,3 +888,22 @@ fn note_links_view_orders_open_then_done_and_counts_hidden() {
     let missing = view_note_links(&w, "missing");
     assert!(missing.tasks.is_empty() && missing.hidden_tasks == 0);
 }
+
+// ---------- 工作区概览（第四批 §27） ----------
+
+#[test]
+fn overview_counts_match_the_views_in_one_pass() {
+    let w = today_workspace();
+    let v = chronote_core::views::overview::workspace_overview(&w, &clock_1220());
+    assert_eq!(v.today, nd(2026, 12, 20));
+    assert_eq!(v.due_today, 2); // due_a、due_b
+    assert_eq!(v.carried, 3); // carried_2、reopened、carried_1
+    assert_eq!(v.done_today, 2); // done_today_early、done_today_late
+    assert_eq!(v.upcoming_3_days, 1); // 明天（12-21）落在三天窗口
+    assert_eq!(v.unscheduled, 1); // someday
+    assert_eq!(v.done_last_7_days, 3); // 12-14..=12-20：今日两件 + 昨日一件
+    assert_eq!(v.notes_total, 1); // n1（n2 在回收站）
+    assert_eq!(v.recent_notes.len(), 1);
+    assert_eq!(v.recent_notes[0].id, "n1");
+    assert_eq!(v.trash_count, 2); // 已删任务 + n2
+}

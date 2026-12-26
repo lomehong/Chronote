@@ -2,6 +2,7 @@
 
 pub mod links;
 pub mod notes;
+pub mod overview;
 pub mod plan;
 pub mod review;
 pub mod tasks;

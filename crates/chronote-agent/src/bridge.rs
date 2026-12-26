@@ -6,6 +6,7 @@
 //!   由应用壳转成 Tauri 事件驱动界面（前端仍零网络）。
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -25,14 +26,17 @@ const DELTA_BATCH_BYTES: usize = 8 * 1024;
 
 pub struct SayRequest {
     pub text: String,
+    /// 重新生成本回合：投递前先把会话截到最后一条用户消息之前（应用壳已把展示记录同步删掉）。
+    pub regenerate: bool,
     pub reply: Sender<Value>,
 }
 
-/// 由 HTTP 线程与 Bevy 世界共享：待处理消息队列 + 唤醒句柄。
+/// 由 HTTP 线程与 Bevy 世界共享：待处理消息队列 + 唤醒句柄 + 停止请求标志（第四批 §27）。
 #[derive(Clone, Default)]
 pub struct HttpShared {
     queue: Arc<Mutex<VecDeque<SayRequest>>>,
     wake: Arc<Mutex<Option<Wake>>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl HttpShared {
@@ -58,6 +62,20 @@ impl HttpShared {
     pub fn drain(&self) -> Vec<SayRequest> {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
+    }
+
+    /// 请求停止当前回合（幂等；没有在途回合时由消费方清掉即可）。
+    pub fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        let wake = self.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(wake) = wake {
+            wake.wake();
+        }
+    }
+
+    /// 取走停止请求；返回是否有人请求过（取走即清零）。
+    pub fn take_cancel(&self) -> bool {
+        self.cancel.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -119,6 +137,8 @@ fn respond_json(request: Request, status: u16, value: &Value) -> std::io::Result
 #[derive(Deserialize)]
 struct SayWire {
     text: String,
+    #[serde(default)]
+    regenerate: bool,
 }
 
 fn handle_request(mut request: Request, token: &str, shared: &HttpShared) {
@@ -139,6 +159,11 @@ fn handle_request(mut request: Request, token: &str, shared: &HttpShared) {
     }
     match (method, path.as_str()) {
         (Method::Get, "/health") => {
+            let _ = respond_json(request, 200, &json!({ "ok": true }));
+        }
+        (Method::Post, "/cancel") => {
+            // 幂等：置位即可，有没有在途回合由运行时判断；没有时下一次消费会清掉标志。
+            shared.request_cancel();
             let _ = respond_json(request, 200, &json!({ "ok": true }));
         }
         (Method::Post, "/say") => {
@@ -182,6 +207,7 @@ fn handle_request(mut request: Request, token: &str, shared: &HttpShared) {
             let (reply_tx, reply_rx) = mpsc::channel::<Value>();
             shared.enqueue(SayRequest {
                 text,
+                regenerate: wire.regenerate,
                 reply: reply_tx,
             });
             match reply_rx.recv_timeout(SAY_WAIT_TIMEOUT) {
@@ -314,6 +340,25 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     #[test]
+    fn say_wire_defaults_regenerate_to_false() {
+        let wire: SayWire = serde_json::from_str("{\"text\":\"你好\"}").unwrap();
+        assert!(!wire.regenerate);
+        let wire: SayWire =
+            serde_json::from_str("{\"text\":\"你好\",\"regenerate\":true}").unwrap();
+        assert!(wire.regenerate);
+    }
+
+    #[test]
+    fn cancel_flag_is_idempotent_and_consumed_once() {
+        let shared = HttpShared::new();
+        assert!(!shared.take_cancel());
+        shared.request_cancel();
+        shared.request_cancel();
+        assert!(shared.take_cancel());
+        assert!(!shared.take_cancel());
+    }
+
+    #[test]
     fn event_sink_batches_delta_posts() {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("test server");
         let port = server
@@ -342,6 +387,8 @@ mod tests {
             base_url: "http://127.0.0.1:1/v1".to_string(),
             model: "mock".to_string(),
             api_key: "key".to_string(),
+            context_window: None,
+            session_id: "default".to_string(),
             parent_pipe: false,
         };
         let sink = EventSink::start(&config);

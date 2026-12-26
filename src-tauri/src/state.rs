@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use chronote_core::workspace::Workspace;
 use chronote_storage::Db;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::agent_process::AgentRuntime;
 use crate::updater::UpdateStatus;
@@ -53,6 +54,41 @@ pub struct McpRuntime {
     pub join: Option<JoinHandle<()>>,
 }
 
+/// 一次助手工具执行的完整记录（第四批 §27）：完整结果只在本壳网关处出现，
+/// 记下来随回合结果回填到展示条目，工具行才能展开看参数与结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolTrace {
+    pub name: String,
+    pub args: Value,
+    /// 结果文本（成功为 JSON 的紧凑串，失败为错误信息）；截到 8 KiB。
+    pub result: String,
+    pub ok: bool,
+}
+
+/// 一回合内工具执行的顺序日志：网关写入，`send_message` 取走并按顺序拼到工具条目上。
+#[derive(Default)]
+pub struct ToolTraceLog {
+    traces: Vec<ToolTrace>,
+}
+
+pub const TOOL_TRACE_LIMIT: usize = 50;
+/// 结果文本上限（字节）。
+pub const TOOL_TRACE_RESULT_MAX: usize = 8 * 1024;
+
+impl ToolTraceLog {
+    pub fn push(&mut self, trace: ToolTrace) {
+        if self.traces.len() >= TOOL_TRACE_LIMIT {
+            self.traces.remove(0);
+        }
+        self.traces.push(trace);
+    }
+
+    /// 取走全部记录（清空）。
+    pub fn take(&mut self) -> Vec<ToolTrace> {
+        std::mem::take(&mut self.traces)
+    }
+}
+
 pub struct AppState {
     /// 数据目录（`%LOCALAPPDATA%\com.chronote.app`）
     pub data_dir: PathBuf,
@@ -80,6 +116,8 @@ pub struct AppState {
     pub update_running: AtomicBool,
     /// 内置助手的工具网关与 rig-harness 助手进程运行态。
     pub agent: Mutex<AgentRuntime>,
+    /// 本回合助手工具执行的顺序日志（第四批 §27）：网关写入，回合结束时取走回填展示条目。
+    pub agent_tool_log: Mutex<ToolTraceLog>,
     /// 助手专用本机浏览器运行态（按需启动；退出 / 关闭开关时回收）。
     pub web: Mutex<WebRuntime>,
 }
@@ -106,6 +144,7 @@ impl AppState {
             update: Mutex::new(UpdateStatus::default()),
             update_running: AtomicBool::new(false),
             agent: Mutex::new(AgentRuntime::default()),
+            agent_tool_log: Mutex::new(ToolTraceLog::default()),
             web: Mutex::new(WebRuntime::default()),
         }
     }

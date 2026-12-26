@@ -123,3 +123,57 @@
 .agent-setup h2 { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: 600; }
 .agent-setup p { font-size: var(--fs-control); line-height: 20px; color: var(--label-2); max-width: 480px; }
 .agent-setup .actions { margin-top: var(--sp-2); }
+
+/* 助手气泡内的受限 Markdown（第四批 §27）：复用 .md 全套排版，聊天里收紧一点留白 */
+.agent-bubble.md > :last-child { margin-bottom: 0; }
+.agent-md p { margin-bottom: var(--sp-2); }
+.agent-md pre { margin-bottom: var(--sp-2); }
+
+/* 复制按钮（第四批 §27）：悬停气泡或工具行时浮现，复制成功短暂变对勾 */
+.agent-msg, .agent-tool { position: relative; }
+.agent-copy {
+  position: absolute; top: -12px; right: 6px; z-index: 1;
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--rim); border-radius: 7px;
+  background: var(--panel); color: var(--label-2);
+  padding: 3px 4px; cursor: pointer;
+  opacity: 0; transition: opacity 0.12s ease;
+}
+.agent-msg:hover .agent-copy, .agent-tool:hover .agent-copy { opacity: 1; }
+.agent-copy:hover { color: var(--accent); }
+.agent-copy.is-done { color: var(--green, var(--accent)); opacity: 1; }
+
+/* 较早消息已折叠的提示与接近上限的字数计数（第四批 §27） */
+.agent-truncated { margin: 0 auto var(--sp-3); font-size: var(--fs-small); color: var(--label-3, var(--label-2)); text-align: center; }
+.agent-draft-count { align-self: flex-end; font-size: var(--fs-small); color: var(--label-2); }
+.agent-draft-count.is-over { color: var(--red); }
+
+/* 工具行展开（第四批 §27）：整行是按钮，有明细时可点开参数与结果 */
+.agent-tool-main {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; min-width: 0; padding: 0;
+  border: none; background: none; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.agent-tool-main:disabled { cursor: default; }
+.agent-tool-main .icon { flex: none; color: var(--label-3); }
+.agent-tool.is-open .icon { transform: rotate(180deg); }
+.agent-tool-detail {
+  margin-top: var(--sp-2); padding: var(--sp-2) 10px;
+  background: var(--fill); border-radius: var(--r-md);
+  max-height: 260px; overflow: auto;
+}
+.agent-tool-detail-label { font-size: var(--fs-tag); line-height: 16px; color: var(--label-3); margin: 6px 0 2px; }
+.agent-tool-detail-label:first-child { margin-top: 0; }
+.agent-tool-detail pre {
+  margin: 0; padding: 0; background: none; border-radius: 0;
+  font-family: var(--font-mono); font-size: var(--fs-code); line-height: var(--lh-code);
+  white-space: pre-wrap; word-break: break-word;
+}
+
+/* 会话切换器（第四批 §27）：工具栏上一只下拉 + 新建 / 删除 */
+.agent-sessions { display: flex; align-items: center; gap: var(--sp-2); margin-left: var(--sp-4); min-width: 0; }
+.agent-session-select { max-width: 200px; height: 28px; padding: 0 6px; font-size: var(--fs-small); }
+
+/* 场景化入口（第四批 §27）：输入框上方两个文字按钮，点了填提示词不自动发送 */
+.agent-scenarios { display: flex; align-items: center; gap: var(--sp-1); align-self: flex-start; }

@@ -108,6 +108,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const [agentBase, setAgentBase] = useState("");
   const [agentModel, setAgentModel] = useState("");
   const [agentKey, setAgentKey] = useState("");
+  const [agentCtx, setAgentCtx] = useState("");
   const [agentPort, setAgentPort] = useState(String(3939));
   const [agentBusy, setAgentBusy] = useState("");
   const agentOpRef = useRef(false);
@@ -727,6 +728,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
       setAgentBase(cfg.base_url);
       setAgentModel(cfg.model);
       setAgentKey("");
+      setAgentCtx(cfg.context_window == null ? "" : String(cfg.context_window));
       setAgentPort(String(cfg.mcp_port));
     } else {
       setAgentPort(String(cfg.mcp_port));
@@ -759,7 +761,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     setAgentBusy("save");
     try {
       const key = agentKey.trim() === "" ? null : agentKey;
-      const cfg = await ipc.agentSettingsSet(agentProvider, agentBase, agentModel, key, false);
+      const cfg = await ipc.agentSettingsSet(agentProvider, agentBase, agentModel, key, false, agentCtx);
       applyAgentCfg(cfg, true);
       setNotice({
         kind: "info",
@@ -783,7 +785,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     agentOpRef.current = true;
     setAgentBusy("save");
     try {
-      const next = await ipc.agentSettingsSet(cfg.provider, cfg.base_url, cfg.model, null, true);
+      const next = await ipc.agentSettingsSet(cfg.provider, cfg.base_url, cfg.model, null, true, agentCtx);
       applyAgentCfg(next, true);
       setNotice({ kind: "info", title: "已清除保存的 API Key", body: "内置助手在重新填写并保存 Key 之前不可用。" });
     } catch (e) {
@@ -1331,6 +1333,33 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
                     />
                   </div>
                 </div>
+                <div className="set-field">
+                  <span className="set-label">常用预设</span>
+                  <div className="preset-row" id="agent-presets">
+                    {(agentCfg?.presets ?? []).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className="btn btn--plain btn--sm preset-chip"
+                        data-action={`agent-preset-${preset.id}`}
+                        disabled={agentBusy !== ""}
+                        onClick={() => {
+                          if (agentProvider !== "openai") {
+                            setAgentProvider("openai");
+                            setAgentKey("");
+                          }
+                          setAgentBase(preset.base_url);
+                          setAgentModel(preset.model);
+                        }}
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="meta set-hint">
+                    点一下填入 Base URL 与示例模型名，都可改。Ollama 需本机已启动并拉取过模型；本地地址建议加入系统代理的绕过名单。
+                  </p>
+                </div>
                 <label className="set-field">
                   <span className="set-label">Base URL</span>
                   <input
@@ -1368,6 +1397,19 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
                         ? `已保存（${agentCfg.api_key_hint ?? "••••"}），留空保持不变`
                         : "输入 API Key"
                     }
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="set-field">
+                  <span className="set-label">上下文窗口（tokens）</span>
+                  <input
+                    className="field"
+                    id="agent-context-window"
+                    value={agentCtx}
+                    inputMode="numeric"
+                    onChange={(e) => setAgentCtx(e.target.value)}
+                    placeholder="留空 = 不设置（长对话不自动压缩）"
                     autoComplete="off"
                     spellCheck={false}
                   />

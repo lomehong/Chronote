@@ -19,7 +19,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use crate::agent::load_provider_settings;
 use crate::error::IpcError;
 use crate::mcp::generate_token;
-use crate::state::AppState;
+use crate::state::{AppState, ToolTrace, TOOL_TRACE_RESULT_MAX};
 use crate::tools::{execute_tool, is_read_only, visible_tool_defs};
 
 const AGENT_EXE_NAME: &str = "chronote-agent.exe";
@@ -69,6 +69,8 @@ pub struct AgentRuntime {
     pub gateway: Option<GatewayInfo>,
     pub child: Option<AgentChild>,
     pub endpoint: Option<AgentEndpoint>,
+    /// 当前进程绑定的助手会话 id（第四批 §27）；不一致时下次发送前重启进程。
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,6 +79,9 @@ pub struct AgentEntry {
     pub text: String,
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// 本壳网关回填的工具执行明细（第四批 §27）；助手进程不返回这个字段。
+    #[serde(default)]
+    pub detail: Option<ToolTrace>,
 }
 
 fn gateway_error(message: impl Into<String>) -> IpcError {
@@ -143,6 +148,40 @@ fn gateway_authorized(request: &Request, token: &str) -> bool {
         .headers()
         .iter()
         .any(|header| header.field.equiv("Authorization") && header.value.as_str() == expected)
+}
+
+/// 结果文本截到上限（按字符边界，尾部补省略号）。
+fn truncate_result_text(mut text: String) -> String {
+    if text.len() <= TOOL_TRACE_RESULT_MAX {
+        return text;
+    }
+    let mut end = TOOL_TRACE_RESULT_MAX;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push('…');
+    text
+}
+
+/// 记录一次工具执行（第四批 §27）：完整参数与结果只在本壳网关处出现——
+/// 写进本回合日志（`send_message` 结束时按顺序回填展示条目），并广播给界面供工具行展开。
+fn record_tool_trace(app: &AppHandle, name: &str, args: &Value, ok: bool, result: String) {
+    let trace = crate::state::ToolTrace {
+        name: name.to_string(),
+        args: args.clone(),
+        result: truncate_result_text(result),
+        ok,
+    };
+    let payload = serde_json::to_value(&trace).unwrap_or(Value::Null);
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state.agent_tool_log.lock().ok();
+        if let Some(log) = guard.as_deref_mut() {
+            log.push(trace);
+        }
+    }
+    let _ = app.emit("agent-tool-detail", payload);
 }
 
 fn respond_gateway_json(request: Request, status: u16, value: &Value) {
@@ -221,9 +260,17 @@ fn handle_gateway_request(mut request: Request, app: &AppHandle, token: &str) {
             let args = value.get("args").cloned().unwrap_or_else(|| json!({}));
             match execute_tool(app, name, &args, "assistant") {
                 Ok(result) => {
+                    record_tool_trace(
+                        app,
+                        name,
+                        &args,
+                        true,
+                        serde_json::to_string(&result).unwrap_or_default(),
+                    );
                     respond_gateway_json(request, 200, &json!({ "ok": true, "result": result }));
                 }
                 Err(error) => {
+                    record_tool_trace(app, name, &args, false, error.message.clone());
                     respond_gateway_json(
                         request,
                         200,
@@ -275,36 +322,13 @@ fn agent_data_dir(app: &AppHandle) -> PathBuf {
     app.state::<AppState>().data_dir.join("agent")
 }
 
-fn remove_agent_sessions(app: &AppHandle) {
-    // 只清 rig 会话目录（<dataDir>/agent/sessions）与「会话已见过的工具清单」记录
-    // （<dataDir>/agent/tools-seen.txt），保留 agent 日志与助手浏览器配置目录；
-    // Windows 上进程刚退出时句柄可能晚一拍释放，短暂重试几次。
-    let dir = agent_data_dir(app).join("sessions");
-    for attempt in 0..8 {
-        match std::fs::remove_dir_all(&dir) {
-            Ok(()) => break,
-            Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) if attempt == 7 => {
-                crate::logging::error(&format!("清理助手会话目录失败：{error}"));
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-    // 新会话从空开始：工具清单记录随之清掉，助手进程下次启动会重新写入。
-    let seen = agent_data_dir(app).join("tools-seen.txt");
-    match std::fs::remove_file(&seen) {
-        Ok(()) => {}
-        Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => crate::logging::error(&format!("清理助手工具清单记录失败：{error}")),
-    }
-}
-
 /// 停掉助手进程（若在运行）；保留工具网关。可重复调用。
 pub fn stop(app: &AppHandle) {
     let state = app.state::<AppState>();
     let child = match state.agent.lock() {
         Ok(mut runtime) => {
             runtime.endpoint = None;
+            runtime.session = None;
             runtime.child.take()
         }
         Err(_) => None,
@@ -316,18 +340,38 @@ pub fn stop(app: &AppHandle) {
     }
 }
 
-/// 清空助手对话：停进程并删除助手会话目录（下次启动从空会话开始）。
-pub fn clear_sessions(app: &AppHandle) {
+/// 清空助手对话（第四批 §27：语义是清空**当前会话**）：停进程并删除它的 rig 会话目录。
+pub fn clear_sessions(app: &AppHandle, session_id: &str) {
     stop(app);
-    remove_agent_sessions(app);
+    remove_session_dir(app, session_id);
 }
 
-/// 设置变化：停进程；若影响会话上下文（提供方 / Base URL / 模型变化或清空），一并清会话目录。
-pub fn restart_on_settings_changed(app: &AppHandle, reset_sessions: bool) {
-    stop(app);
-    if reset_sessions {
-        remove_agent_sessions(app);
+/// 删除一个助手会话的 rig 目录（`<dataDir>/agent/sessions/<id>`；带短暂重试，
+/// Windows 上进程刚退出时句柄可能晚一拍释放）。
+pub fn remove_session_dir(app: &AppHandle, session_id: &str) {
+    if !session_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return;
     }
+    let dir = agent_data_dir(app).join("sessions").join(session_id);
+    for attempt in 0..8 {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => break,
+            Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) if attempt == 7 => {
+                crate::logging::error(&format!("清理助手会话目录失败：{error}"));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// 设置变化：停进程（第四批 §27 起**不再清会话**——换模型 / 提供方保留全部会话，
+/// 会话漂移由工具清单变化提示兜底；清空由用户在会话上显式操作）。
+pub fn restart_on_settings_changed(app: &AppHandle) {
+    stop(app);
 }
 
 fn agent_exe_path() -> Option<PathBuf> {
@@ -357,6 +401,7 @@ fn spawn_agent_process(
     app: &AppHandle,
     settings: &crate::agent::ProviderSettings,
     gateway: &GatewayInfo,
+    session_id: &str,
 ) -> Result<(AgentChild, AgentEndpoint), IpcError> {
     let exe = agent_exe_path().ok_or_else(|| {
         gateway_error(format!(
@@ -390,6 +435,12 @@ fn spawn_agent_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log_file));
+    // 自定义模型的上下文窗口（第四批 §27）：设置后 rig 侧长对话自动压缩才有时机。
+    if let Some(window) = settings.context_window {
+        command.env("CHRONOTE_AGENT_CONTEXT_WINDOW", window.to_string());
+    }
+    // 本进程绑定的助手会话（第四批 §27）：rig 会话日志存在它的子目录里。
+    command.env("CHRONOTE_AGENT_SESSION_ID", session_id);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -480,8 +531,8 @@ fn spawn_agent_process(
     Ok((AgentChild { child, stdin }, endpoint))
 }
 
-/// 确保助手进程在运行并返回其回环端点；进程配置不匹配或已退出时重启。
-pub fn ensure_started(app: &AppHandle) -> Result<AgentEndpoint, IpcError> {
+/// 确保助手进程在运行并绑定指定会话；配置不匹配、会话不一致或已退出时重启。
+pub fn ensure_started(app: &AppHandle, session_id: &str) -> Result<AgentEndpoint, IpcError> {
     let settings = {
         let state = app.state::<AppState>();
         load_provider_settings(&state)?
@@ -500,20 +551,28 @@ pub fn ensure_started(app: &AppHandle) -> Result<AgentEndpoint, IpcError> {
         .lock()
         .map_err(|_| gateway_error("助手运行态暂不可用"))?;
     let existing_endpoint = runtime.endpoint.clone();
+    let same_session = runtime.session.as_deref() == Some(session_id);
     if let (Some(child), Some(endpoint)) = (runtime.child.as_mut(), existing_endpoint) {
-        if child_alive(child) {
+        if child_alive(child) && same_session {
             return Ok(endpoint);
         }
+        // 会话变了或进程已退出：放下旧句柄（会话切换时先由调用方 stop，这里兜底回收）。
         runtime.endpoint = None;
-        runtime.child.take();
+        runtime.session = None;
+        if let Some(mut child) = runtime.child.take() {
+            drop(child.stdin.take());
+            let _ = child.child.kill();
+            let _ = child.child.wait();
+        }
     }
     let gateway = runtime
         .gateway
         .clone()
         .ok_or_else(|| gateway_error("助手工具网关未启动"))?;
-    let (child, endpoint) = spawn_agent_process(app, &settings, &gateway)?;
+    let (child, endpoint) = spawn_agent_process(app, &settings, &gateway, session_id)?;
     runtime.child = Some(child);
     runtime.endpoint = Some(endpoint.clone());
+    runtime.session = Some(session_id.to_string());
     Ok(endpoint)
 }
 
@@ -543,10 +602,17 @@ fn post_json(
 }
 
 /// 发送一条用户消息并等待本回合结束；返回需要展示的条目（按时间顺序）。
-pub fn send_message(app: &AppHandle, text: &str) -> Result<Vec<AgentEntry>, IpcError> {
-    let endpoint = ensure_started(app)?;
+/// `regenerate` = 重新生成本回合：助手进程先把会话截到最后一条用户消息之前，再原样重跑同一段文本。
+/// `session_id` = 消息所属助手会话；进程绑定不一致时会先重启。
+pub fn send_message(
+    app: &AppHandle,
+    text: &str,
+    regenerate: bool,
+    session_id: &str,
+) -> Result<Vec<AgentEntry>, IpcError> {
+    let endpoint = ensure_started(app, session_id)?;
     let url = format!("{}/say", endpoint.url);
-    let body = json!({ "text": text });
+    let body = json!({ "text": text, "regenerate": regenerate });
     let outcome = post_json(&url, &Some(endpoint.token.clone()), &body, SAY_TIMEOUT);
     let (status, value) = match outcome {
         Ok(pair) => pair,
@@ -557,8 +623,24 @@ pub fn send_message(app: &AppHandle, text: &str) -> Result<Vec<AgentEntry>, IpcE
     };
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         let entries = value.get("entries").cloned().unwrap_or_else(|| json!([]));
-        return serde_json::from_value::<Vec<AgentEntry>>(entries)
-            .map_err(|e| gateway_error(format!("助手返回的展示条目格式不正确：{e}")));
+        let mut entries: Vec<AgentEntry> = serde_json::from_value::<Vec<AgentEntry>>(entries)
+            .map_err(|e| gateway_error(format!("助手返回的展示条目格式不正确：{e}")))?;
+        // 本回合的工具执行明细按顺序拼到工具条目上（第四批 §27）；多出的记录丢弃。
+        let mut traces = {
+            let state = app.state::<AppState>();
+            state
+                .agent_tool_log
+                .lock()
+                .map(|mut log| log.take())
+                .unwrap_or_default()
+        };
+        traces.reverse();
+        for entry in &mut entries {
+            if entry.role == "tool" {
+                entry.detail = traces.pop();
+            }
+        }
+        return Ok(entries);
     }
     let message = value
         .get("error")
@@ -566,6 +648,25 @@ pub fn send_message(app: &AppHandle, text: &str) -> Result<Vec<AgentEntry>, IpcE
         .map(str::to_string)
         .unwrap_or_else(|| format!("助手返回错误（HTTP {status}）"));
     Err(gateway_error(message))
+}
+
+/// 请求停止当前回合（POST /cancel）。进程没在运行时是 no-op；发送失败也不上抛——
+/// 进程多半已经不在了，在途的 /say 会自己以通信失败收场。
+pub fn cancel(app: &AppHandle) {
+    let endpoint = {
+        let state = app.state::<AppState>();
+        let runtime = match state.agent.lock() {
+            Ok(runtime) => runtime,
+            Err(_) => return,
+        };
+        runtime.endpoint.clone()
+    };
+    let Some(endpoint) = endpoint else {
+        return;
+    };
+    let url = format!("{}/cancel", endpoint.url);
+    let body = json!({});
+    let _ = post_json(&url, &Some(endpoint.token), &body, Duration::from_secs(2));
 }
 
 #[cfg(test)]

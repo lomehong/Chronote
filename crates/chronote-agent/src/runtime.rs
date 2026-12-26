@@ -8,9 +8,12 @@ use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use rig_core::completion::{AssistantContent, Message};
 use rig_core::conversation::Author;
+use rig_core::conversation::Conversation as CoreConversation;
 use rig_core::message::AssistantMessage;
+use rig_ecs::agent::StopTurn;
 use rig_ecs::model::ModelRefused;
 use rig_ecs::session_log::SessionStore;
+// ActiveTurn / StopReached 来自 rig_harness::prelude（rig_ecs::prelude 再导出）。
 use rig_harness::prelude::*;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -46,6 +49,12 @@ struct CurrentDate(String);
 
 #[derive(Resource, Default)]
 struct TurnState(Option<PendingTurn>);
+
+/// StopTurn 已到达根助手（回合已移除）——停止回合收尾的信号。
+/// 流式中的停止会把回合实体直接 despawn：TurnOutcome / Settled 都不会写，
+/// rig 的官方「回合没了」信号就是 StopReached（技术方案 §27 停止回合）。
+#[derive(Resource, Default)]
+struct StopObserved(bool);
 
 /// 本次进程注册成功的工具名（应用壳已按开关过滤）；读取清单失败时为空。
 #[derive(Resource, Default)]
@@ -105,6 +114,7 @@ impl Plugin for ChronoteAgentPlugin {
         app.init_resource::<RootAgent>();
         app.init_resource::<CurrentDate>();
         app.init_resource::<TurnState>();
+        app.init_resource::<StopObserved>();
         app.init_resource::<RegisteredTools>();
         app.init_resource::<CapsRes>();
         app.init_resource::<CapabilityNotice>();
@@ -122,11 +132,18 @@ impl Plugin for ChronoteAgentPlugin {
             }
             Err(error) => eprintln!("[chronote-agent] 模型连接配置失败：{error}"),
         }
-        // 固定目录会话日志（rig-memory DirStore）：跨进程重启恢复对话；清空对话由应用壳停进程并删目录。
-        let sessions_dir = self.config.data_dir.join("agent").join("sessions");
+        // 会话日志（rig-memory DirStore）：每个助手会话一个子目录（第四批 §27 多会话），
+        // 跨进程重启恢复对话；清空 / 删除会话由应用壳停进程并删对应目录。
+        let sessions_dir = self
+            .config
+            .data_dir
+            .join("agent")
+            .join("sessions")
+            .join(&self.config.session_id);
         if let Err(error) = std::fs::create_dir_all(&sessions_dir) {
             eprintln!("[chronote-agent] 无法创建会话目录：{error}");
         }
+        eprintln!("[chronote-agent] 会话目录：{}", sessions_dir.display());
         let store: Arc<dyn rig_memory::Store> = match rig_memory::DirStore::open(&sessions_dir) {
             Ok(store) => Arc::new(store),
             Err(error) => {
@@ -138,6 +155,13 @@ impl Plugin for ChronoteAgentPlugin {
         // harness 原生能力：上下文压缩 + 效果日志。
         app.add_plugins(rig_basics::compaction::CompactionPlugin);
         app.add_plugins(rig_basics::telemetry::effect_log::EffectLogPlugin);
+        // 停止回合的收尾信号（§27）：StopReached = StopTurn 已把根助手的回合移除。
+        // 单助手进程只有根助手一个回合来源，事件字段不可读也无妨。
+        app.add_observer(
+            |_trigger: On<StopReached>, mut observed: ResMut<StopObserved>| {
+                observed.0 = true;
+            },
+        );
         if self.config.parent_pipe {
             spawn_parent_pipe_watchdog();
         }
@@ -151,7 +175,10 @@ impl Plugin for ChronoteAgentPlugin {
             )
                 .chain(),
         );
-        app.add_systems(Update, (drain_say, refresh_prompt_date).before(AgentLoop));
+        app.add_systems(
+            Update,
+            (check_cancel, drain_say, refresh_prompt_date).before(AgentLoop),
+        );
         app.add_systems(
             Update,
             (collect_stream_deltas, tool_activity)
@@ -327,6 +354,49 @@ fn refresh_prompt_date(
     current.0 = today;
 }
 
+/// 把会话截到最后一条用户消息之前（重新生成本回合）。组件整体替换会产生 Change::Reset，
+/// 日志折叠后等于截断后的历史；没有用户消息时不动。返回是否截过。
+fn truncate_before_last_user(world: &mut World, agent: Entity) -> bool {
+    let last_user = world.get::<Conversation>(agent).and_then(|conversation| {
+        conversation
+            .messages()
+            .iter()
+            .rposition(|message| matches!(&**message, Message::User { .. }))
+    });
+    let Some(cut) = last_user else {
+        return false;
+    };
+    let kept: Vec<std::sync::Arc<Message>> = world
+        .get::<Conversation>(agent)
+        .map(|conversation| conversation.messages()[..cut].to_vec())
+        .unwrap_or_default();
+    // 直接整体替换（不先 remove）：rig 把「组件插在另一个之上」记为 Change::Reset，
+    // remove 后再 insert 会被当成全新会话，旧历史不会被截掉。
+    let mut entity = world.entity_mut(agent);
+    entity.insert(Conversation(CoreConversation::from_messages(kept)));
+    true
+}
+
+/// 停止请求（应用壳 `POST /cancel` 置位）：有在途回合时触发 rig 的 StopTurn（User 原因）。
+/// rig 会保留已经流出的文字、把未完成的工具调用按停止结算，本回合随后以 Stopped 收尾
+/// （内核的「Stopped.」提示走 Notice 通道，不进对话消息，展示层无需过滤）。
+/// 排在 drain_say 之前：同一帧先到的停止请求不该砍掉刚投递的消息。
+fn check_cancel(world: &mut World) {
+    let shared = world.resource::<SharedHttp>().0.clone();
+    if !shared.take_cancel() {
+        return;
+    }
+    if !world.resource::<TurnState>().0.is_some() {
+        return;
+    }
+    let Some(agent) = world.resource::<RootAgent>().0 else {
+        return;
+    };
+    eprintln!("[chronote-agent] 收到停止请求，结束当前回合");
+    world.commands().trigger(StopTurn::new(agent));
+    eprintln!("[chronote-agent] 已触发 StopTurn");
+}
+
 /// 把 HTTP 线程排队的用户消息投给根助手（一次只允许一条在途）。
 fn drain_say(world: &mut World) {
     let requests = world.resource::<SharedHttp>().0.drain();
@@ -356,6 +426,11 @@ fn drain_say(world: &mut World) {
                 "error": refused.0.clone()
             }));
             continue;
+        }
+        // 重新生成本回合：把会话截到最后一条用户消息之前（含能力提示等非用户消息一并去掉），
+        // 再原样投递同一段文本。组件整体替换会产生 Change::Reset，日志折叠后等于截断后的历史。
+        if request.regenerate {
+            truncate_before_last_user(world, agent);
         }
         let start_index = world
             .get::<Conversation>(agent)
@@ -579,7 +654,7 @@ fn finalize_turn(world: &mut World) {
     let Some(agent) = world.resource::<RootAgent>().0 else {
         return;
     };
-    let finished: Vec<TurnEnd> = {
+    let settled_ends: Vec<TurnEnd> = {
         let mut query = world.query_filtered::<(&TurnOutcome, &ForAgent), Added<Settled>>();
         query
             .iter(world)
@@ -597,6 +672,17 @@ fn finalize_turn(world: &mut World) {
             })
             .collect()
     };
+    // 停止回合走不到上面的查询：rig 在流式中停止会把回合实体直接 despawn
+    // （TurnOf / ForAgent / TurnOutcome / Settled 都随之消失），官方「回合已移除」的信号
+    // 是 StopReached——观察者已把 StopObserved 置位；会话里的部分文字与被砍的工具结果
+    // 由 stop() 在移除前写进对话，scan_conversation 已经把它们收进本回合条目。
+    let finished: Vec<TurnEnd> = if !settled_ends.is_empty() {
+        settled_ends
+    } else if world.resource::<StopObserved>().0 {
+        vec![TurnEnd::Stopped]
+    } else {
+        Vec::new()
+    };
     if finished.is_empty() {
         return;
     }
@@ -606,6 +692,8 @@ fn finalize_turn(world: &mut World) {
     let Some(mut pending) = world.resource_mut::<TurnState>().0.take() else {
         return;
     };
+    // 停止信号是一次性的：本回合收尾后清掉，不影响下一回合。
+    world.resource_mut::<StopObserved>().0 = false;
     // 纠正回合没有给出回答：把搁置的第一回合回答放回去，不让用户只剩一条错误。
     if pending.corrections > 0
         && finished
@@ -664,6 +752,38 @@ fn finalize_turn(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_before_last_user_cuts_the_whole_last_turn() {
+        let mut world = World::new();
+        let agent = world.spawn_empty().id();
+        world
+            .entity_mut(agent)
+            .insert(Conversation(CoreConversation::from_messages([
+                Message::user("第一问"),
+                Message::Assistant(AssistantMessage::new(vec![AssistantContent::text(
+                    "第一答",
+                )])),
+                Message::user("第二问"),
+            ])));
+        assert!(truncate_before_last_user(&mut world, agent));
+        let kept = world
+            .get::<Conversation>(agent)
+            .map(|conversation| conversation.messages().len())
+            .unwrap_or(usize::MAX);
+        assert_eq!(kept, 2);
+
+        // 没有用户消息：不动，返回 false。
+        let empty = world.spawn_empty().id();
+        world
+            .entity_mut(empty)
+            .insert(Conversation(CoreConversation::from_messages([
+                Message::Assistant(AssistantMessage::new(vec![AssistantContent::text(
+                    "只有回答",
+                )])),
+            ])));
+        assert!(!truncate_before_last_user(&mut world, empty));
+    }
 
     #[test]
     fn assistant_text_joins_text_blocks_only() {

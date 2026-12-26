@@ -15,7 +15,14 @@ pub const ENV_PROVIDER: &str = "CHRONOTE_AGENT_PROVIDER";
 pub const ENV_BASE_URL: &str = "CHRONOTE_AGENT_BASE_URL";
 pub const ENV_MODEL: &str = "CHRONOTE_AGENT_MODEL";
 pub const ENV_API_KEY: &str = "CHRONOTE_AGENT_API_KEY";
+pub const ENV_CONTEXT_WINDOW: &str = "CHRONOTE_AGENT_CONTEXT_WINDOW";
+/// 本进程绑定的助手会话 id（第四批 §27 多会话）：会话日志存它的子目录。
+pub const ENV_SESSION_ID: &str = "CHRONOTE_AGENT_SESSION_ID";
 pub const ENV_PARENT_PIPE: &str = "CHRONOTE_AGENT_PARENT_PIPE";
+
+/// 上下文窗口的合法范围（与应用壳 设置 → 助手 同一口径）。
+pub const CONTEXT_WINDOW_MIN: u32 = 1024;
+pub const CONTEXT_WINDOW_MAX: u32 = 2_000_000;
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -26,6 +33,10 @@ pub struct AgentConfig {
     pub base_url: String,
     pub model: String,
     pub api_key: String,
+    /// 自定义模型的上下文窗口（tokens）；None = 未设置（长对话不自动压缩）。
+    pub context_window: Option<u32>,
+    /// 本进程绑定的助手会话 id（会话日志目录名）；缺省 `default`。
+    pub session_id: String,
     pub parent_pipe: bool,
 }
 
@@ -76,6 +87,22 @@ impl AgentConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("缺少环境变量 {ENV_API_KEY}"))?;
+        // 与应用壳同口径：越界或非数字的值按「未设置」处理，不让手改的数据挡住启动。
+        let context_window = get(ENV_CONTEXT_WINDOW)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .filter(|value| (CONTEXT_WINDOW_MIN..=CONTEXT_WINDOW_MAX).contains(value));
+        // 会话 id 只作为目录名用；非文件名安全字符按缺省处理，不让手改的环境变量造成路径逃逸。
+        let session_id = get(ENV_SESSION_ID)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                s.len() <= 64
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            })
+            .unwrap_or_else(|| "default".to_string());
         let parent_pipe = get(ENV_PARENT_PIPE).as_deref() == Some("1");
         Ok(Self {
             data_dir,
@@ -85,6 +112,8 @@ impl AgentConfig {
             base_url,
             model,
             api_key,
+            context_window,
+            session_id,
             parent_pipe,
         })
     }
@@ -179,6 +208,8 @@ pub fn build_models(config: &AgentConfig) -> Result<(Models, String), String> {
         Ok(found) => {
             !found.spec.tools
                 || (config.provider == "anthropic" && found.spec.max_output_tokens.is_none())
+                // 用户显式设置了上下文窗口而目录模型没有：补上，长对话压缩才有时机（第四批 §27）。
+                || (config.context_window.is_some() && found.spec.context_window.is_none())
         }
         Err(_) => true,
     };
@@ -187,6 +218,9 @@ pub fn build_models(config: &AgentConfig) -> Result<(Models, String), String> {
         if config.provider == "anthropic" {
             // Anthropic Messages 要求请求携带 max_tokens；自定义模型给一个保守上限。
             spec = spec.with_max_output_tokens(4096);
+        }
+        if let Some(window) = config.context_window {
+            spec = spec.with_context_window(window);
         }
         connector.catalog_mut().insert(spec);
     }
@@ -219,7 +253,40 @@ mod tests {
         assert_eq!(cfg.gateway_url, "http://127.0.0.1:4567");
         assert_eq!(cfg.base_url, "https://api.openai.com/v1");
         assert_eq!(cfg.model_reference(), "openai/gpt-4o-mini");
+        assert_eq!(cfg.context_window, None);
         assert!(!cfg.parent_pipe);
+    }
+
+    #[test]
+    fn context_window_reads_env_and_drops_out_of_range() {
+        let mut env = base_env();
+        env.insert(ENV_CONTEXT_WINDOW, " 8192 ");
+        let cfg = AgentConfig::from_lookup(|k| env.get(k).map(|v| (*v).to_string())).unwrap();
+        assert_eq!(cfg.context_window, Some(8192));
+
+        // 越界或非数字：按「未设置」处理，不让手改的数据挡住启动。
+        let mut env = base_env();
+        env.insert(ENV_CONTEXT_WINDOW, "1023");
+        let cfg = AgentConfig::from_lookup(|k| env.get(k).map(|v| (*v).to_string())).unwrap();
+        assert_eq!(cfg.context_window, None);
+        let mut env = base_env();
+        env.insert(ENV_CONTEXT_WINDOW, "abc");
+        let cfg = AgentConfig::from_lookup(|k| env.get(k).map(|v| (*v).to_string())).unwrap();
+        assert_eq!(cfg.context_window, None);
+    }
+
+    #[test]
+    fn build_models_applies_custom_context_window() {
+        let env = base_env();
+        let mut cfg = AgentConfig::from_lookup(|k| env.get(k).map(|v| (*v).to_string())).unwrap();
+        cfg.model = "my-custom-model".to_string();
+        cfg.base_url = "http://127.0.0.1:9999/v1".to_string();
+        cfg.context_window = Some(8192);
+        let (models, reference) = build_models(&cfg).unwrap();
+        assert_eq!(reference, "openai/my-custom-model");
+        assert!(models.connect(&reference).is_ok());
+        let found = models.0.catalog().resolve(&reference).unwrap();
+        assert_eq!(found.spec.context_window, Some(8192));
     }
 
     #[test]

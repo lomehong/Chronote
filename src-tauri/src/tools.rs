@@ -15,6 +15,7 @@ use chrono::NaiveDate;
 use chronote_core::clock::{Clock, SystemClock};
 use chronote_core::task::NewTask;
 use chronote_core::views::notes::{live_notes, NoteListRow};
+use chronote_core::views::overview::workspace_overview;
 use chronote_core::views::plan::{view_plan_day, view_plan_week};
 use chronote_core::views::review::view_review;
 use chronote_core::views::today::view_today;
@@ -67,6 +68,11 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             name: "get_today",
             description: "查看今日视图：今天日期、今日待办、待续任务与今日已完成（只读）。",
+            input_schema: schema(json!({}), &[]),
+        },
+        ToolDef {
+            name: "workspace_overview",
+            description: "一次看清整个工作区（只读，第四批 §27）：今天日期、今日待办 / 待续 / 已完成数、未来三天安排数、无日期任务数、最近七天完成数、笔记总数与最近 5 篇笔记、回收站条数。回答「现在整体情况如何」「给我一份今日简报」这类问题时先调用它，一次替代多次逐项查询。",
             input_schema: schema(json!({}), &[]),
         },
         ToolDef {
@@ -631,6 +637,16 @@ fn read_today(app: &AppHandle) -> Result<Value, ToolError> {
         .read()
         .map_err(|_| ToolError::new("数据快照暂不可用"))?;
     to_value(&view_today(&snapshot, &SystemClock))
+}
+
+/// 工作区概览（第四批 §27）：口径在 chronote-core 的 `views::overview`，一次调用替代 3~5 次。
+fn read_workspace_overview(app: &AppHandle) -> Result<Value, ToolError> {
+    let state = app.state::<AppState>();
+    let snapshot = state
+        .snapshot
+        .read()
+        .map_err(|_| ToolError::new("数据快照暂不可用"))?;
+    to_value(&workspace_overview(&snapshot, &SystemClock))
 }
 
 fn list_tasks(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
@@ -1260,6 +1276,7 @@ pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
         "get_today"
+            | "workspace_overview"
             | "list_tasks"
             | "get_task"
             | "list_notes"
@@ -1301,6 +1318,7 @@ pub fn execute_tool(
     }
     match name {
         "get_today" => read_today(app),
+        "workspace_overview" => read_workspace_overview(app),
         "list_tasks" => list_tasks(app, args),
         "get_task" => get_task(app, args),
         "list_notes" => list_notes(app, args),
@@ -1347,7 +1365,7 @@ mod tests {
         let defs = tool_defs();
         let names: HashSet<&str> = defs.iter().map(|d| d.name).collect();
         assert_eq!(names.len(), defs.len(), "工具名不得重复");
-        assert_eq!(defs.len(), 33);
+        assert_eq!(defs.len(), 34);
         for def in &defs {
             assert!(!def.description.is_empty(), "{} 缺少说明", def.name);
             assert_eq!(

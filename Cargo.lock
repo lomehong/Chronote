@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "chronote"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-agent"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-core"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "chrono",
  "serde",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-markdown"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "pulldown-cmark",
  "pulldown-cmark-escape",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-storage"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "chrono",
  "chronote-core",
@@ -4690,9 +4690,9 @@ dependencies = [
 
 [[package]]
 name = "rig-basics"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4c32d3117dd3988f2156e3c6e2744a87b3c708209ac60dce5907a4d08a6b707"
+checksum = "bed0e12d07cb98539519b0511fe989119c4c9c685556202f3157daf69d1155d5"
 dependencies = [
  "async-channel",
  "bevy_app",
@@ -4721,9 +4721,9 @@ dependencies = [
 
 [[package]]
 name = "rig-cassette"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f599e922761871fba733234fa3e7d6ce2494e0330cdc19b1ba80d67f92d163c6"
+checksum = "9afbebfb063394c2f323703c734dcbc988c0c77e734ec9bca8045f9f0056c938"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -4735,9 +4735,9 @@ dependencies = [
 
 [[package]]
 name = "rig-core"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ea12b6d2a5d2591192636d30af2981ce180b45204e19b7f14ce1347215603c8"
+checksum = "434e14d890ae867be160e9fcd1452f888f27c730df43594af13f825c1eda86e9"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -4782,9 +4782,9 @@ dependencies = [
 
 [[package]]
 name = "rig-ecs"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa64447fba6a85bfd28cdb3cb7a149b9a2e3b6fc6164b1d75822a245566ca46b"
+checksum = "b6e981ce16ace29fccdf2e7853f53160736e0ad83ecb7135cc3f156d1a07169e"
 dependencies = [
  "async-channel",
  "bevy_app",
@@ -4807,9 +4807,9 @@ dependencies = [
 
 [[package]]
 name = "rig-harness"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fb756ae2f023821807b6c0fd0477fb23582270203e378a3d10095125c43b123"
+checksum = "f2c63b02e04fb27422d84f76a0bbc81c59a57164aa678493e7263b45e3af8eba"
 dependencies = [
  "async-channel",
  "bevy",
@@ -4875,9 +4875,9 @@ dependencies = [
 
 [[package]]
 name = "rig-memory"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a29509f0a89f4f865ecaee6296c8ff48fc39ff23ad0769515f95ea65ca0bb7e"
+checksum = "0fc67ce4d91d7fd947fc4bb4f81ea9d0ca5161cc93451c598d256913746a9173"
 dependencies = [
  "base64 0.23.1",
  "memchr",
@@ -4906,9 +4906,9 @@ dependencies = [
 
 [[package]]
 name = "rig-tools"
-version = "0.47.1"
+version = "0.47.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c659c762396c61387a643bc148b553a7998a92f1be1ea0d32ba013b95e611be"
+checksum = "fd6725d885839f11c2fa2857e4212e89540567825b3f5e8c5509ba7a9620f4d6"
 dependencies = [
  "base64 0.23.1",
  "futures",

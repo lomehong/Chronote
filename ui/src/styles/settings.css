@@ -199,3 +199,7 @@
 .about-update-line { margin-top: var(--sp-2); }
 .about-update-line.is-error { color: var(--red); }
 .about-update-line .btn { margin-left: 10px; }
+
+/* 设置 · 助手：常用模型预设 chips 与上下文窗口字段（技术方案 §27，第四批） */
+.preset-row { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-1); }
+.preset-chip { padding: 2px 10px; }

@@ -311,15 +311,24 @@ export function agentSettingsGet(): Promise<AgentSettings> {
   return invoke<AgentSettings>("agent_settings_get");
 }
 
-/** 保存模型配置；apiKey 为 null 表示不修改已保存的 Key；clearApiKey 为 true 时清除已保存的 Key。 */
+/** 保存模型配置；apiKey 为 null 表示不修改已保存的 Key；clearApiKey 为 true 时清除已保存的 Key；
+ * contextWindow 传当前输入框内容（空串 = 清除上下文窗口设置）。 */
 export function agentSettingsSet(
   provider: string,
   baseUrl: string,
   model: string,
   apiKey: string | null,
   clearApiKey: boolean,
+  contextWindow: string,
 ): Promise<AgentSettings> {
-  return invoke<AgentSettings>("agent_settings_set", { provider, baseUrl, model, apiKey, clearApiKey });
+  return invoke<AgentSettings>("agent_settings_set", {
+    provider,
+    baseUrl,
+    model,
+    apiKey,
+    clearApiKey,
+    contextWindow,
+  });
 }
 
 /** 助手页初始 / 刷新状态（含对话记录与待确认项）。 */
@@ -330,6 +339,36 @@ export function agentGetState(): Promise<AgentUiState> {
 /** 清空当前助手的对话与模型上下文。 */
 export function agentClearSession(): Promise<AgentUiState> {
   return invoke<AgentUiState>("agent_clear_session");
+}
+
+/** 请求停止当前回合（进程没在运行时是 no-op）。 */
+export function agentStop(): Promise<void> {
+  return invoke<void>("agent_stop");
+}
+
+/** 重新生成本回合：删掉最后一轮对话，把同一段用户消息重跑一遍。 */
+export function agentRegenerate(): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_regenerate");
+}
+
+/** 把当前对话导出为 Markdown；返回写出的路径。 */
+export function agentExportConversation(path: string): Promise<string> {
+  return invoke<string>("agent_export_conversation", { path });
+}
+
+/** 新建一个助手会话并切过去（第四批 §27）。 */
+export function agentSessionNew(): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_session_new");
+}
+
+/** 切换当前助手会话（第四批 §27）。 */
+export function agentSessionSwitch(sessionId: string): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_session_switch", { sessionId });
+}
+
+/** 删除一个助手会话（第四批 §27）；删的是当前会话时指针移到第一个剩余会话。 */
+export function agentSessionDelete(sessionId: string): Promise<AgentUiState> {
+  return invoke<AgentUiState>("agent_session_delete", { sessionId });
 }
 
 /** 发送一条用户消息；后端完成模型调用与工具循环后返回最新状态（高危操作会先弹确认卡片）。 */

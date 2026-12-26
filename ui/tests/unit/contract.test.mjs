@@ -342,6 +342,7 @@ test("Agent 扩展接口字段集合与 IPC 约定一致（TS 手工镜像）", 
     "browser_available",
     "browser_enabled",
     "configured",
+    "context_window",
     "default_base_url",
     "default_model",
     "has_api_key",
@@ -351,11 +352,19 @@ test("Agent 扩展接口字段集合与 IPC 约定一致（TS 手工镜像）", 
     "mcp_token",
     "mcp_url",
     "model",
+    "presets",
     "provider",
     "web_enabled",
   ]);
+  assert.deepEqual(interfaceFields("AgentPreset"), [
+    "base_url",
+    "id",
+    "model",
+    "name",
+  ]);
   assert.deepEqual(interfaceFields("AgentDisplayMessage"), [
     "created_at",
+    "detail",
     "id",
     "role",
     "text",
@@ -370,11 +379,21 @@ test("Agent 扩展接口字段集合与 IPC 约定一致（TS 手工镜像）", 
     "tool",
   ]);
   assert.deepEqual(interfaceFields("AgentUiState"), [
+    "active_session",
     "configured",
+    "display_truncated",
     "messages",
     "model",
     "pending",
     "provider",
+    "sessions",
+  ]);
+  assert.deepEqual(interfaceFields("AgentSessionSummary"), [
+    "created_at",
+    "id",
+    "message_count",
+    "title",
+    "updated_at",
   ]);
 });
 
