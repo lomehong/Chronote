@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "chronote"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-agent"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-core"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "chrono",
  "serde",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-markdown"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "pulldown-cmark",
  "pulldown-cmark-escape",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "chronote-storage"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "chrono",
  "chronote-core",

@@ -99,7 +99,6 @@
 .nav-item[data-page="review"] .nav-tile { --tile-hi: var(--tile-review-hi); --tile: var(--tile-review); --tile-ink: var(--tile-review-ink); }
 .nav-item[data-page="agent"] .nav-tile,
 .nav-item[data-value="agent"] .nav-tile { --tile-hi: var(--tile-agent-hi); --tile: var(--tile-agent); --tile-ink: var(--tile-agent-ink); }
-.nav-item[data-value="updates"] .nav-tile { --tile-hi: var(--tile-update-hi); --tile: var(--tile-update); --tile-ink: var(--tile-update-ink); }
 .nav-item[data-page="settings"] .nav-tile,
 .nav-item[data-action="open-settings"] .nav-tile { --tile-hi: var(--tile-settings-hi); --tile: var(--tile-settings); --tile-ink: var(--tile-settings-ink); }
 /* 侧栏底部的命令面板入口（技术方案 §26.1）：取系统蓝 */

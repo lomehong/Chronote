@@ -372,11 +372,6 @@ export function updatesGetStatus(): Promise<UpdateStatus> {
   return invoke<UpdateStatus>("updates_get_status");
 }
 
-/** 保存自动更新开关（开启时应用启动后自动检查并安装）。 */
-export function updatesSetAuto(autoUpdate: boolean): Promise<UpdateStatus> {
-  return invoke<UpdateStatus>("updates_set_auto", { autoUpdate });
-}
-
 /** 手动检查更新：发现新版本会自动下载、校验签名并安装（安装前协调主窗口保存）。 */
 export function updatesCheck(): Promise<UpdateStatus> {
   return invoke<UpdateStatus>("updates_check");

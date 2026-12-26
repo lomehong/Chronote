@@ -27,7 +27,6 @@ export type PaletteSettingsView =
   | "trash"
   | "appearance"
   | "agent"
-  | "updates"
   | "about";
 
 const PAGES: readonly { page: PageId; label: string; keywords: readonly string[] }[] = [
@@ -51,8 +50,8 @@ const SETTINGS: readonly { view: PaletteSettingsView; label: string; keywords: r
   { view: "trash", label: "打开设置：回收站", keywords: ["删除", "trash"] },
   { view: "appearance", label: "打开设置：外观", keywords: ["主题"] },
   { view: "agent", label: "打开设置：助手", keywords: ["模型", "AI", "MCP"] },
-  { view: "updates", label: "打开设置：更新", keywords: ["升级", "版本", "update"] },
-  { view: "about", label: "打开设置：关于", keywords: ["版本", "about"] },
+  // 2026-12-26 起设置里「更新」并入「关于」：更新 / 升级 / 版本都搜到关于这一条。
+  { view: "about", label: "打开设置：关于", keywords: ["版本", "about", "更新", "升级", "update"] },
 ];
 
 /** 命令清单（顺序即无输入时的显示顺序）。 */

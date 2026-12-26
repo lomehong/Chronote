@@ -193,3 +193,9 @@
 .capture-hotkey.is-recording { color: var(--accent); box-shadow: 0 0 0 .5px var(--accent); }
 .capture-status { margin-top: var(--sp-2); }
 .capture-status.is-error { color: var(--red); }
+
+/* 设置 · 关于：版本号旁的「检查更新」链接与它的一行反馈（ui-design S21，2026-12-26 所有者定稿） */
+.about-check { margin-left: 10px; }
+.about-update-line { margin-top: var(--sp-2); }
+.about-update-line.is-error { color: var(--red); }
+.about-update-line .btn { margin-left: 10px; }

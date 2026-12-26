@@ -37,9 +37,9 @@ import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
 import { WindowControls } from "../app/WindowControls.tsx";
 import { pickBackupOpenPath, pickBackupSavePath, pickDiagnosticsSavePath } from "./dialogs.ts";
 import { pickDirectoryPath } from "../shared/fileDialogs.ts";
-import { fmtBytes, isUpdateBusy, updateProgressPct, updateStatusText } from "./updates.ts";
+import { fmtBytes, isUpdateBusy, updateStatusText } from "./updates.ts";
 
-type SettingsView = "general" | "data" | "trash" | "appearance" | "agent" | "updates" | "about";
+type SettingsView = "general" | "data" | "trash" | "appearance" | "agent" | "about";
 type TrashKind = "task" | "note";
 
 const NAV: { id: SettingsView; label: string; glyph: string }[] = [
@@ -48,7 +48,6 @@ const NAV: { id: SettingsView; label: string; glyph: string }[] = [
   { id: "trash", label: "回收站", glyph: "trash" },
   { id: "appearance", label: "外观", glyph: "palette" },
   { id: "agent", label: "助手", glyph: "agent" },
-  { id: "updates", label: "更新", glyph: "update" },
   { id: "about", label: "关于", glyph: "info" },
 ];
 
@@ -78,7 +77,6 @@ function isView(v: unknown): v is SettingsView {
     v === "trash" ||
     v === "appearance" ||
     v === "agent" ||
-    v === "updates" ||
     v === "about"
   );
 }
@@ -116,7 +114,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   // 本地快照的状态（技术方案 §25.2）：进入数据管理时读取，开关 / 立即创建后更新。
   const [autoBackup, setAutoBackup] = useState<AutoBackupStatus | null>(null);
-  const [updatePending, setUpdatePending] = useState(false);
   const [trayPending, setTrayPending] = useState(false);
   // 快速捕获的设置与热键状态（技术方案 §26.2）：进入常规时读取，改开关 / 热键后更新。
   const [capture, setCapture] = useState<CaptureSettings | null>(null);
@@ -235,7 +232,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     };
   }, []);
 
-  // 切换分区时按需读取：回收站视图 / 数据管理（最近备份时间）/ 外观 / 常规（托盘开关、快速捕获）。
+  // 切换分区时按需读取：回收站视图 / 数据管理（最近备份时间）/ 外观 / 常规（托盘开关、快速捕获）/ 关于（更新状态）。
   useEffect(() => {
     setNotice(null);
     if (view === "trash") void refreshTrash();
@@ -245,7 +242,10 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
       if (view === "general") void refreshCapture();
     }
     else if (view === "agent") void refreshAgentSettings(true);
-    else if (view === "updates") void refreshUpdateStatus();
+    else if (view === "about") {
+      void refreshInfo();
+      void refreshUpdateStatus();
+    }
   }, [view]);
 
   // ---------- 面板（永久删除确认 / 备份与恢复向导） ----------
@@ -894,7 +894,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     }
   };
 
-  // ---------- 在线升级 ----------
+  // ---------- 在线升级（2026-12-26 所有者定稿：关于页只留版本号 + 检查更新链接；自动检查固定开启） ----------
   const refreshUpdateStatus = async (): Promise<void> => {
     try {
       setUpdateStatus(await ipc.updatesGetStatus());
@@ -903,53 +903,19 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     }
   };
 
-  const toggleAutoUpdate = async (next: boolean): Promise<void> => {
-    setNotice(null);
-    try {
-      const status = await ipc.updatesSetAuto(next);
-      setUpdateStatus(status);
-      setNotice({
-        kind: "info",
-        title: next ? "已开启自动更新" : "已关闭自动更新",
-        body: next ? "应用启动后会自动检查并安装新版本。" : "仍可随时在本页手动检查更新。",
-      });
-    } catch (e) {
-      setNotice({ kind: "error", title: "保存自动更新设置失败", body: toIpcError(e).message });
-      await refreshUpdateStatus();
-    }
-  };
-
   const checkUpdates = async (): Promise<void> => {
-    if (updatePending) return;
+    if (isUpdateBusy(updateStatus)) return;
     setNotice(null);
-    setUpdatePending(true);
     try {
-      const status = await ipc.updatesCheck();
-      setUpdateStatus(status);
-      if (status.state === "up_to_date") {
-        setNotice({ kind: "info", title: "当前已是最新版本" });
-      }
-    } catch (e) {
-      const err = toIpcError(e);
-      setNotice({
-        kind: "error",
-        title:
-          err.code === "update_cancelled"
-            ? "更新未安装"
-            : err.code === "update_install_failed"
-              ? "安装更新失败"
-              : "检查更新失败",
-        body: err.message,
-      });
+      setUpdateStatus(await ipc.updatesCheck());
+    } catch {
+      // 失败状态经 update-status 事件送达（state=error），这里刷新兜底；文字由关于页的状态行显示。
       await refreshUpdateStatus();
-    } finally {
-      setUpdatePending(false);
     }
   };
 
   /** 更新失败时的降级入口（技术方案 §24.1）：到发布页面手动下载安装包或回滚旧版本。 */
   const openReleasesPage = async (): Promise<void> => {
-    setNotice(null);
     try {
       await ipc.updatesOpenReleasesPage();
     } catch (e) {
@@ -1337,127 +1303,6 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
         <p className="meta settings-note">跟随系统时取 Windows 的应用模式。切换不用重启，所有界面一起换。</p>
       </>
     );
-  } else if (view === "updates") {
-    const st = updateStatus;
-    const busy = updatePending || isUpdateBusy(st);
-    const pct = updateProgressPct(st);
-    body = (
-      <>
-        <div className="set-card">
-          <h3>当前版本</h3>
-          <dl className="kv">
-            <dt>版本</dt>
-            <dd data-field="update-current">{st ? `v${st.current_version}` : info ? `v${info.app_version}` : "…"}</dd>
-            <dt>更新来源</dt>
-            <dd>GitHub Releases 官方发布（自动选择最新版本，更新包必须通过内置公钥签名校验）</dd>
-          </dl>
-          <label className="update-auto">
-            <input
-              type="checkbox"
-              className="cb"
-              data-action="update-auto"
-              checked={st?.auto_update ?? true}
-              disabled={!st || updatePending}
-              onChange={(e) => void toggleAutoUpdate(e.target.checked)}
-            />
-            <span className="update-auto-copy">
-              <strong>自动检查并安装更新</strong>
-              <span className="meta settings-note">
-                开启后，应用启动后会自动检查最新版本；发现更新会自动下载、校验签名并安装，随后重启应用。安装前会先请求主窗口完成未保存的编辑。
-              </span>
-            </span>
-          </label>
-        </div>
-        <div className="set-card update-card">
-          <h3>更新状态</h3>
-          <div className="update-status-row" data-field="update-status" data-state={st?.state ?? "idle"}>
-            {busy && st?.state !== "downloading" ? (
-              <span className="spinner" aria-hidden="true" />
-            ) : (
-              <span
-                className={
-                  st?.state === "error"
-                    ? "status-dot is-error"
-                    : st?.state === "up_to_date"
-                      ? "status-dot is-on"
-                      : "status-dot"
-                }
-                aria-hidden="true"
-              />
-            )}
-            <span data-field="update-status-text">{st ? updateStatusText(st) : "正在读取更新状态…"}</span>
-          </div>
-          {pct !== null && (st?.state === "downloading" || st?.state === "installing") ? (
-            <div
-              className="update-bar"
-              role="progressbar"
-              aria-label="更新下载进度"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={pct}
-            >
-              <span style={{ width: `${pct}%` }} />
-            </div>
-          ) : null}
-          {st?.available_version ? (
-            <p className="update-notes" data-field="update-notes">
-              {st.notes && st.notes.trim() !== ""
-                ? `v${st.available_version} 更新说明：${st.notes}`
-                : `新版本：v${st.available_version}`}
-            </p>
-          ) : null}
-          <dl className="kv update-meta">
-            <dt>最近检查</dt>
-            <dd data-field="update-last-checked">
-              {st?.last_checked_at ? fmtStampFull(st.last_checked_at) : "尚未检查"}
-            </dd>
-            {st?.state === "error" && st.last_error ? (
-              <>
-                <dt>错误</dt>
-                <dd className="bad" data-field="update-error">
-                  {st.last_error}
-                </dd>
-              </>
-            ) : null}
-          </dl>
-          {st?.state === "error" ? (
-            <div className="update-fallback" data-field="update-fallback">
-              <p className="settings-note">
-                更新没有完成时，应用会继续以当前版本运行，数据不受影响。可以稍后重新检查更新；如果一直失败，或者新版本有问题想退回旧版，可以到发布页面手动下载对应的安装包，覆盖安装即可。
-              </p>
-              <button
-                type="button"
-                className="btn btn--plain btn--sm"
-                data-action="update-releases"
-                onClick={() => void openReleasesPage()}
-              >
-                打开发布页面
-              </button>
-            </div>
-          ) : null}
-          <div className="actions">
-            <button
-              type="button"
-              className="btn btn--primary"
-              data-action="check-updates"
-              disabled={!st || busy}
-              onClick={() => void checkUpdates()}
-            >
-              {st?.state === "checking"
-                ? "正在检查…"
-                : st?.state === "downloading"
-                  ? "正在下载…"
-                  : st?.state === "installing"
-                    ? "正在安装…"
-                    : "检查更新"}
-            </button>
-          </div>
-          <p className="meta settings-note">
-            更新包必须通过内置公钥的 minisign 签名校验才会安装；Windows 上安装器以被动模式（仅进度条）运行，无需点击，完成后自动重启应用。若主窗口还有未保存的编辑，会先让你保存或取消本次安装。
-          </p>
-        </div>
-      </>
-    );
   } else if (view === "agent") {
     body = (
       <>
@@ -1764,6 +1609,10 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
       </>
     );
   } else {
+    // 关于（2026-12-26 所有者定稿，ui-design S21）：品牌卡 + 版本号旁一个「检查更新」链接。
+    // 自动检查固定开启（无开关，`updates_set_auto` 已删除）；检查结果以一行小字反馈，只在本页出现。
+    const st = updateStatus;
+    const busy = isUpdateBusy(st);
     body = (
       <>
         <div className="set-card">
@@ -1773,10 +1622,41 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
           </div>
           <dl className="kv about-kv">
             <dt>版本</dt>
-            <dd>{info ? info.app_version : "…"}</dd>
+            <dd>
+              {info ? info.app_version : "…"}
+              <button
+                type="button"
+                className="btn btn--plain btn--sm about-check"
+                data-action="check-updates"
+                disabled={busy}
+                onClick={() => void checkUpdates()}
+              >
+                {st?.state === "checking" ? "检查中…" : "检查更新"}
+              </button>
+            </dd>
             <dt>数据</dt>
             <dd>数据保存在本机。除你在「助手」里主动配置的模型端点，以及开启后才会发起的联网搜索 / 网页读取外，应用不联网、不上传任务或笔记；本地 MCP 仅监听 127.0.0.1。</dd>
           </dl>
+          {st && st.state !== "idle" ? (
+            <p
+              className={`meta settings-note about-update-line${st.state === "error" ? " is-error" : ""}`}
+              data-field="update-status"
+              data-state={st.state}
+              role="status"
+            >
+              {updateStatusText(st)}
+              {st.state === "error" ? (
+                <button
+                  type="button"
+                  className="btn btn--plain btn--sm"
+                  data-action="update-releases"
+                  onClick={() => void openReleasesPage()}
+                >
+                  打开发布页面
+                </button>
+              ) : null}
+            </p>
+          ) : null}
           <p className="about-motto">记有所归，行有所序</p>
         </div>
       </>

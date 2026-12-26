@@ -893,6 +893,7 @@ chronote-storage（Db 事务 + 快照） → chronote-core（投影 / 校验 / �
 ## 17. S10 扩展：在线升级（2026-12-20，所有者要求）
 
 > 来源：所有者要求「增加在线升级功能，实现自动检测升级和自动完成升级」。产品文档 `docs/product-design-v0.1.md` 仍未修改；本节、`docs/release-update.md` 与 `docs/reports/S10-online-update.md` 记录该扩展。默认行为变化：应用默认开启自动更新，启动后访问 GitHub Releases 公开端点 `latest.json`（只读取公开清单与安装包，不上传本地数据）；可在 设置 → 更新 关闭自动检查，仍可手动检查。`ui/src` 零网络约束保持不变（升级检查、下载、校验、安装全部在 Rust 后端）。
+> **2026-12-26 修订（所有者要求，ui-design S21）**：设置窗口的「更新」分区并入「关于」，随后所有者二次定稿收敛为极简入口——关于页只保留版本号与行内「检查更新」链接（检查结果以一行小字反馈，失败时带「打开发布页面」）；**自动检查固定开启，设置里的自动更新开关删除，`updates_set_auto` 命令随之删除**（`meta.updates_auto` 键与「缺省开」的读取口径保留，只是不再有界面写入）；`open_settings` 的 view 不再接受 `"updates"`；命令面板「打开设置：更新」删除，「更新 / 升级」搜到「打开设置：关于」。其余命令（`updates_get_status` / `updates_check` / `updates_open_releases_page`）与主窗口进度提示不变。
 
 ### 17.1 选型与依赖
 

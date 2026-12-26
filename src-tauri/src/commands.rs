@@ -707,9 +707,10 @@ pub async fn open_settings(
 ) -> Result<(), IpcError> {
     let req = SettingsOpenRequest {
         view: view.filter(|v| {
+            // 2026-12-26 起不再有独立的「更新」分区：更新检查并进「关于」（ui-design S21）。
             matches!(
                 v.as_str(),
-                "general" | "data" | "trash" | "appearance" | "agent" | "updates" | "about"
+                "general" | "data" | "trash" | "appearance" | "agent" | "about"
             )
         }),
         trash_kind: trash_kind.filter(|v| matches!(v.as_str(), "task" | "note")),

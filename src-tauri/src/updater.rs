@@ -517,23 +517,6 @@ pub fn updates_get_status(state: tauri::State<'_, AppState>) -> UpdateStatus {
 }
 
 #[tauri::command]
-pub async fn updates_set_auto(app: AppHandle, auto_update: bool) -> Result<UpdateStatus, IpcError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        db_meta_set(
-            &state,
-            META_AUTO_UPDATE,
-            if auto_update { "1" } else { "0" },
-        )?;
-        Ok(publish(&app, |status| {
-            status.auto_update = auto_update;
-        }))
-    })
-    .await
-    .map_err(|e| update_error(format!("后台保存更新设置失败：{e}")))?
-}
-
-#[tauri::command]
 pub async fn updates_check(app: AppHandle) -> Result<UpdateStatus, IpcError> {
     run_cycle(&app, true).await
 }
