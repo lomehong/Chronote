@@ -33,6 +33,12 @@ test("设置窗口为分区标题提供独立拖动栏，正文与按钮不进�
     assert.doesNotMatch(header[2], /<(?:button|input|select|textarea)\b/);
     assert.match(html, /<main\b[^>]*aria-labelledby="settings-title"/);
     assert.match(html, /<button\b[^>]*aria-label="关闭窗口"/);
+    // 数据管理页有「从印象笔记导入」卡片与两个入口按钮：选文件、用开发者 Token 从账号导入（技术方案 §29 / §30）
+    assert.match(html, /<h3>从印象笔记导入<\/h3>/);
+    assert.match(html, /<button\b[^>]*data-action="import-enex"/);
+    assert.match(html, /<button\b[^>]*data-action="import-evernote"/);
+    // 界面里不出现带协议头的地址（技术方案 §30：Token 页面的地址只写主机与路径）
+    assert.doesNotMatch(html, /https?:\/\//);
   } finally {
     await server.close();
   }

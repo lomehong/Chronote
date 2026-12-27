@@ -315,30 +315,37 @@ pub fn debug_take_opened_external() -> Option<String> {
 
 /// 写路径（笔记 / 关联，S3、S4）：同任务写路径；`f` 返回 (结果, 是否重建快照)——
 /// 自动保存空转（内容未变）或解除不存在的关系时不重建快照。失败时快照保持最后一次成功提交的内容。
-async fn run_snapshot_write_outcome<T: Send + 'static>(
+/// 导入（`import.rs`）也走这里：整批写完再重建一次快照。
+pub(crate) async fn run_snapshot_write_outcome<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&mut Db, &str) -> Result<(T, bool), StorageError> + Send + 'static,
 ) -> Result<(T, bool), IpcError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let now = SystemClock.stamp();
-        let mut db = state
-            .db
-            .lock()
-            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
-        let (out, dirty) = f(&mut db, &now).map_err(IpcError::from)?;
-        if dirty {
-            let workspace = db.load_workspace().map_err(IpcError::from)?;
-            let mut snapshot = state
-                .snapshot
-                .write()
-                .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
-            *snapshot = workspace;
-        }
-        Ok((out, dirty))
-    })
-    .await
-    .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))?
+    tauri::async_runtime::spawn_blocking(move || write_on_blocking_thread(&app, f))
+        .await
+        .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))?
+}
+
+/// [`run_snapshot_write_outcome`] 的阻塞部分：本来就在阻塞线程里的时候直接调（账号导入按批写入）。
+pub(crate) fn write_on_blocking_thread<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&mut Db, &str) -> Result<(T, bool), StorageError>,
+) -> Result<(T, bool), IpcError> {
+    let state = app.state::<AppState>();
+    let now = SystemClock.stamp();
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+    let (out, dirty) = f(&mut db, &now).map_err(IpcError::from)?;
+    if dirty {
+        let workspace = db.load_workspace().map_err(IpcError::from)?;
+        let mut snapshot = state
+            .snapshot
+            .write()
+            .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
+        *snapshot = workspace;
+    }
+    Ok((out, dirty))
 }
 
 async fn run_snapshot_write<T: Send + 'static>(
@@ -1235,6 +1242,24 @@ pub async fn focus_main_window(app: AppHandle) -> Result<(), IpcError> {
         let _ = win.show();
         let _ = win.set_focus();
     }
+    Ok(())
+}
+
+/// 让主窗口切到某个页面并叫到前台（技术方案 §29，设置窗口在导入完成后的「去笔记页看看」）：
+/// 走托盘「前往」同一条链路——主窗口那边的监听器自带恢复向导与未保存编辑的保护。
+/// 不认识的页面名没有任何效果。
+#[tauri::command]
+pub fn goto_page(app: AppHandle, page: String) -> Result<(), IpcError> {
+    let page = page.trim();
+    if page.is_empty() || page.len() > 32 || !page.chars().all(|c| c.is_ascii_lowercase()) {
+        return Err(IpcError {
+            code: "validation",
+            message: format!("未知的页面：{page}"),
+            field: None,
+            rule: None,
+        });
+    }
+    crate::tray::dispatch_menu_action(&app, &format!("goto:{page}"));
     Ok(())
 }
 

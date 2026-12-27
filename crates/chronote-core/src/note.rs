@@ -91,14 +91,26 @@ impl Note {
         body: &str,
         now: &str,
     ) -> Result<Note, FieldError> {
+        Self::with_stamps(id, title, body, now, now)
+    }
+
+    /// 导入的笔记（技术方案 §29）：创建与更新时间取导入来源的原始时间（调用方保证是
+    /// `clock.stamp()` 的格式），其余校验同 [`Note::new`]。
+    pub fn with_stamps(
+        id: impl Into<String>,
+        title: &str,
+        body: &str,
+        created_at: &str,
+        updated_at: &str,
+    ) -> Result<Note, FieldError> {
         let title = validate_title(title)?;
         let body = validate_body(body)?;
         Ok(Note {
             id: id.into(),
             title,
             body,
-            created_at: now.to_string(),
-            updated_at: now.to_string(),
+            created_at: created_at.to_string(),
+            updated_at: updated_at.to_string(),
             deleted_at: None,
         })
     }

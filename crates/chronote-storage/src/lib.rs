@@ -6,6 +6,7 @@
 mod backup;
 mod db;
 mod error;
+mod import;
 mod links;
 mod notes;
 #[cfg(any(debug_assertions, test))]
@@ -24,6 +25,7 @@ pub use backup::{
 pub use chronote_core::views::notes::NoteSearchHit;
 pub use db::Db;
 pub use error::StorageError;
+pub use import::{ImportPreview, NoteImport, NotesImported};
 pub use links::{CreatedNote, CreatedTask, LinkOutcome};
 pub use notes::{NoteExportSource, NoteSaveOutcome};
 pub use schema::SCHEMA_VERSION;

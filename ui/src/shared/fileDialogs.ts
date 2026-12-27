@@ -58,6 +58,22 @@ export async function pickOpenPath(options: OpenPathOptions): Promise<string | n
   return typeof picked === "string" ? picked : null;
 }
 
+/** 「打开文件」对话框（可多选）；取消返回 null。调试钩子预设的是单个路径，包成一个元素。 */
+export async function pickOpenPaths(options: OpenPathOptions): Promise<string[] | null> {
+  const injected = await injectedDialogPath();
+  if (injected !== null) return [injected];
+  const picked = await open({
+    title: options.title,
+    multiple: true,
+    directory: false,
+    filters: options.filters,
+  });
+  if (picked === null) return null;
+  const list = Array.isArray(picked) ? picked : [picked];
+  const paths = list.filter((item): item is string => typeof item === "string" && item !== "");
+  return paths.length > 0 ? paths : null;
+}
+
 /** 选择一个文件夹（技术方案 §26.3「导出全部笔记」用）；取消返回 null。 */
 export async function pickDirectoryPath(options: DirectoryPathOptions): Promise<string | null> {
   const injected = await injectedDialogPath();

@@ -1607,3 +1607,89 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 - **失败原因翻成人话**：助手进程 `runtime::friendly_failure` 把 rig 的英文失败原因按关键词归类成一句能照着做的话（连不上 / 凭据被拒 / 限流或额度 / 找不到地址或模型 / 超时 / 超出上下文窗口 / 返回内容异常 / 其它），**第一行中文、换行后附原文开头（≤400 字）**。关键词取自 rig-core `ProviderError` 的 Display 文本（`HttpError:` / `invalid authentication:` / `UrlError:` / `JsonError:` …）与 reqwest 的状态行（`401 Unauthorized` / `404 Not Found`）。前端 `errorParts` 分两段排（原文小号次要文字），对话导出对错误的每一行都加 `>` 引用。
 - **浮层菜单项**加了可选 `icon` 与 `meta`（`FloatLayer.MenuItem`）：对话菜单的对勾与「最近用过」时间靠它们，菜单组件仍只有一套。
 - **走查脚本的选择器跟着变了**：助手回答在 `.agent-md`（不是气泡），工具行在过程线里（`data-role="tool"` / `"tool-live"`，`data-tool-name` 不变）；**回合结束后过程线收起，步骤不在 DOM 里**，要断言步骤先点 `.agent-trail-head` 展开。
+
+## 29. 从印象笔记导入笔记（2026-12-27，所有者要求）
+
+界面口径见 ui-design S24；验收记录 `docs/reports/evernote-import-2026-12-27.md`。所有者选定的三项取舍：只做 `.enex`；笔记本 / 标签记在正文末尾；保留原来的创建与更新时间。图片与附件**不导入**（产品文档把附件排除在外——这是所有者批准的导入扩展，不是附件系统）。**认的是内容不是扩展名**：印象笔记导出的 `.notes` 是同一种结构；但印象笔记 2022 年起导出的 `.notes` 把正文加密了（`content encoding="base64:aes"`，密钥不公开），这种文件整个拒绝并说明原因（§29.4）。
+
+### 29.1 分层与管线
+
+- **解析与转换（`chronote-markdown`）**：新依赖 `quick-xml = "0.42"`（已在依赖树里：tauri-codegen → plist，不新增包；开 `escape-html` 让它认 HTML 命名实体）。
+  - `enex.rs`：`parse_enex(BufRead) -> EnexExport` 用 `read_event_into` **流式**读，`<resource>` 里的 `<data>` / `<recognition>` 只跳过、不进内存；按「父路径 / 元素名」把文字记进当前笔记或资源。根元素不是 `en-export` → `EnexError::NotEnex`；XML 坏掉 → `EnexError::Malformed`；`content` 带 `encoding`：`base64:aes`（印象笔记的加密导出）→ `EnexError::Encrypted`，其它值 → `EnexError::UnsupportedEncoding`，两种都在读到第一个 `content` 的开始标签时就返回、不读后面的密文；标签没闭合是容错的（各家客户端导出未必严格）。`enex_stamp` 把 `YYYYMMDDTHHMMSSZ` 换成时简的 RFC 3339 毫秒写法（模块不引 chrono）。`build_import_note` / `compose_import_note` 组装：标题截到上限，正文 = Markdown + 页脚，超上限截断并加「（正文过长，已截断）」。
+  - `enml.rs`：`enml_to_markdown(enml, resources)` 先建一棵很小的 DOM，再「块 → 行内」两段递归输出。`escape_plain_text` 是退成纯文字时的兜底转义；`markdown_link` 处理目标里的空格 / 括号 / 尖括号。
+- **存储（`chronote-storage::import`）**：`NoteImport { title, body, created_at, updated_at }`；`Db::preview_import`（试运行）与 `Db::import_notes`（整批一个 `BEGIN IMMEDIATE`，逐条 `insert_note_row`，提交后清摘录缓存）用**同一套去重**：键 = 标题（去首尾空白）+ 创建时间，已存在集合含回收站里的笔记，批内重复也算重复；任何一条校验失败整批回滚。`chronote_core::Note::with_stamps` 让创建 / 更新时间取导入来源的值（`Note::new` 改为调用它）。
+- **应用壳（`src-tauri/src/import.rs`）**：命令 `notes_import_enex(paths, dry_run)`——校验路径（去空白、去重、必须存在）→ 阻塞线程池里 `read_files` → 试运行走 `preview_import`，或经 `commands::run_snapshot_write_outcome` 写库后 `tools::emit_workspace_changed`（导入来自设置窗口，主窗口靠它重读快照）。结果 `EnexImportReport { files, total, new_notes, duplicates, attachments_skipped, truncated, plain_text_fallback }`，试运行与正式导入是同一个形状。命令 `goto_page(page)`（commands.rs）走托盘「前往」的 `tray::dispatch_menu_action("goto:<page>")`：主窗口切页并到前台，复用它那边恢复向导与未保存编辑的保护。
+
+### 29.2 ENML → Markdown 规则
+
+只输出本 crate 渲染器支持的语法（白名单见 §8；四至六级标题本就降为三级）：
+
+| ENML | Markdown |
+| --- | --- |
+| `div` / `p`（只含行内内容） | 段落；空的 `<div><br/></div>` 只当分段 |
+| `h1`～`h6` | `#`～`###` |
+| `ul` / `ol` / `li`（嵌套、`ol start`） | `-` / `N.`，嵌套缩进 |
+| 段首或 `li` 开头的 `en-todo` | 勾选列表项 `- [ ]` / `- [x]`；连续的勾选段落并成一条列表 |
+| `pre`；`div style="-en-codeblock:true"` | 围栏代码块（后者内层每个 div 一行） |
+| `code` / `kbd` / `samp` / `tt` | 行内代码（反引号个数避让内容） |
+| `a href` | http(s) → `[文字](目标)`；`evernote://`、`mailto:` 只留文字 |
+| `b` / `strong` / `i` / `em`；`span` / `font` 的粗体 / 斜体样式 | `**` / `*`（相邻的两个强调用不同的标记符，避免连成 `****`） |
+| `u` / `s` / `del` / `sup` / `sub` / 颜色字号 | 纯文字 |
+| `blockquote` | `> ` |
+| 简单 `table` | GFM 表格（第一行当表头，`align` → 对齐）；有合并单元格或块级内容时退成一段一行「a · b · c」 |
+| `br` | 行尾 `\` 硬换行 |
+| `en-media` | 「（图片未导入：文件名）」「（附件未导入：文件名）」；资源按类型 + 出现顺序对上 `<resource>` |
+| `en-crypt` | 「（加密内容未导入）」 |
+| `hr`、`img` | 不输出 / 只留替代文字 |
+
+空白按 HTML 规则折叠（`pre` 内除外；不间断空格保留）。**转义按「够用就行」**：正文在时简里就是 Markdown 源码，只转当前上下文里会被当成语法的东西——`\ * _ \` [ ]`、像标签或实体的 `<` `&`、表格单元格里的 `|`、行首的 `# > - + 1.`。`<` 必须转：渲染器会把原始 HTML 整段丢掉，正文里的 `<div>` 字样不能被吞。集成测试里有一条不变量：样例笔记本转出来的每条正文经 `render_reported` 都不产生降级说明。
+
+### 29.3 页脚、上限与错误策略
+
+- 页脚：空一行 + `---` + 斜体「来自印象笔记 · 笔记本：X · 标签：a、b」（笔记本名 = 文件名去扩展名；没有的不写）+ 网页剪藏的「原文链接：[链接](链接)」。
+- 上限沿用产品规则（标题 200、正文 100,000 个标量；壳侧把 `limits` 传给纯逻辑层）：标题截断，正文截到上限并加「（正文过长，已截断）」，都计入 `truncated`。
+- 时间：导出文件里的时间解析不出来时用导入那一刻；更新早于创建时按创建时间算。
+- **文件级问题整次失败、不写任何东西**：路径不存在、不是导出文件、XML 坏掉（比如导出到一半断掉）、正文加密 / 不认的编码、**正文非空却连一个标签都没有**（那就不是 ENML——退成纯文字只会把乱码导进来；壳侧 `read_files` 守着）。**笔记级问题降级**：正文像标记但不是合法 XML（坏字符引用之类）→ `web::html_to_text` 退成纯文字（再过 `escape_plain_text`）并计入 `plain_text_fallback`；既没标题也没正文的空条目直接不计。
+- 走查钩子与样例：`debug_set_dialog_path` 只预设一个路径（多文件场景直接调命令验证）；`settings-window.test.mjs` 断言卡片与入口按钮存在。样例在 `fixtures/enex/`（`工作.enex`：三条笔记，含资源、加密块、表格、代码块；`空笔记本.enex`、`不是导出.enex`、`坏文件.enex`、`加密导出.notes`：印象笔记的加密导出，密文是占位串），Rust 集成测试与走查脚本共用。走查脚本设 `CHRONOTE_ENEX_REAL=<路径>` 时再拿一个真实导出文件走一遍试运行（只看结论与耗时，内容不进脚本、不进日志）。
+
+### 29.4 真实导出文件核对（2026-12-27）
+
+所有者从印象笔记导出了一个真实笔记本交给导入器试跑（32 MB，26 条笔记，2012–2021 年）。结论：
+
+- 结构与解析器的假设一致：元素路径只有 `en-export/note/{title, content, created, updated, tag, note-attributes/{author, source, source-url}, resource/{data, mime, width, height, recognition, resource-attributes/{file-name, source-url, timestamp, camera-make}}}`。`resource-attributes` 下也有 `source-url`（资源自己的来源网址）——解析器按完整路径取值，不会把它当成笔记的原文链接。**26 条里只有 3 条有 `<updated>`**：缺更新时间的按创建时间算，29.3 的兜底正好覆盖。
+- 但 26 条的正文**全部**是 `content encoding="base64:aes"`：印象笔记 2022 年起只导出加密的 `.notes`（密钥不公开，Obsidian / Bear 等同样读不了）。导入器对这种文件整个拒绝并说明原因。修正之前它会落到「退成纯文字」的兜底、把 26 条密文当正文导进去——**单条降级的兜底只能给「像标记但坏了」的正文用**，这是真实文件试跑补上的约束（样例文件是照格式手做的，没有这个属性）。
+- 导入器不做解密。要从印象笔记账号拿到没加密的 `.enex`，已知的路是开源工具 `evernote-backup`（`init-db --backend china` → `sync` → `export <目录>`，按笔记本各出一个 `.enex`，时间与标签都在）；装不装是所有者的决定。验证记录见验收记录 §7。所有者随后选了时简自己做（开发者 Token，§30），这条路留作备选。
+
+## 30. 从印象笔记账号导入（开发者 Token，2026-12-27，所有者要求）
+
+界面口径见 ui-design S25；验收记录 `docs/reports/evernote-account-import-2026-12-27.md`。这是 §29.4「印象笔记 2022 年起只导出加密的 `.notes`」的出路：不走文件，时简用所有者的**开发者 Token**（印象笔记网页版 Developer Tokens 页面生成，约 7 天过期）经官方云接口只读取回笔记，再走 §29 同一条管线。它是 AGENTS「不做账号 / 同步」的**唯一例外**，边界是：只读、一次性、不保存 Token、不做同步。参考实现是开源的 `evernote-backup`（MIT）——协议与调用照它核对，代码从 Thrift 二进制协议起自己写。
+
+### 30.1 协议与调用
+
+- **传输**：EDAM over Thrift。`POST https://app.yinxiang.com/shard/{分片}/notestore`，请求体与响应体都是 Thrift **二进制协议**（头 `accept / content-type: application/x-thrift`，另带 `x-feature-version: 3`）；URL 只在 Rust 里（守卫第 3 条）。客户端是 `reqwest::blocking`，与 `web.rs` 的外联客户端同一写法（跟随系统代理，**不**加 `.no_proxy()`），UA `Chronote/<版本> (developer-token import)`——实测开发者 Token 不需要伪装成官方客户端。
+- **`src-tauri/src/thrift.rs`**：二进制协议的最小编解码。写消息头用严格模式（`0x8001_0000 | 类型`、方法名、序号），读兼容严格 / 非严格；结构体按「类型 + 字段号」逐个读，不认识的字段按类型递归跳过（深度上限 64）；所有读取做边界检查（长度非负且不超过剩余字节、元素个数不超过剩余字节），坏数据返回 `ThriftError`，不 panic。`Writer::i64 / list / map` 与 `Reader::boolean` 线上用不到，只在单测里（`#[cfg(test)]`）。
+- **`src-tauri/src/edam.rs`**：Token 解析与过期检查（`S=` 分片、`E=` 十六进制毫秒；缺字段或分片不是 `s` + 数字 → 格式不对；过期在发请求之前就判断）；只读客户端 `EdamClient` 与五个调用（参数编号对照官方 SDK 的 argspec 核过）：
+
+| 调用 | 参数（字段号） | 取什么 |
+| --- | --- | --- |
+| `listNotebooks` | 1 Token | 自己的笔记本：GUID（字段 1）、名字（2） |
+| `listTags` | 1 Token | 标签 GUID（1）→ 名字（2） |
+| `findNoteCounts` | 1 Token、2 `NoteFilter`（空）、3 `withTrash = false` | 一次拿到各笔记本条数（`NoteCollectionCounts` 字段 1：map<string, i32>） |
+| `findNotesMetadata` | 1 Token、2 `NoteFilter{4 notebookGuid}`、3 offset、4 maxNotes = 250、5 `NotesMetadataResultSpec{2, 6, 7}` | 按笔记本分页列笔记的元数据（`NotesMetadataList`：2 总数、3 本页） |
+| `getNote` | 1 Token、2 GUID、3 withContent = true、4～6 = false | 一条笔记的正文与资源的类型 / 文件名（`Note`：1 GUID、2 标题、3 正文、6 / 7 / 8 创建 / 更新 / 删除、11 笔记本、12 标签、13 资源、14 属性；`Resource`：4 MIME、11 属性里的 10 文件名；`NoteAttributes`：13 作者、14 来源、15 原文链接） |
+
+  响应的结果结构体：0 成功、1 `EDAMUserException{1 errorCode, 2 parameter}`、2 `EDAMSystemException{1 errorCode, 2 message, 3 rateLimitDuration}`、3 `EDAMNotFoundException`；消息类型是 Exception 时是 `TApplicationException{1 message}`。
+- **重试与限流**：传输层问题（连接 / 超时 / 5xx / 429）最多 6 次，0.5 s 起翻倍、封顶 8 s；请求过 `RequestGate` 全局限速（所有线程合计 1.5 秒一次）。**限流按「API Key + 用户」每小时一个窗口、整点重置，次数不公布**——实测这个账号约 490 条/小时（2026-12-28：456 条 + 几次元数据后即被要求等到下一个整点；间隔只影响节奏、不影响配额）。撞上限流：全体暂停到服务端说的时刻再继续（进度面板显示「印象笔记限制了请求频率，约 N 分钟后继续…」，暂停期间每 5 秒刷新倒计时），并把间隔放慢（封顶 3 秒）；暂停上限 70 分钟（按小时的正常等待都在其中），每次暂停计一次、超过 12 次或要求等超过 70 分钟 → 交给编排层体面中止。
+- **错误映射**（都是能照着做的中文）：`BAD_DATA_FORMAT / INVALID_AUTH / AUTH_EXPIRED` 且参数是 `authenticationToken` → Token 格式不对 / 无效 / 已过期（都指回「开发者 Token 页面重新生成」）；`PERMISSION_DENIED` → 没有权限；系统异常 → 请求受限或「印象笔记返回错误（码）文案」；传输错误 → 「连不上印象笔记…请检查网络或代理」；响应读不懂 → 「可能是接口变了」。服务端回传的文字进文案前先把 Token 换成 `***`（`edam::scrub`）。
+
+### 30.2 编排（`src-tauri/src/import.rs`）
+
+- 与文件导入共用 `prepare_note`（ENML → Markdown、纯文字兜底、截断、时间兜底）：EDAM 的笔记经 `to_enex_note` 变成 `EnexNote`（标签按 GUID 换成名字、资源只留类型与文件名），页脚用**印象笔记里真实的笔记本名**；毫秒时间戳先写成 `YYYYMMDDTHHMMSSZ` 再走 §29 的换算，两条入口落库的格式完全一致。
+- 命令 `evernote_notebooks(token)`：`listNotebooks` + `findNoteCounts`，只列有笔记的笔记本，按条数降序。
+- 命令 `notes_import_evernote(token, notebooks)`：
+  1. `reading`：所选笔记本的笔记列表（只有元数据）与标签名；
+  2. 用 `Db::import_new_flags`（存储层；去重规则只有 `mark_new` 这一处，`preview_import` / `import_notes` 都走它）按「标题 + 创建时间」标出哪些没导入过，**只给这些下载正文**——导过一次之后再导，几秒钟就完；回收站里的（`deleted` 非空）直接不算；
+  3. `downloading`：2 个 `spawn_blocking` 线程各建各的客户端并发 `getNote`（速率由闸门统一管），连续分段分活；进度经 `evernote-import-progress` 事件（`emit_to("settings")`，≥150 ms 或完成时才发）报给设置窗口；一个线程出错就置位取消标记，其它线程干完手头这条就停；撞上限流由第一个撞上的线程安排**全体暂停到下一个整点**（≤70 分钟自动等，进度面板倒计时；暂停次数超过 12 次或要求等超过 70 分钟才中止）；
+  4. `saving`：写入线程攒够 200 条就提交一批（单事务 + 重建快照 + `workspace-changed`），下载结束后把剩余的写完。限流等得起就一路导完（2562 条约 5 小时、经历约 5 次暂停）；真正中止时已写入的保留，报告带 `interrupted`（原因 + 还剩多少条，再导一次接着导）。
+- 结果复用 `EnexImportReport`（`file` / `notebook` 都填笔记本名，`total` 含没下载的重复条目），完成面板与文件导入是同一张。
+- **Token 的去向**：只经命令参数进 Rust（解析成 `DeveloperToken`——`Debug` 手写、不打印原文；错误文案里出现 Token 的地方换成 `***`）；前端把它放在不受控的输入框与几张面板的闭包里，不进组件状态、面板一换就没了。不落盘、不进日志（日志只记「几个笔记本、共几条、要下载几条 / 新导入几条、跳过几条」）。界面里不出现带协议头的地址（守卫第 3 条），Token 页面的地址只写主机与路径。

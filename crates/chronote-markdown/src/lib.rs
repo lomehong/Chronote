@@ -11,6 +11,18 @@
 //! - 主题分隔线不在白名单内，不输出。
 //!
 //! 勾选列表只渲染为禁用的复选框：只是展示，不是应用任务。
+//!
+//! 印象笔记 / Evernote 导入（技术方案 §29）也在这个 crate 里：[`enex`] 解析 `.enex` 并组装导入笔记，
+//! [`enml`] 把笔记正文 ENML 转成上面这套受限 Markdown。
+
+pub mod enex;
+pub mod enml;
+
+pub use enex::{
+    build_import_note, compose_import_note, count_media, enex_stamp, parse_enex, EnexError,
+    EnexExport, EnexNote, ImportLimits, ImportNote,
+};
+pub use enml::{enml_to_markdown, escape_plain_text, EnexResource, EnmlError, MarkdownOut};
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use pulldown_cmark_escape::{escape_href, escape_html};

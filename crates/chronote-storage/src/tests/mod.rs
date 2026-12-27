@@ -1,6 +1,7 @@
 //! 存储集成测试：每例一个临时数据库文件（技术方案 11.1）。
 
 mod backup_test;
+mod import_test;
 mod links_test;
 mod locking_test;
 mod notes_test;

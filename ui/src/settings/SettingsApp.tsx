@@ -10,6 +10,8 @@ import type {
   AutoBackupStatus,
   BackupCounts,
   CaptureSettings,
+  EnexImportReport,
+  EvernoteCatalog,
   SettingsInfo,
   SettingsOpenRequest,
   ThemePref,
@@ -35,8 +37,11 @@ import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
 import { isEditableTarget, isShortcutHelpKey } from "../shared/keymap.ts";
 import { SheetView, type SheetModel } from "../shared/Sheet.tsx";
 import { WindowControls } from "../app/WindowControls.tsx";
-import { pickBackupOpenPath, pickBackupSavePath, pickDiagnosticsSavePath } from "./dialogs.ts";
+import { pickBackupOpenPath, pickBackupSavePath, pickDiagnosticsSavePath, pickEnexOpenPaths } from "./dialogs.ts";
 import { pickDirectoryPath } from "../shared/fileDialogs.ts";
+import { confirmActionLabel, confirmLines, doneLines, nothingToImportText } from "./enexImport.ts";
+import { interruptedText, notebookSummary } from "./evernoteImport.ts";
+import { EvernoteImportProgress } from "./EvernoteImportProgress.tsx";
 import { fmtBytes, isUpdateBusy, updateStatusText } from "./updates.ts";
 
 type SettingsView = "general" | "data" | "trash" | "appearance" | "agent" | "about";
@@ -720,6 +725,310 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
     });
   };
 
+  // ---------- 从印象笔记导入（技术方案 §29，界面 S24） ----------
+  const importCheckList = (lines: string[]): ReactNode => (
+    <ul className="check-list">
+      {lines.map((line) => (
+        <li key={line}>
+          <Icon name="check" small />
+          <span>{line}</span>
+        </li>
+      ))}
+    </ul>
+  );
+
+  const confirmImportSheet = (paths: string[], report: EnexImportReport): SheetModel => ({
+    title: "从印象笔记导入？",
+    body: (
+      <>
+        <p>将加入时简的笔记列表：</p>
+        {importCheckList(confirmLines(report))}
+        <p>导入的笔记保留原来的创建与更新时间，按原时间排在笔记列表里。</p>
+      </>
+    ),
+    autofocus: "cancel",
+    actions: [
+      { label: "取消", kind: "secondary", action: "cancel" },
+      { label: confirmActionLabel(report), kind: "primary", action: "go" },
+    ],
+    onAction: (action) => {
+      if (action === "go") void runImport(paths);
+    },
+  });
+
+  const nothingToImportSheet = (report: EnexImportReport): SheetModel => ({
+    title: "没有新的笔记可导入",
+    body: <p>{nothingToImportText(report)}</p>,
+    autofocus: "close",
+    actions: [
+      { label: "知道了", kind: "secondary", action: "close" },
+      { label: "选择其他文件…", kind: "primary", action: "again" },
+    ],
+    onAction: (action) => {
+      if (action === "again") {
+        closeSheet();
+        void startImport();
+      }
+    },
+  });
+
+  /** 导入失败：原因 + 「时简里的笔记没有任何变化」；第二条按钮默认回到选文件。 */
+  const importFailedSheet = (
+    message: string,
+    againLabel = "选择其他文件…",
+    onAgain: () => void = () => void startImport(),
+  ): SheetModel => ({
+    title: "导入失败",
+    body: (
+      <>
+        <p className="bad">{message}</p>
+        <p>时简里的笔记没有任何变化。</p>
+      </>
+    ),
+    autofocus: "close",
+    actions: [
+      { label: "关闭", kind: "secondary", action: "close" },
+      { label: againLabel, kind: "primary", action: "again" },
+    ],
+    onAction: (action) => {
+      if (action === "again") {
+        closeSheet();
+        onAgain();
+      }
+    },
+  });
+
+  /** 导入完成：条数清单 +「去笔记页看看」；文件导入与账号导入共用。
+   *  `interruptedNote` 有值时是「先导到这里」（账号导入被限流中止，已导入的都保留着）。 */
+  const importDoneSheet = (report: EnexImportReport, interruptedNote?: string): SheetModel => ({
+    title: interruptedNote ? "先导到这里" : "导入完成",
+    body: (
+      <>
+        {importCheckList(doneLines(report))}
+        {interruptedNote ? <p className="warn">{interruptedNote}</p> : null}
+      </>
+    ),
+    autofocus: "notes",
+    actions: [
+      { label: "知道了", kind: "secondary", action: "close" },
+      { label: "去笔记页看看", kind: "primary", action: "notes" },
+    ],
+    onAction: async (action) => {
+      if (action !== "notes") return;
+      // 主窗口切到笔记页并到前台；设置窗口用不着了，一并关掉
+      try {
+        await ipc.gotoPage("notes");
+      } catch {
+        // 切不了页也只是留在设置里
+      }
+      void getCurrentWindow().close();
+    },
+  });
+
+  /** 选文件 → 解析（试运行）→ 确认。对话框里取消不做任何事。 */
+  const startImport = async (): Promise<void> => {
+    if (busyRef.current) return;
+    setNotice(null);
+    busyRef.current = true;
+    try {
+      let paths: string[] | null = null;
+      try {
+        paths = await pickEnexOpenPaths();
+      } catch (e) {
+        setNotice({ kind: "error", title: "无法选择文件", body: toIpcError(e).message });
+        return;
+      }
+      if (!paths) return;
+      openSheet(staticSheet("正在读取…", "正在解析所选的印象笔记导出文件。"));
+      try {
+        const report = await ipc.notesImportEnex(paths, true);
+        swapSheet(report.new_notes > 0 ? confirmImportSheet(paths, report) : nothingToImportSheet(report));
+      } catch (e) {
+        swapSheet(importFailedSheet(toIpcError(e).message));
+      }
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
+  const runImport = async (paths: string[]): Promise<void> => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    try {
+      swapSheet(staticSheet("正在导入…", "正在把笔记写进时简。"));
+      let report: EnexImportReport;
+      try {
+        report = await ipc.notesImportEnex(paths, false);
+      } catch (e) {
+        swapSheet(importFailedSheet(toIpcError(e).message));
+        return;
+      }
+      swapSheet(importDoneSheet(report));
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
+  // ---------- 从印象笔记账号导入（技术方案 §30，界面 S25） ----------
+  // 开发者 Token 不进组件状态：它只存在于输入框与几张面板的闭包里，面板一换就没了（不保存）。
+
+  /** Token 面板：说明 + 密码式输入框（与 API Key 同款，不受控）+ 行内错误；回车即连接。
+   *  `token` 是连接失败后带回来重新填进输入框的值，免得再粘贴一次。 */
+  const evernoteTokenSheet = (error: string | null, token: string): SheetModel => ({
+    title: "从印象笔记账号导入",
+    body: (
+      <>
+        <p>
+          登录印象笔记网页版，在「开发者 Token」页面（app.yinxiang.com/api/DeveloperToken.action）生成一个
+          Token，粘贴到下面。Token 只用于这次导入，不会保存。
+        </p>
+        <label className="set-field">
+          <span className="set-label">开发者 Token</span>
+          <input
+            className="field"
+            id="evernote-token"
+            type="password"
+            defaultValue={token}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                evernoteConnect(e.currentTarget.value);
+              }
+            }}
+            onInput={() => {
+              // 一开始打字就把上一次的错误清掉（输入框不受控，换面板不会动它的内容）
+              if (error) swapSheet(evernoteTokenSheet(null, token));
+            }}
+            placeholder="S=s…"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        {error ? <p className="bad">{error}</p> : null}
+      </>
+    ),
+    actions: [
+      { label: "取消", kind: "secondary", action: "cancel" },
+      { label: "连接", kind: "primary", action: "connect" },
+    ],
+    onAction: (action) => {
+      if (action !== "connect") return;
+      const value = document.querySelector<HTMLInputElement>("#evernote-token")?.value ?? "";
+      evernoteConnect(value);
+    },
+  });
+
+  const startAccountImport = (): void => {
+    openSheet(evernoteTokenSheet(null, ""));
+    focusSoon(() => focusFirst("#evernote-token"));
+  };
+
+  /** 连接印象笔记：成功就进笔记本面板，失败把原因写在 Token 面板里（Token 留在输入框里）。 */
+  const evernoteConnect = (token: string): void => {
+    if (busyRef.current) return;
+    const trimmed = token.trim();
+    if (!trimmed) {
+      swapSheet(evernoteTokenSheet("请先粘贴开发者 Token。", token));
+      return;
+    }
+    busyRef.current = true;
+    swapSheet(staticSheet("正在连接印象笔记…", "正在用这个 Token 读取笔记本清单。"));
+    void (async () => {
+      try {
+        const catalog = await ipc.evernoteNotebooks(trimmed);
+        if (catalog.notebooks.length === 0) {
+          swapSheet({
+            title: "没有可导入的笔记本",
+            body: <p>这个印象笔记账号里没有笔记。</p>,
+            autofocus: "close",
+            actions: [{ label: "知道了", kind: "secondary", action: "close" }],
+            onAction: () => {},
+          });
+          return;
+        }
+        swapSheet(
+          evernoteNotebookSheet(catalog, new Set(catalog.notebooks.map((nb) => nb.guid)), trimmed),
+        );
+      } catch (e) {
+        swapSheet(evernoteTokenSheet(toIpcError(e).message, trimmed));
+        focusSoon(() => focusFirst("#evernote-token"));
+      } finally {
+        busyRef.current = false;
+      }
+    })();
+  };
+
+  /** 笔记本面板：勾选列表 + 汇总。按钮文字是固定的——勾选变化时重新换入这张面板，
+   *  SheetView 只在标题或按钮变化时才重新聚焦，这样焦点不会从勾选框跳走。 */
+  const evernoteNotebookSheet = (
+    catalog: EvernoteCatalog,
+    selected: ReadonlySet<string>,
+    token: string,
+  ): SheetModel => ({
+    title: "选择要导入的笔记本",
+    body: (
+      <>
+        <p>共 {catalog.total} 条笔记。勾选要导入的笔记本（回收站里的不导）：</p>
+        <ul className="pick-list">
+          {catalog.notebooks.map((nb) => (
+            <li key={nb.guid}>
+              <label className="pick-row">
+                <input
+                  type="checkbox"
+                  className="cb"
+                  checked={selected.has(nb.guid)}
+                  onChange={() => {
+                    const next = new Set(selected);
+                    if (next.has(nb.guid)) next.delete(nb.guid);
+                    else next.add(nb.guid);
+                    swapSheet(evernoteNotebookSheet(catalog, next, token));
+                  }}
+                />
+                <span className="pick-name">{nb.name}</span>
+                <span className="meta">{nb.notes} 条</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        <p className="meta">{notebookSummary(catalog, selected)}</p>
+      </>
+    ),
+    actions: [
+      { label: "取消", kind: "secondary", action: "cancel" },
+      { label: "导入所选", kind: "primary", action: "go" },
+    ],
+    autofocus: "go",
+    onAction: (action) => {
+      if (action !== "go") return;
+      const picked = catalog.notebooks.filter((nb) => selected.has(nb.guid)).map((nb) => nb.guid);
+      if (picked.length === 0) return false;
+      void runAccountImport(token, picked);
+    },
+  });
+
+  /** 下载并导入所选笔记本：进行中面板不可关闭，结束后换成完成 / 失败面板（Token 随面板一起丢掉）。 */
+  const runAccountImport = async (token: string, notebooks: string[]): Promise<void> => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    swapSheet({
+      title: "正在导入…",
+      body: <EvernoteImportProgress />,
+      staticBackdrop: true,
+      actions: [],
+      onAction: () => {},
+    });
+    try {
+      const report = await ipc.notesImportEvernote(token, notebooks);
+      swapSheet(
+        importDoneSheet(report, report.interrupted ? interruptedText(report) : undefined),
+      );
+    } catch (e) {
+      swapSheet(importFailedSheet(toIpcError(e).message, "重新开始", startAccountImport));
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
   // ---------- 助手 / 本地 MCP（可选扩展） ----------
   const applyAgentCfg = (cfg: AgentSettings, resetForm: boolean): void => {
     setAgentCfg(cfg);
@@ -1202,6 +1511,30 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
             >
               <Icon name="doc" small />
               导出全部笔记…
+            </button>
+          </div>
+        </div>
+        <div className="set-card">
+          <h3>从印象笔记导入</h3>
+          <p>选印象笔记 / Evernote 导出的 .enex 文件（每个笔记本一个，可多选），或者用印象笔记的开发者 Token 直接从账号导入。印象笔记 2022 年起导出的 .notes 是加密的，时简读不了。笔记保留原来的创建与更新时间，笔记本和标签记在正文末尾；图片和附件不会导入，正文里会留一行说明。</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              data-action="import-enex"
+              onClick={() => void startImport()}
+            >
+              <Icon name="doc" small />
+              导入笔记…
+            </button>
+            <button
+              type="button"
+              className="btn"
+              data-action="import-evernote"
+              onClick={startAccountImport}
+            >
+              <Icon name="external" small />
+              用 Token 导入…
             </button>
           </div>
         </div>

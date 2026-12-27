@@ -248,6 +248,22 @@ fn note_title_may_be_empty_and_displays_unnamed() {
 }
 
 #[test]
+fn note_with_stamps_keeps_the_original_times_and_validates_the_same() {
+    let created = "2018-03-05T09:30:00.000Z";
+    let updated = "2020-09-12T08:00:00.000Z";
+    let n = Note::with_stamps("n1", " 导入的笔记 ", "正文", created, updated).unwrap();
+    assert_eq!(n.title, "导入的笔记");
+    assert_eq!(n.created_at, created);
+    assert_eq!(n.updated_at, updated);
+    assert!(n.deleted_at.is_none());
+
+    let e = Note::with_stamps("n2", &"题".repeat(201), "", created, updated).unwrap_err();
+    assert_eq!((e.field.as_str(), e.rule.as_str()), ("title", "too_long"));
+    let e = Note::with_stamps("n3", "", &"文".repeat(100_001), created, updated).unwrap_err();
+    assert_eq!((e.field.as_str(), e.rule.as_str()), ("body", "too_long"));
+}
+
+#[test]
 fn note_body_limit_100000_scalars() {
     let ok = "文".repeat(limits::NOTE_BODY_MAX);
     let n = Note::new("n1", "长文", &ok, NOW).unwrap();

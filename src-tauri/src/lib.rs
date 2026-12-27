@@ -7,11 +7,14 @@ mod auto_backup;
 mod capture;
 mod commands;
 mod diagnostics;
+mod edam;
 mod error;
 mod export;
+mod import;
 mod logging;
 mod mcp;
 mod state;
+mod thrift;
 mod tools;
 mod tray;
 mod tray_menu;
@@ -154,6 +157,7 @@ pub fn run() {
         commands::flush_main,
         commands::flush_respond,
         commands::focus_main_window,
+        commands::goto_page,
         commands::view_task_links,
         commands::view_note_links,
         commands::link_add,
@@ -194,6 +198,9 @@ pub fn run() {
         diagnostics::diagnostics_export,
         export::note_export_markdown,
         export::notes_export_all,
+        import::notes_import_enex,
+        import::evernote_notebooks,
+        import::notes_import_evernote,
         logging::client_log,
         commands::tray_close_set,
         tray_menu::tray_menu_ready,
@@ -256,6 +263,7 @@ pub fn run() {
         commands::flush_main,
         commands::flush_respond,
         commands::focus_main_window,
+        commands::goto_page,
         commands::view_task_links,
         commands::view_note_links,
         commands::link_add,
@@ -296,6 +304,9 @@ pub fn run() {
         diagnostics::diagnostics_export,
         export::note_export_markdown,
         export::notes_export_all,
+        import::notes_import_enex,
+        import::evernote_notebooks,
+        import::notes_import_evernote,
         logging::client_log,
         commands::tray_close_set,
         tray_menu::tray_menu_ready,

@@ -443,6 +443,64 @@ export interface NotesExported {
   files: string[];
 }
 
+/** 印象笔记导入里的一个导出文件（一个 .enex 通常对应一个笔记本）；Rust 侧在 import.rs */
+export interface EnexFileSummary {
+  /** 用户选的路径 */
+  file: string;
+  /** 笔记本名：文件名去掉扩展名 */
+  notebook: string;
+  /** 文件里可导入的笔记条数 */
+  notes: number;
+}
+
+/** 从印象笔记导入（命令 notes_import_enex）的结果；试运行与正式导入是同一个形状，Rust 侧在 import.rs */
+export interface EnexImportReport {
+  files: EnexFileSummary[];
+  /** 所有文件里的笔记总条数 */
+  total: number;
+  /** 这次会导入 / 已经导入的条数 */
+  new_notes: number;
+  /** 之前导入过（标题 + 创建时间相同）、这次跳过的条数 */
+  duplicates: number;
+  /** 正文里没能导入的图片与附件总数 */
+  attachments_skipped: number;
+  /** 标题或正文超长、被截断的条数 */
+  truncated: number;
+  /** 正文不是合法 XML、退成纯文字导入的条数 */
+  plain_text_fallback: number;
+  /** 只有账号导入会设：没跑完但已分批写入了一部分（再导一次会接着导）；Rust 侧在 import.rs */
+  interrupted?: {
+    /** 中止的原因（可直接显示） */
+    reason: string;
+    /** 还有多少条没导 */
+    remaining: number;
+  };
+}
+
+/** 用开发者 Token 连上印象笔记账号后的一个笔记本（只列有笔记的）；Rust 侧在 import.rs */
+export interface EvernoteNotebook {
+  guid: string;
+  name: string;
+  notes: number;
+}
+
+/** 命令 evernote_notebooks 的结果：按条数从多到少 */
+export interface EvernoteCatalog {
+  notebooks: EvernoteNotebook[];
+  /** 全部笔记本的笔记总数 */
+  total: number;
+}
+
+/** 账号导入的进度（事件 evernote-import-progress 的载荷）；Rust 侧在 import.rs */
+export interface EvernoteImportProgress {
+  /** reading：读笔记本与笔记列表；downloading：逐条取正文；waiting：印象笔记限流，暂停 wait_secs 秒后继续；saving：写库 */
+  phase: "reading" | "downloading" | "waiting" | "saving";
+  done: number;
+  total: number;
+  /** 只在 waiting 时有意义：还要等多少秒 */
+  wait_secs: number;
+}
+
 /** 快速捕获的设置与热键状态（命令 capture_settings_get / capture_settings_set 的返回）；Rust 侧在 capture.rs */
 export interface CaptureSettings {
   /** 开关：关着时不注册热键，也不响应 */

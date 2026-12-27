@@ -11,6 +11,8 @@ import type {
   BackupRestored,
   CaptureSettings,
   DiagnosticsExported,
+  EnexImportReport,
+  EvernoteCatalog,
   LinkOutcome,
   NewTask,
   Note,
@@ -458,6 +460,30 @@ export function noteExportMarkdown(noteId: string, path: string): Promise<NoteEx
 /** 把全部笔记各写成一个 .md 文件到指定文件夹（已有的文件不覆盖）。 */
 export function notesExportAll(dir: string): Promise<NotesExported> {
   return invoke<NotesExported>("notes_export_all", { dir });
+}
+
+// ---------- 印象笔记导入（技术方案 §29） ----------
+
+/** 解析所选的印象笔记导出文件（.enex）并导入其中的笔记；`dryRun` 只解析、数出会导入多少条，不写库。 */
+export function notesImportEnex(paths: string[], dryRun: boolean): Promise<EnexImportReport> {
+  return invoke<EnexImportReport>("notes_import_enex", { paths, dryRun });
+}
+
+/** 让主窗口切到某个页面并叫到前台（导入完成后的「去笔记页看看」）。 */
+export function gotoPage(page: "today" | "tasks" | "plan" | "notes" | "review" | "agent"): Promise<void> {
+  return invoke<void>("goto_page", { page });
+}
+
+// ---------- 从印象笔记账号导入（技术方案 §30） ----------
+
+/** 用开发者 Token 连接印象笔记，读取笔记本清单与条数（只读；Token 不保存）。 */
+export function evernoteNotebooks(token: string): Promise<EvernoteCatalog> {
+  return invoke<EvernoteCatalog>("evernote_notebooks", { token });
+}
+
+/** 从印象笔记账号导入所选笔记本里的笔记（只读；中途出错什么都不写）。进度经 evernote-import-progress 事件推送。 */
+export function notesImportEvernote(token: string, notebooks: string[]): Promise<EnexImportReport> {
+  return invoke<EnexImportReport>("notes_import_evernote", { token, notebooks });
 }
 
 // ---------- 快速捕获（技术方案 §26.2） ----------

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE en-export SYSTEM "http://xml.evernote.com/pub/evernote-export2.dtd">
+<en-export export-date="20261227T131410Z" application="Evernote/Windows" version="6.x">
+<note><title>加密导出的样例</title><content encoding="base64:aes"><![CDATA[UExBQ0VIT0xERVIgQ0lQSEVSVEVYVCBGT1IgVEhFIFRFU1QgRklYVFVSRSBPTkxZIC0gTk9UIFJF
+QUwgREFUQSAwMTIzNDU2Nzg5IEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaIGFiY2RlZmdoaWpr
+bG1ub3BxcnN0dXZ3eHl6]]></content><created>20180305T093000Z</created><updated>20200912T080000Z</updated><tag>工作</tag><note-attributes><author>me@example.com</author><source>web.clip7</source><source-url>https://example.com/clip</source-url></note-attributes><resource><data encoding="base64">AAAA</data><mime>image/jpeg</mime><width>640</width><height>480</height><recognition><![CDATA[<?xml version="1.0"?><recoIndex objID="..."/>]]></recognition><resource-attributes><source-url>https://example.com/1.jpg</source-url><file-name>照片.jpg</file-name><camera-make>test</camera-make></resource-attributes></resource></note>
+<note><title>第二条</title><content encoding="base64:aes"><![CDATA[UExBQ0VIT0xERVIgQ0lQSEVSVEVYVCBGT1IgVEhFIFRFU1QgRklYVFVSRSBPTkxZIC0gTk9UIFJF
+QUwgREFUQSAwMTIzNDU2Nzg5IEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaIGFiY2RlZmdoaWpr
+bG1ub3BxcnN0dXZ3eHl6]]></content><created>20210101T000000Z</created></note>
+</en-export>
