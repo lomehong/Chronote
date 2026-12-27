@@ -89,3 +89,15 @@
 | 回合进行中可以继续打下一条 | 输入框恢复 `disabled`，占位文案一并恢复 |
 | 错误里保留英文原文 | `friendly_failure` 只返回第一行 |
 | 对话菜单按最近使用排序 | `agent::session_summaries` 改回 `created_at` 顺序 |
+
+## 8. v0.2.10 发布验证（2026-12-27 UTC 发布）
+
+- **发布决定**：汇报里写明了「发布检查单第 3 节『助手页重设计的观感』未经所有者亲眼确认」与「真实模型联调门仍未过」，所有者仍指示「发新版」（v0.2.7 / v0.2.9 先例：汇报列明、所有者决定）。
+- **发版前的门**：全量门在要提交的树上复跑——fmt、clippy（workspace / all-targets）、`cargo test --workspace`（217 通过 / 4 忽略）、结构守卫、前端 115 项 + 构建、`node scripts/verify-release-version.mjs v0.2.10`；检查单第 1 节的 **release 配置 clippy**（`cargo clippy -p chronote --release --jobs 2 -- -D warnings`）通过（2 分 09 秒，无告警）。`perf-ui-smoke` 未跑（本批不涉及列表 / 编辑器 / 笔记渲染路径）。
+- **提交与推送**：特性提交 `d7ccb3f`（v0.2.10，含版本号四处 + Cargo.lock、代码与全部文档、三张入库截图）。经系统代理推送在 5 分钟后超时，改为直连推送成功。
+- **CI run 52081954527** 通过（08:32:34Z → 08:36:11Z）后在它上面打轻量 tag `v0.2.10` 并推送。
+- **Release run 52082459160**：08:37:10Z → 09:06:34Z（约 29.5 分钟），结论 success；Release 于 09:05:39Z 发布，非草稿、非预发布。
+- **资产验证**：`Chronote_0.2.10_x64-setup.exe` 15,319,065 字节，SHA-256 `682a8fadafa29f26a586b0596bd142695d28f7435bea5c0bb57b5f5a0b20e582`；`node scripts/verify-release.mjs 0.2.10 <空目录>` **7 / 7 通过**（安装包经代理下载过慢，直连续传补齐后校验）。
+- **发布说明**：首次补上 `docs/release-update.md` §6 要求的两行固定说明（「数据库结构变更：否」「回滚方式：直接覆盖安装」）——v0.2.7～v0.2.9 的发布说明只有自动生成的变更对比，这一项此前并未落实。
+- **解包冒烟**：runner 上仍是 SUMMARY 3 / 4（Windows runner 镜像缺 WebView2 运行时，`continue-on-error` 显示为成功，已从步骤日志核实——与 v0.2.6～v0.2.9 相同）。**本机 9 / 9 通过**（主窗口加载、数据可打开、版本 0.2.10 一致、数据库可写、助手进程能拉起、经托盘「退出」正常结束）——v0.2.6～v0.2.9 的验收记录里都没有本机对着发布安装包跑通的记录。顺带修了脚本自己的陈旧调用：`scripts/unpacked-smoke.mjs` 还在调用 v0.2.8 已删除的 `updates_set_auto`，此前 runner 上从没跑到这一步所以一直没暴露。
+- **待补验**：所有者亲眼确认助手页观感（检查单第 3 节）；真实模型联调门（`docs/reports/assistant-usability-2026-12-26.md` §6）；已安装应用的在线升级到 0.2.10（下次启动时发生）。

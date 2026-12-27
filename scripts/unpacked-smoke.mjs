@@ -252,7 +252,7 @@ async function run() {
     !expected || settings.app_version === expected,
     `应用 ${settings.app_version}${expected ? ` / 期望 ${expected}` : ""}`,
   );
-  await cdp.invoke("updates_set_auto", { autoUpdate: false });
+  // 自动检查固定开启（v0.2.8 起没有开关，`updates_set_auto` 命令已删除）；更新端点在启动时就指向了不可达的本机地址，不会真的联网。
   const today = new Date();
   const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   const task = await cdp.invoke("task_create", {
