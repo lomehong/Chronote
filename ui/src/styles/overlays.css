@@ -83,6 +83,13 @@
 .menu-item.is-danger:hover { background: var(--accent); color: var(--on-accent); }
 .menu-item[aria-disabled="true"] { color: var(--label-3); cursor: default; }
 .menu-item[aria-disabled="true"]:hover { background: none; color: var(--label-3); }
+/* 菜单项的图标位与右侧说明（助手页的对话切换用；ui-design S23）。只有带图标的菜单才渲染图标位。 */
+.menu-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--ico-sm); color: var(--label-2); }
+.menu-ico .icon { width: var(--ico-sm); height: var(--ico-sm); }
+.menu-item:hover .menu-ico { color: inherit; }
+.menu-label { flex: 1 1 auto; min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.menu-meta { flex: none; margin-left: var(--sp-4); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.menu-item:hover .menu-meta { color: inherit; opacity: .8; }
 .menu-sep { height: 1px; margin: 5px var(--sp-2); background: var(--sep); }
 
 .cal { width: var(--cal-w); padding: var(--sp-3); }

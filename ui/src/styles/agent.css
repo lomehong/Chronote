@@ -1,179 +1,377 @@
-/* 助手页（Agent 扩展）：对话记录、工具轨迹、输入栏；沿用 v0.3 的卡面与 token。 */
+/* 助手页（ui-design S23，2026-12-27 重设计）：对话是「文档」不是「气泡墙」——
+   用户的话是右侧的强调色气泡；助手的回答没有气泡，按笔记正文的字阶直接排在页面上；
+   一回合里连续的工具调用收成一条「过程」线，点了才展开成带竖轨的步骤，每一步再点开才是明细。
+   只引用 tokens.css 的语义令牌；助手分区的青绿只作为「助手在场」的记号（空状态图标块、过程线引导符）。 */
 
+/* ---------- 工具栏：页标题 + 模型名 + 对话切换 + 更多 ---------- */
 .agent-page .toolbar { gap: var(--sp-2); }
-.agent-toolbar-actions { display: flex; align-items: center; gap: var(--sp-2); }
-.agent-content { min-height: 100%; flex: 1; }
-.agent-thread { display: flex; flex-direction: column; gap: 12px; padding-bottom: var(--sp-3); }
-.agent-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.agent-page .page-sub { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-toolbar-actions { display: flex; align-items: center; gap: var(--sp-1); }
+.agent-session { max-width: 240px; }
+.agent-session-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-page .ibtn:disabled { opacity: .38; pointer-events: none; }
+
+/* ---------- 对话栏：居中一列，一行约 45 个汉字 ---------- */
+.agent-content { padding: 0 var(--content-x) var(--sp-10); }
+.agent-column { width: 100%; max-width: 760px; min-width: 0; margin: 0 auto; }
+.agent-column > .notice:first-child { margin-top: var(--sp-4); }
+.agent-thread { display: flex; flex-direction: column; gap: var(--sp-3); padding-top: var(--sp-5); }
+.agent-truncated {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--label-3);
   text-align: center;
-  gap: var(--sp-2);
-  padding: 44px var(--sp-4) var(--sp-6);
-  color: var(--label-2);
 }
-.agent-empty .icon { width: 30px; height: 30px; color: var(--accent); }
-.agent-empty .empty-title { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: 600; color: var(--label); }
-.agent-empty .empty-text { max-width: 420px; font-size: var(--fs-control); line-height: 20px; }
-.agent-suggestions { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: center; margin-top: var(--sp-2); }
-.agent-msg { display: flex; flex-direction: column; gap: 4px; max-width: 88%; }
-.agent-msg--user { align-self: flex-end; align-items: flex-end; }
-.agent-msg--assistant, .agent-msg--error { align-self: flex-start; align-items: flex-start; }
+
+/* ---------- 消息 ---------- */
+.agent-msg { display: flex; flex-direction: column; min-width: 0; }
+.agent-msg--user { align-self: flex-end; align-items: flex-end; max-width: 84%; margin-top: var(--sp-2); }
+.agent-msg--user:first-child { margin-top: 0; }
+.agent-msg--assistant { align-self: stretch; }
 .agent-bubble {
-  padding: 9px 13px;
-  border-radius: 15px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-2xl);
+  border-bottom-right-radius: var(--r-xs);
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--sh-ctl);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
-.agent-msg--user .agent-bubble {
-  background: var(--accent);
-  color: var(--on-accent);
-  border-bottom-right-radius: 6px;
-}
-.agent-msg--assistant .agent-bubble {
-  background: var(--card);
+/* 助手的回答：长文阅读，取笔记正文的字阶。渲染后不能带 pre-wrap（元素间的换行会被画成空行）。 */
+.agent-md {
   color: var(--label);
-  box-shadow: var(--sh-card);
-  border-bottom-left-radius: 6px;
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
-.agent-msg--error .agent-bubble {
-  background: color-mix(in srgb, var(--red) 10%, var(--card));
-  color: var(--red);
-  box-shadow: 0 0 0 .5px color-mix(in srgb, var(--red) 28%, transparent);
+.agent-md.is-plain { white-space: pre-wrap; }
+.md.agent-md > :first-child { margin-top: 0; }
+.md.agent-md > :last-child { margin-bottom: 0; }
+.md.agent-md h1, .md.agent-md h2, .md.agent-md h3 { margin-top: var(--sp-5); }
+.md.agent-md h1 { font-size: var(--fs-section); line-height: var(--lh-section); }
+.md.agent-md h2, .md.agent-md h3 { font-size: var(--fs-note); line-height: var(--lh-note); }
+.md.agent-md ul, .md.agent-md ol { padding-left: 28px; }
+/* 宽表在对话里横向滚动：表格自己滚，不把回答整体变成滚动容器（会裁掉链接的焦点环）。 */
+.md.agent-md table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+}
+
+/* 回答下方的操作行：最后一条常驻，其余悬停或聚焦时出现。 */
+.agent-actions {
   display: flex;
-  gap: var(--sp-2);
-  align-items: flex-start;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--h-sm);
+  margin-top: var(--sp-1);
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
 }
-.agent-msg--error .icon { width: 15px; height: 15px; flex: none; margin-top: 3px; }
-.agent-msg-time { font-size: var(--fs-tag); line-height: 14px; color: var(--label-3); padding: 0 3px; }
-.agent-tool {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  max-width: 92%;
-  padding: 5px 10px;
-  border-radius: var(--r-full);
-  background: var(--fill);
-  font-size: var(--fs-meta);
-  line-height: 18px;
-  color: var(--label-2);
-}
-.agent-tool-name { font-weight: 600; color: var(--label); flex: none; }
-.agent-tool-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.agent-tool.is-failed { color: var(--red); }
-.agent-tool.is-failed .agent-tool-name { color: var(--red); }
-.agent-thinking {
-  align-self: flex-start;
+.agent-msg:hover .agent-actions,
+.agent-msg:focus-within .agent-actions,
+.agent-msg.is-last .agent-actions { opacity: 1; }
+.agent-action {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
-  padding: 7px 12px;
-  border-radius: var(--r-full);
-  background: var(--fill);
-  font-size: var(--fs-meta);
-  line-height: 18px;
-  color: var(--label-2);
+  height: var(--h-sm);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--label-3);
+  font: inherit;
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  font-weight: 500;
+  cursor: pointer;
 }
-.agent-thinking .spinner { width: 12px; height: 12px; }
+.agent-action:hover { background: var(--fill); color: var(--label); }
+.agent-action.is-done { color: var(--green); }
+.agent-action:disabled { opacity: .38; pointer-events: none; }
+.agent-time { padding: 0 var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+@media (hover: none) {
+  .agent-actions { opacity: 1; }
+}
+
+/* 错误：一行红字说明，不套气泡；原文（助手进程附在说明之后）用小号次要文字跟在下面。 */
+.agent-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--red);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+}
+.agent-note .icon { flex: none; width: var(--ico-sm); height: var(--ico-sm); margin-top: 2px; }
+.agent-note-body { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
+.agent-note-detail {
+  color: var(--label-3);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---------- 过程线：收起是一行摘要，展开是带竖轨的步骤（这确实是一个先后序列） ---------- */
+.agent-trail { display: flex; flex-direction: column; gap: var(--sp-1); }
+.agent-trail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--h-md);
+  width: 100%;
+  margin-left: calc(var(--sp-2) * -1);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  text-align: left;
+  cursor: pointer;
+}
+.agent-trail-head:hover { background: var(--fill); color: var(--label); }
+.agent-trail-mark { display: grid; place-items: center; flex: none; width: var(--ico-sm); height: var(--ico-sm); color: var(--tile-agent); }
+.agent-trail-mark .glyph { display: block; width: 100%; height: 100%; }
+.agent-trail-mark .spinner { width: var(--ico-sm); height: var(--ico-sm); }
+.agent-trail-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-trail-count { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.agent-trail-head .icon { color: var(--label-3); transition: transform var(--t-fast) var(--ease); }
+.agent-trail-head[aria-expanded="true"] .icon { transform: rotate(180deg); }
+
+/* 竖轨落在引导符下方；步骤文字与摘要文字同一条左边线。 */
+.agent-steps {
+  list-style: none;
+  margin: 0 0 0 var(--sp-2);
+  padding: 0 0 0 var(--sp-3);
+  border-left: 1px solid var(--sep);
+}
+.agent-step { display: flex; flex-direction: column; }
+.agent-step-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--h-md);
+  margin-left: calc(var(--sp-2) * -1);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--label);
+  font: inherit;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  text-align: left;
+}
+.agent-step-row:not(:disabled) { cursor: pointer; }
+.agent-step-row:not(:disabled):hover { background: var(--fill); }
+.agent-step-label { flex: none; }
+.agent-step-object { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--label-3); }
+.agent-step-outcome { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.agent-step-outcome:empty { display: none; }
+.agent-step.is-failed .agent-step-outcome { color: var(--red); }
+.agent-step-chev { color: var(--label-3); opacity: 0; transition: transform var(--t-fast) var(--ease), opacity var(--t-fast) ease; }
+.agent-step-row:hover .agent-step-chev,
+.agent-step-row[aria-expanded="true"] .agent-step-chev { opacity: 1; }
+.agent-step-row[aria-expanded="true"] .agent-step-chev { transform: rotate(180deg); }
+@media (hover: none) {
+  .agent-step-chev { opacity: 1; }
+}
+
+/* 一步的明细：失败原因 → 参数 → 结果 → 复制 / 原始数据。 */
+.agent-tool-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: 360px;
+  overflow: auto;
+  margin: 0 var(--sp-1) var(--sp-2) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-lg);
+  background: var(--fill);
+}
+.agent-tool-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--red);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+}
+.agent-tool-reason .icon { flex: none; width: var(--ico-sm); height: var(--ico-sm); margin-top: 2px; }
+.agent-tool-sep { height: 1px; background: var(--sep); }
+.agent-kv { display: flex; flex-direction: column; gap: var(--sp-1); margin: 0; }
+.agent-kv-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--sp-3);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+}
+.agent-kv dt { color: var(--label-3); }
+.agent-kv dd { margin: 0; color: var(--label); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-kv dd.is-mono { font-family: var(--font-mono); font-size: var(--fs-small); line-height: var(--lh-small); }
+.agent-tool-foot { display: flex; gap: var(--sp-1); margin: calc(var(--sp-1) * -1) 0; }
+
+.agent-result { display: flex; flex-direction: column; gap: var(--sp-2); }
+.agent-result-note,
+.agent-result-title { margin: 0; font-size: var(--fs-control); line-height: var(--lh-control); }
+.agent-result-note { color: var(--label-2); }
+.agent-result-title { color: var(--label); font-weight: 500; }
+/* 能点开的标题就是链接：按应用的惯例用强调色 */
+a.agent-result-title { color: var(--accent); font-weight: 400; text-decoration: none; }
+a.agent-result-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.agent-result-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.agent-result-item { display: flex; flex-direction: column; font-size: var(--fs-control); line-height: var(--lh-control); }
+.agent-result-url { color: var(--label-3); overflow-wrap: anywhere; }
+.agent-result-snippet { color: var(--label-2); }
+.agent-result-more { color: var(--label-3); }
+.agent-result-text {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  color: var(--label);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-raw {
+  margin: 0;
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--field);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  color: var(--label-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 输入区：一张卡——上半是输入框，底部一行是场景入口与发送 ---------- */
 .agent-composer {
   flex: none;
-  display: flex;
-  align-items: flex-end;
-  gap: var(--sp-2);
-  padding: 12px var(--content-x) var(--sp-4);
+  padding: var(--sp-3) var(--content-x) var(--sp-4);
   border-top: 1px solid var(--sep);
   background: var(--bg);
 }
-.agent-input {
-  flex: 1;
-  min-width: 0;
-  min-height: 38px;
-  max-height: 160px;
-  resize: none;
-  padding: 9px 12px;
-  border: 0;
-  border-radius: var(--r-lg);
+.agent-input-box {
+  border-radius: var(--r-2xl);
   background: var(--card);
   box-shadow: var(--sh-card);
+  transition: box-shadow var(--t-fast) ease;
+}
+.agent-input-box:focus-within { box-shadow: var(--sh-card), 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-tint); }
+.agent-input {
+  display: block;
+  width: 100%;
+  min-height: var(--sp-12);
+  max-height: 200px;
+  margin-top: var(--sp-1);
+  padding: var(--sp-3) var(--sp-4) var(--sp-1);
+  border: 0;
+  background: none;
+  box-shadow: none;
+  resize: none;
+  font-family: inherit;
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   color: var(--label);
   user-select: text;
 }
+.agent-input:focus-visible { outline: 0; } /* 焦点环画在卡片上 */
 .agent-input::placeholder { color: var(--label-3); }
-.agent-input:focus-visible { outline: 0; box-shadow: var(--sh-card), 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-tint); }
-.agent-send { height: 38px; padding: 0 var(--sp-4); border-radius: var(--r-lg); }
-.agent-send .icon { width: 15px; height: 15px; }
-.agent-setup {
-  background: var(--card);
+.agent-input-foot { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) var(--sp-2) var(--sp-3); }
+.agent-scenarios { display: flex; align-items: center; gap: var(--sp-1); }
+.agent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--label-3);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.agent-status .spinner { width: var(--ico-sm); height: var(--ico-sm); }
+.agent-draft-count { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
+.agent-draft-count.is-over { color: var(--red); }
+.agent-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--h-md);
+  height: var(--h-md);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  background: var(--grad-accent);
+  color: var(--on-accent);
+  box-shadow: var(--sh-ctl);
+  transition: filter var(--t-fast) ease, transform var(--t-fast) var(--ease), background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.agent-send:hover { filter: brightness(1.06); }
+.agent-send:active { transform: scale(.92); filter: brightness(.94); }
+.agent-send:disabled { opacity: .38; pointer-events: none; }
+.agent-send.is-stop { background: var(--fill-a); color: var(--label); box-shadow: none; }
+.agent-send.is-stop:hover { background: var(--label); color: var(--bg); filter: none; }
+.agent-send .icon { width: var(--ico); height: var(--ico); }
+
+/* ---------- 空状态：助手分区的图标块放大成一枚徽标（侧栏图标块的做法） ---------- */
+.agent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--sp-2);
+  padding: var(--sp-12) var(--sp-4) var(--sp-6);
+  color: var(--label-2);
+}
+.agent-empty[aria-busy="true"] { padding: var(--sp-10) var(--sp-4); }
+.agent-hero {
+  --tile-hi: var(--tile-agent-hi);
+  --tile: var(--tile-agent);
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: var(--sp-2);
   border-radius: var(--r-xl);
-  box-shadow: var(--sh-card);
-  padding: var(--sp-6);
-  margin-top: var(--sp-4);
+  color: #fff;
+  background: linear-gradient(180deg, var(--tile-hi), var(--tile));
+  box-shadow: var(--sh-tile);
+}
+.agent-hero .glyph { display: block; width: 28px; height: 28px; }
+.agent-empty .spinner { width: var(--ico); height: var(--ico); }
+.agent-empty .empty-title { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: 600; color: var(--label); }
+.agent-empty .empty-text { max-width: 640px; font-size: var(--fs-control); line-height: var(--lh-control); text-wrap: balance; }
+.agent-suggestions { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: center; margin-top: var(--sp-2); }
+
+/* ---------- 未配置：一张卡片说明怎么连模型 ---------- */
+.agent-setup {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  padding: var(--sp-6);
+  border-radius: var(--r-xl);
+  background: var(--card);
+  box-shadow: var(--sh-card);
 }
 .agent-setup h2 { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: 600; }
-.agent-setup p { font-size: var(--fs-control); line-height: 20px; color: var(--label-2); max-width: 480px; }
+.agent-setup p { max-width: 480px; font-size: var(--fs-control); line-height: var(--lh-control); color: var(--label-2); }
 .agent-setup .actions { margin-top: var(--sp-2); }
-
-/* 助手气泡内的受限 Markdown（第四批 §27）：复用 .md 全套排版，聊天里收紧一点留白 */
-.agent-bubble.md > :last-child { margin-bottom: 0; }
-.agent-md p { margin-bottom: var(--sp-2); }
-.agent-md pre { margin-bottom: var(--sp-2); }
-
-/* 复制按钮（第四批 §27）：悬停气泡或工具行时浮现，复制成功短暂变对勾 */
-.agent-msg, .agent-tool { position: relative; }
-.agent-copy {
-  position: absolute; top: -12px; right: 6px; z-index: 1;
-  display: inline-flex; align-items: center;
-  border: 1px solid var(--rim); border-radius: 7px;
-  background: var(--panel); color: var(--label-2);
-  padding: 3px 4px; cursor: pointer;
-  opacity: 0; transition: opacity 0.12s ease;
-}
-.agent-msg:hover .agent-copy, .agent-tool:hover .agent-copy { opacity: 1; }
-.agent-copy:hover { color: var(--accent); }
-.agent-copy.is-done { color: var(--green, var(--accent)); opacity: 1; }
-
-/* 较早消息已折叠的提示与接近上限的字数计数（第四批 §27） */
-.agent-truncated { margin: 0 auto var(--sp-3); font-size: var(--fs-small); color: var(--label-3, var(--label-2)); text-align: center; }
-.agent-draft-count { align-self: flex-end; font-size: var(--fs-small); color: var(--label-2); }
-.agent-draft-count.is-over { color: var(--red); }
-
-/* 工具行展开（第四批 §27）：整行是按钮，有明细时可点开参数与结果 */
-.agent-tool-main {
-  display: flex; align-items: center; gap: 10px;
-  width: 100%; min-width: 0; padding: 0;
-  border: none; background: none; color: inherit;
-  font: inherit; text-align: left; cursor: pointer;
-}
-.agent-tool-main:disabled { cursor: default; }
-.agent-tool-main .icon { flex: none; color: var(--label-3); }
-.agent-tool.is-open .icon { transform: rotate(180deg); }
-.agent-tool-detail {
-  margin-top: var(--sp-2); padding: var(--sp-2) 10px;
-  background: var(--fill); border-radius: var(--r-md);
-  max-height: 260px; overflow: auto;
-}
-.agent-tool-detail-label { font-size: var(--fs-tag); line-height: 16px; color: var(--label-3); margin: 6px 0 2px; }
-.agent-tool-detail-label:first-child { margin-top: 0; }
-.agent-tool-detail pre {
-  margin: 0; padding: 0; background: none; border-radius: 0;
-  font-family: var(--font-mono); font-size: var(--fs-code); line-height: var(--lh-code);
-  white-space: pre-wrap; word-break: break-word;
-}
-
-/* 会话切换器（第四批 §27）：工具栏上一只下拉 + 新建 / 删除 */
-.agent-sessions { display: flex; align-items: center; gap: var(--sp-2); margin-left: var(--sp-4); min-width: 0; }
-.agent-session-select { max-width: 200px; height: 28px; padding: 0 6px; font-size: var(--fs-small); }
-
-/* 场景化入口（第四批 §27）：输入框上方两个文字按钮，点了填提示词不自动发送 */
-.agent-scenarios { display: flex; align-items: center; gap: var(--sp-1); align-self: flex-start; }

@@ -435,6 +435,28 @@ fn push_display(
     trim_display(session);
 }
 
+/// 对话列表给界面的摘要：最近用过的排在最前（时间戳是 UTC RFC 3339，按字符串比较即按时间；
+/// 同一时刻按创建先后）。排序口径在这里定，前端照此展示。
+fn session_summaries(sessions: &StoredSessions) -> Vec<AgentSessionSummary> {
+    let mut list: Vec<AgentSessionSummary> = sessions
+        .sessions
+        .iter()
+        .map(|session| AgentSessionSummary {
+            id: session.id.clone(),
+            title: session.title.clone(),
+            created_at: session.created_at.clone(),
+            updated_at: session.updated_at.clone(),
+            message_count: session.display.len(),
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then(a.created_at.cmp(&b.created_at))
+    });
+    list
+}
+
 fn ui_state(
     state: &AppState,
     settings: &ProviderSettings,
@@ -450,17 +472,7 @@ fn ui_state(
         model: settings.model.clone(),
         messages: active.map(|s| s.display.clone()).unwrap_or_default(),
         display_truncated: active.map(|s| s.display_truncated).unwrap_or(false),
-        sessions: sessions
-            .sessions
-            .iter()
-            .map(|session| AgentSessionSummary {
-                id: session.id.clone(),
-                title: session.title.clone(),
-                created_at: session.created_at.clone(),
-                updated_at: session.updated_at.clone(),
-                message_count: session.display.len(),
-            })
-            .collect(),
+        sessions: session_summaries(sessions),
         active_session: sessions.active.clone(),
         pending: list_pending_confirmations(state),
     }
@@ -1129,8 +1141,12 @@ pub async fn agent_export_conversation(app: AppHandle, path: String) -> Result<S
                         message.text
                     ));
                 }
+                // 错误与「已停止」：说明与原文分行的，每一行都落在引用里。
                 _ => {
-                    text.push_str(&format!("> ⚠ {}\n\n", message.text));
+                    for line in message.text.lines() {
+                        text.push_str(&format!("> ⚠ {line}\n"));
+                    }
+                    text.push('\n');
                 }
             }
         }
@@ -1190,6 +1206,32 @@ pub async fn agent_test_connection(app: AppHandle) -> Result<String, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_summaries_put_most_recently_used_first() {
+        let session = |id: &str, updated_at: &str| StoredConversation {
+            id: id.to_string(),
+            title: id.to_string(),
+            created_at: "2026-12-26T00:00:00.000Z".to_string(),
+            updated_at: updated_at.to_string(),
+            display: Vec::new(),
+            display_truncated: false,
+        };
+        let sessions = StoredSessions {
+            active: "a".to_string(),
+            sessions: vec![
+                session("a", "2026-12-26T01:00:00.000Z"),
+                session("b", "2026-12-27T01:00:00.000Z"),
+                session("c", "2026-12-25T01:00:00.000Z"),
+            ],
+        };
+        let summaries = session_summaries(&sessions);
+        let ids: Vec<&str> = summaries
+            .iter()
+            .map(|summary| summary.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["b", "a", "c"]);
+    }
 
     #[test]
     fn parse_context_window_validates_range_and_empty() {

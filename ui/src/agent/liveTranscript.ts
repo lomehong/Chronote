@@ -66,3 +66,13 @@ export function reduceLive(list: LiveEntry[], event: LiveEvent): LiveEntry[] {
       return settleTools(list).filter((entry) => entry.role !== "assistant");
   }
 }
+
+/** 回合进行到哪一步（输入栏的状态文字用）：思考 / 回复；工具执行中返回 null——
+ * 这时进度显示在过程线上，不重复。 */
+export function livePhase(list: LiveEntry[]): "thinking" | "streaming" | null {
+  const last = list[list.length - 1];
+  if (!last) return "thinking";
+  if (last.role === "assistant") return "streaming";
+  if (last.role === "tool") return last.running ? null : "thinking";
+  return "thinking";
+}

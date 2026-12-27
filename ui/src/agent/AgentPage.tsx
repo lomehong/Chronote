@@ -1,25 +1,22 @@
 // 助手页（Agent 扩展）：与内置模型对话、展示工具调用轨迹与错误。
 // 所有网络与工具执行都在 Rust 后端完成；这里只负责呈现与键盘交互，不直接联网。
 // 移入回收站 / 永久删除等高危工具会由后端发 `agent-confirmation` 事件，在主窗口弹出确认卡片。
+// 版式见 ui-design S23：对话是居中一列的「文档」；工具栏只有对话切换与「更多」两个入口。
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentDisplayMessage, AgentToolDetail, AgentUiState } from "../shared/contract.ts";
+import type { AgentToolDetail, AgentUiState } from "../shared/contract.ts";
 import { autoGrow, isImeComposing } from "../shared/dom.ts";
 import { pickSavePath } from "../shared/fileDialogs.ts";
+import type { MenuItem } from "../shared/FloatLayer.tsx";
 import { fmtStamp } from "../shared/format.ts";
-import { Icon } from "../shared/icons.tsx";
+import { Glyph, Icon } from "../shared/icons.tsx";
 import { MARKDOWN_FILTERS } from "../shared/markdownExport.ts";
 import * as ipc from "../shared/ipc.ts";
 import { toIpcError } from "../shared/ipc.ts";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
-import {
-  isRetryActivity,
-  reduceLive,
-  toolCallName,
-  type LiveEntry,
-} from "./liveTranscript.ts";
-import { MarkdownBubble } from "./MarkdownBubble.tsx";
+import { AgentThread } from "./AgentThread.tsx";
+import { isRetryActivity, livePhase, reduceLive, toolCallName, type LiveEntry } from "./liveTranscript.ts";
 
 const SUGGESTIONS = [
   "把明天的报告整理成任务",
@@ -43,140 +40,26 @@ const SCENARIOS: { id: string; label: string; prompt: string }[] = [
   },
 ];
 
-const providerName = (provider: string): string => (provider === "anthropic" ? "Anthropic" : "OpenAI 兼容");
-
-/** 历史工具行（第四批 §27）：有明细时可点击展开参数与结果。 */
-function ToolMessageRow({ message }: { message: AgentDisplayMessage }) {
-  const [open, setOpen] = useState(false);
-  const detail = message.detail ?? null;
-  const failed = message.text.startsWith("失败");
-  return (
-    <div className={`${failed ? "agent-tool is-failed" : "agent-tool"}${open ? " is-open" : ""}`} data-role="tool">
-      <button
-        type="button"
-        className="agent-tool-main"
-        data-action="agent-tool-toggle"
-        disabled={detail === null}
-        aria-expanded={open}
-        onClick={() => setOpen((cur) => !cur)}
-      >
-        <span className="agent-tool-name">{message.tool_name ?? "工具"}</span>
-        <span className="agent-tool-text">{message.text}</span>
-        {detail ? <Icon name="chevron-down" small /> : null}
-      </button>
-      {open && detail ? <ToolDetailPanel detail={detail} /> : null}
-      <CopyButton getText={() => (detail ? detail.result : message.text)} />
-    </div>
-  );
+export interface AgentPageProps {
+  onOpenSettings: (view: string | null) => void;
+  /** 应用壳的弹出菜单（从触发点展开、Esc 收、方向键移动）：对话切换与「更多」都用它。 */
+  openMenu: (
+    anchor: HTMLElement,
+    items: MenuItem[],
+    onSelect: (action: string) => void,
+    label: string,
+  ) => void;
 }
 
-/** 悬停出现的复制按钮（第四批 §27）：气泡与工具行各一个；复制成功短暂变成对勾。 */
-function CopyButton({ getText }: { getText: () => string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className={`agent-copy${copied ? " is-done" : ""}`}
-      data-action="agent-copy"
-      aria-label="复制内容"
-      title="复制"
-      onClick={(e) => {
-        e.stopPropagation();
-        void navigator.clipboard
-          .writeText(getText())
-          .then(() => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1200);
-          })
-          .catch(() => {});
-      }}
-    >
-      <Icon name={copied ? "check" : "copy"} small />
-    </button>
-  );
-}
-
-/** 工具行的参数 / 结果明细（第四批 §27）：点击行展开，等宽字体展示。 */
-function ToolDetailPanel({ detail }: { detail: AgentToolDetail }) {
-  const prettyArgs = (() => {
-    try {
-      return JSON.stringify(detail.args, null, 2);
-    } catch {
-      return String(detail.args);
-    }
-  })();
-  return (
-    <div className="agent-tool-detail" data-role="tool-detail">
-      <div className="agent-tool-detail-label">参数</div>
-      <pre>{prettyArgs}</pre>
-      <div className="agent-tool-detail-label">{detail.ok ? "结果" : "错误"}</div>
-      <pre>{detail.result}</pre>
-    </div>
-  );
-}
-
-/** 回合进行中的实时条目（见 liveTranscript.ts）：用户消息、分段流出的助手文字、工具调用行。 */
-function LiveRow({ entry, detail }: { entry: LiveEntry; detail: AgentToolDetail | null }) {
-  if (entry.role === "tool") {
-    return (
-      <div className="agent-tool" data-role="tool-live" data-tool-name={entry.name} data-tool-running={entry.running}>
-        <span className="agent-tool-name">{entry.name}</span>
-        <span className="agent-tool-text">{entry.running ? "执行中…" : "已返回结果"}</span>
-        {detail ? <ToolDetailPanel detail={detail} /> : null}
-      </div>
-    );
-  }
-  return (
-    <div
-      className={`agent-msg agent-msg--${entry.role}`}
-      data-role={entry.role === "assistant" ? "assistant-stream" : "user-live"}
-    >
-      {entry.role === "assistant" ? (
-        <MarkdownBubble text={entry.text} />
-      ) : (
-        <div className="agent-bubble">{entry.text}</div>
-      )}
-    </div>
-  );
-}
-
-function MessageRow({ message }: { message: AgentDisplayMessage }) {
-  if (message.role === "tool") {
-    return <ToolMessageRow message={message} />;
-  }
-  if (message.role === "error") {
-    return (
-      <div className="agent-msg agent-msg--error" data-role="error">
-        <div className="agent-bubble" role="alert">
-          <Icon name="warn" />
-          <span>{message.text}</span>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className={`agent-msg agent-msg--${message.role}`} data-role={message.role}>
-      {message.role === "assistant" ? (
-        <MarkdownBubble text={message.text} />
-      ) : (
-        <div className="agent-bubble">{message.text}</div>
-      )}
-      <span className="agent-msg-time num">{fmtStamp(message.created_at)}</span>
-      <CopyButton getText={() => message.text} />
-    </div>
-  );
-}
-
-export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | null) => void }) {
+export function AgentPage({ onOpenSettings, openMenu }: AgentPageProps) {
   const [state, setState] = useState<AgentUiState | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const [activity, setActivity] = useState<string | null>(null);
   // 本回合已用时（秒）：busy 期间每秒走一格，结束归零（第四批 §27 耗时显示）。
   const [elapsed, setElapsed] = useState(0);
   // 回合进行中的实时对话：发送即显示用户消息，文字与工具调用按到达顺序入列；结束时换成后端的正式消息。
   const [live, setLive] = useState<LiveEntry[]>([]);
-  // 本回合的工具执行明细（第四批 §27）：网关按顺序广播，实时工具行按下标配对。
+  // 本回合的工具执行明细（第四批 §27）：网关按顺序广播，实时工具行按顺序配对。
   const [toolDetails, setToolDetails] = useState<AgentToolDetail[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -184,6 +67,9 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   const streamBufRef = useRef("");
   const streamRafRef = useRef<number | null>(null);
   const busyRef = useRef(false);
+  // 回合是否「开着门」收实时事件。回合结束时事件通道里可能还有最后一个文字增量没到，
+  // 不设防它会在结束后被画成一条只有一个字的幽灵回答——所以关闸要同步做，不能等下一次渲染。
+  const turnOpenRef = useRef(false);
   busyRef.current = busy;
 
   /** 把缓冲里的文字增量并入实时对话的当前助手段，并取消还没执行的帧回调。 */
@@ -225,25 +111,25 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     };
     track(
       listen<string>("agent-activity", (event) => {
-        if (typeof event.payload === "string" && event.payload.trim() !== "") {
-          if (isRetryActivity(event.payload)) {
-            // 模型刚才否认了联网能力，后端正在纠正重试：这一回合已流出的助手文字作废（工具行保留）。
-            flushStream();
-            setLive((cur) => reduceLive(cur, { type: "retry" }));
-          } else {
-            const tool = toolCallName(event.payload);
-            if (tool !== null) {
-              // 工具调用开始：先落下已到达的文字，再记一行工具（之前的文字留着，之后的文字另起一段）。
-              flushStream();
-              setLive((cur) => reduceLive(cur, { type: "tool", name: tool }));
-            }
-          }
-          setActivity(event.payload);
+        if (!turnOpenRef.current) return;
+        if (typeof event.payload !== "string" || event.payload.trim() === "") return;
+        if (isRetryActivity(event.payload)) {
+          // 模型刚才否认了联网能力，后端正在纠正重试：这一回合已流出的助手文字作废（工具行保留）。
+          flushStream();
+          setLive((cur) => reduceLive(cur, { type: "retry" }));
+          return;
+        }
+        const tool = toolCallName(event.payload);
+        if (tool !== null) {
+          // 工具调用开始：先落下已到达的文字，再记一行工具（之前的文字留着，之后的文字另起一段）。
+          flushStream();
+          setLive((cur) => reduceLive(cur, { type: "tool", name: tool }));
         }
       }),
     );
     track(
       listen<{ kind?: unknown; text?: unknown }>("agent-stream", (event) => {
+        if (!turnOpenRef.current) return;
         const payload = event.payload;
         if (
           payload &&
@@ -263,12 +149,8 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       }),
     );
     track(
-      listen("agent-activity-done", () => {
-        setActivity(null);
-      }),
-    );
-    track(
       listen<AgentToolDetail>("agent-tool-detail", (event) => {
+        if (!turnOpenRef.current) return;
         const payload = event.payload;
         if (payload && typeof payload.name === "string" && typeof payload.result === "string") {
           setToolDetails((cur) => [...cur, payload]);
@@ -300,7 +182,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messageCount, busy, activity, live]);
+  }, [messageCount, busy, live, toolDetails]);
 
   useEffect(() => {
     if (!busy) {
@@ -315,17 +197,36 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     return () => window.clearInterval(timer);
   }, [busy]);
 
+  /** 回合开始时的共同准备：清空实时条目与明细，立刻显示用户消息，开始接收实时事件。 */
+  const beginTurn = useCallback(
+    (userText: string): void => {
+      turnOpenRef.current = true;
+      setNotice(null);
+      setBusy(true);
+      setToolDetails([]);
+      flushStream();
+      setLive(reduceLive([], { type: "send", text: userText }));
+    },
+    [flushStream],
+  );
+
+  /** 回合结束：实时条目整体换成后端的正式消息；同步关闸，迟到的流事件不再入列。 */
+  const endTurn = useCallback(
+    (): void => {
+      turnOpenRef.current = false;
+      flushStream();
+      streamBufRef.current = "";
+      setLive([]);
+      setBusy(false);
+    },
+    [flushStream],
+  );
+
   const send = async (): Promise<void> => {
     if (busy || !state?.configured) return;
     const text = draft.trim();
     if (!text) return;
-    setBusy(true);
-    setNotice(null);
-    setActivity("正在思考…");
-    setToolDetails([]);
-    flushStream();
-    // 发送即显示：用户消息先进实时对话，不等整轮结束（后端在回合结束时才把它写进会话）。
-    setLive(reduceLive([], { type: "send", text }));
+    beginTurn(text);
     setDraft("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     try {
@@ -334,14 +235,11 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     } catch (e) {
       const err = toIpcError(e);
       setNotice({ kind: "error", title: "发送失败", body: err.message });
+      // 后端没有记下这条消息：草稿放回输入框。
       setDraft((cur) => (cur === "" ? text : cur));
       if (err.code === "agent_not_configured") void refresh();
     } finally {
-      flushStream();
-      // 回合结束：实时条目整体换成后端的正式消息（失败时后端没有记下这条消息，草稿已放回输入框）。
-      setLive([]);
-      setBusy(false);
-      setActivity(null);
+      endTurn();
     }
   };
 
@@ -383,7 +281,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       const next = await ipc.agentSessionNew();
       setState(next);
     } catch (e) {
-      setNotice({ kind: "error", title: "新建会话失败", body: toIpcError(e).message });
+      setNotice({ kind: "error", title: "新建对话失败", body: toIpcError(e).message });
     }
   };
 
@@ -394,7 +292,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       const next = await ipc.agentSessionSwitch(sessionId);
       setState(next);
     } catch (e) {
-      setNotice({ kind: "error", title: "切换会话失败", body: toIpcError(e).message });
+      setNotice({ kind: "error", title: "切换对话失败", body: toIpcError(e).message });
       await refresh();
     }
   };
@@ -407,7 +305,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       const next = await ipc.agentSessionDelete(active);
       setState(next);
     } catch (e) {
-      setNotice({ kind: "error", title: "删除会话失败", body: toIpcError(e).message });
+      setNotice({ kind: "error", title: "删除对话失败", body: toIpcError(e).message });
       await refresh();
     }
   };
@@ -422,12 +320,7 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     if (busy) return;
     const lastUser = [...(state?.messages ?? [])].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
-    setNotice(null);
-    setBusy(true);
-    setActivity("正在思考…");
-    setToolDetails([]);
-    flushStream();
-    setLive(reduceLive([], { type: "send", text: lastUser.text }));
+    beginTurn(lastUser.text);
     try {
       const next = await ipc.agentRegenerate();
       setState(next);
@@ -435,11 +328,60 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
       setNotice({ kind: "error", title: "重新生成失败", body: toIpcError(e).message });
       await refresh();
     } finally {
-      flushStream();
-      setLive([]);
-      setBusy(false);
-      setActivity(null);
+      endTurn();
     }
+  };
+
+  const activeSession =
+    state?.sessions.find((session) => session.id === state.active_session) ?? null;
+  const openSessionMenu = (anchor: HTMLElement): void => {
+    if (!state) return;
+    // 当前对话还是空的：没有可新建的东西（否则空对话会攒一串，标题还和这项同名）。
+    const activeIsEmpty = (activeSession?.message_count ?? 0) === 0;
+    const items: MenuItem[] = [
+      ...state.sessions.map((session) => ({
+        label: session.title,
+        action: session.id,
+        icon: session.id === state.active_session ? "check" : undefined,
+        meta: fmtStamp(session.updated_at),
+      })),
+      {
+        label: "新对话",
+        action: "new",
+        icon: "plus",
+        disabled: activeIsEmpty,
+        separatorBefore: state.sessions.length > 0,
+      },
+    ];
+    openMenu(
+      anchor,
+      items,
+      (action) => {
+        if (action === "new") void newSession();
+        else void switchSession(action);
+      },
+      "对话",
+    );
+  };
+
+  const openMoreMenu = (anchor: HTMLElement): void => {
+    const items: MenuItem[] = [
+      { label: "导出对话…", action: "export", disabled: messageCount === 0 },
+      { label: "模型设置…", action: "settings" },
+      { label: "清空对话", action: "clear", disabled: messageCount === 0, danger: true, separatorBefore: true },
+      { label: "删除这个对话", action: "delete", disabled: !state || state.sessions.length === 0, danger: true },
+    ];
+    openMenu(
+      anchor,
+      items,
+      (action) => {
+        if (action === "export") void exportConversation();
+        else if (action === "settings") onOpenSettings("agent");
+        else if (action === "clear") void clear();
+        else if (action === "delete") void deleteSession();
+      },
+      "助手操作",
+    );
   };
 
   const onComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -459,9 +401,23 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
     }
   };
 
+  /** 回答与工具结果里的链接交给系统浏览器（ui/src 零网络；命令侧只放行网页协议）。 */
+  const openLink = (href: string): void => {
+    ipc.openExternalLink(href).catch((e: unknown) => {
+      setNotice({ kind: "error", title: "无法打开链接", body: toIpcError(e).message });
+    });
+  };
+
   const configured = !!state?.configured;
   // 单条消息接近上限时显示计数（第四批 §27）；后端在 > 8000 时拒绝。
   const draftCount = [...draft].length;
+  const phase = busy ? livePhase(live) : null;
+  const lastLive = live[live.length - 1];
+  // 过程线是最后一块时，进度（执行中 / 其后的思考）显示在过程线上，输入栏不重复。
+  const statusInTrail = busy && lastLive?.role === "tool";
+  const statusText =
+    phase !== null && !statusInTrail ? (phase === "thinking" ? "正在思考" : "正在回复") : null;
+  const sessionTitle = activeSession?.title ?? "新对话";
 
   return (
     <section className="page agent-page" aria-labelledby="h-agent">
@@ -469,234 +425,197 @@ export function AgentPage({ onOpenSettings }: { onOpenSettings: (view: string | 
         <h1 className="page-title" id="h-agent">
           助手
         </h1>
-        <span className="page-sub">
-          {configured && state ? `${providerName(state.provider)} · ${state.model}` : "未配置模型"}
+        <span className="page-sub" title={configured && state ? state.model : undefined}>
+          {configured && state ? state.model : "未配置模型"}
         </span>
+        <span className="spacer" />
         {configured && state ? (
-          <div className="agent-sessions">
-            <select
-              className="field agent-session-select"
-              data-agent-session-select
-              aria-label="助手会话"
-              value={state.active_session}
-              disabled={busy}
-              onChange={(e) => void switchSession(e.target.value)}
-            >
-              {state.sessions.map((session) => (
-                <option key={session.id} value={session.id}>
-                  {session.title}
-                </option>
-              ))}
-            </select>
+          <div className="agent-toolbar-actions">
             <button
               type="button"
-              className="btn btn--sm"
-              data-action="agent-session-new"
+              className="btn btn--sm agent-session"
+              data-action="agent-session-menu"
+              data-agent-session-select
+              data-session-id={state.active_session}
+              aria-haspopup="menu"
+              aria-label={`对话：${sessionTitle}。切换或新建对话`}
               disabled={busy}
-              onClick={() => void newSession()}
+              onClick={(e) => openSessionMenu(e.currentTarget)}
             >
-              新对话
+              <span className="agent-session-title">{sessionTitle}</span>
+              <Icon name="chevron-down" small />
             </button>
             <button
               type="button"
-              className="btn btn--sm"
-              data-action="agent-session-delete"
-              disabled={busy || state.sessions.length === 0}
-              onClick={() => void deleteSession()}
+              className="ibtn"
+              data-action="agent-more"
+              data-tip="更多操作"
+              aria-label="更多操作"
+              aria-haspopup="menu"
+              disabled={busy}
+              onClick={(e) => openMoreMenu(e.currentTarget)}
             >
-              删除
+              <Icon name="more" />
             </button>
           </div>
         ) : null}
-        <span className="spacer" />
-        <div className="agent-toolbar-actions">
-          <button
-            type="button"
-            className="btn btn--sm"
-            data-action="agent-regenerate"
-            disabled={busy || !state?.messages.some((m) => m.role === "user")}
-            onClick={() => void regenerate()}
-          >
-            重新生成
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            data-action="agent-export"
-            disabled={busy || messageCount === 0}
-            onClick={() => void exportConversation()}
-          >
-            导出对话…
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            data-action="agent-open-settings"
-            onClick={() => onOpenSettings("agent")}
-          >
-            模型设置
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            data-action="agent-clear"
-            disabled={busy || messageCount === 0}
-            onClick={() => void clear()}
-          >
-            清空对话
-          </button>
-        </div>
       </div>
       <div className="page-scroll" ref={scrollRef}>
-        <div className="content agent-content">
-          <NoticeBar notice={notice} onClose={() => setNotice(null)} />
-          {state === null ? (
-            <div className="agent-empty" aria-busy="true">
-              <span className="spinner" aria-hidden="true" />
-            </div>
-          ) : !configured ? (
-            <div className="agent-setup">
-              <h2>先连接一个模型</h2>
-              <p>
-                在 设置 → 助手 里选择模型提供方并填写 Base URL、模型与 API Key，保存后就能在这里对话。没有配置时，应用保持离线。
-              </p>
-              <p>如果只想让外部 Agent 读写时简，也可以在 设置 → 助手 启用本地 MCP 接入。</p>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="btn btn--primary"
-                  data-action="agent-setup-open"
-                  onClick={() => onOpenSettings("agent")}
-                >
-                  打开设置 · 助手
-                </button>
+        <div className="agent-content">
+          <div className="agent-column">
+            <NoticeBar notice={notice} onClose={() => setNotice(null)} />
+            {state === null ? (
+              <div className="agent-empty" aria-busy="true">
+                <span className="spinner" aria-hidden="true" />
               </div>
-            </div>
-          ) : (
-            <div className="agent-thread" role="log" aria-label="与助手的对话">
-              {state.display_truncated ? (
-                <p className="agent-truncated" data-field="display-truncated">
-                  较早的消息已不再显示
+            ) : !configured ? (
+              <div className="agent-setup">
+                <h2>先连接一个模型</h2>
+                <p>
+                  在 设置 → 助手 里选择模型提供方并填写 Base URL、模型与 API Key，保存后就能在这里对话。没有配置时，应用保持离线。
                 </p>
-              ) : null}
-              {state.messages.length === 0 ? (
-                <div className="agent-empty">
-                  <Icon name="agent" />
-                  <p className="empty-title">有什么要安排的？</p>
-                  <p className="empty-text">
-                    我可以查看今天的安排、创建和整理任务、写笔记并建立关联。移入回收站或永久删除前，会先弹窗让你确认。
-                  </p>
-                  <div className="agent-suggestions">
-                    {SUGGESTIONS.map((text) => (
-                      <button
-                        key={text}
-                        type="button"
-                        className="chip"
-                        data-agent-suggestion
-                        onClick={() => pickSuggestion(text)}
-                      >
-                        {text}
-                      </button>
-                    ))}
-                    {SCENARIOS.map((scenario) => (
-                      <button
-                        key={scenario.id}
-                        type="button"
-                        className="chip"
-                        data-agent-scenario={scenario.id}
-                        onClick={() => pickSuggestion(scenario.prompt)}
-                      >
-                        {scenario.label}
-                      </button>
-                    ))}
+                <p>如果只想让外部 Agent 读写时简，也可以在 设置 → 助手 启用本地 MCP 接入。</p>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    data-action="agent-setup-open"
+                    onClick={() => onOpenSettings("agent")}
+                  >
+                    打开设置 · 助手
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <AgentThread
+                messages={state.messages}
+                live={live}
+                toolDetails={toolDetails}
+                truncated={state.display_truncated}
+                busy={busy}
+                elapsed={elapsed}
+                empty={
+                  <div className="agent-empty">
+                    <span className="agent-hero" aria-hidden="true">
+                      <Glyph name="agent" />
+                    </span>
+                    <p className="empty-title">有什么要安排的？</p>
+                    <p className="empty-text">
+                      我可以查看今天的安排、创建和整理任务、写笔记并建立关联。移入回收站或永久删除前，会先弹窗让你确认。
+                    </p>
+                    <div className="agent-suggestions">
+                      {SUGGESTIONS.map((text) => (
+                        <button
+                          key={text}
+                          type="button"
+                          className="chip"
+                          data-agent-suggestion
+                          onClick={() => pickSuggestion(text)}
+                        >
+                          {text}
+                        </button>
+                      ))}
+                      {SCENARIOS.map((scenario) => (
+                        <button
+                          key={scenario.id}
+                          type="button"
+                          className="chip"
+                          data-agent-scenario={scenario.id}
+                          onClick={() => pickSuggestion(scenario.prompt)}
+                        >
+                          {scenario.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                state.messages.map((message) => <MessageRow key={message.id} message={message} />)
-              )}
-              {(() => {
-                // 实时工具行与本回合明细按下标配对（网关广播顺序 = 执行顺序）。
-                let toolIndex = 0;
-                return live.map((entry) => {
-                  const detail =
-                    entry.role === "tool" ? (toolDetails[toolIndex++] ?? null) : null;
-                  return <LiveRow key={entry.key} entry={entry} detail={detail} />;
-                });
-              })()}
-              {busy ? (
-                <div className="agent-thinking" role="status" aria-live="polite" data-agent-activity>
-                  <span className="spinner" aria-hidden="true" />
-                  <span data-agent-activity-text>
-                    {activity ?? "正在思考…"}
-                    {elapsed > 0 ? `（${elapsed}s）` : ""}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          )}
+                }
+                onRegenerate={() => void regenerate()}
+                onOpenLink={openLink}
+              />
+            )}
+          </div>
         </div>
       </div>
       {configured ? (
         <div className="agent-composer">
-          <div className="agent-scenarios">
-            {SCENARIOS.map((scenario) => (
-              <button
-                key={scenario.id}
-                type="button"
-                className="btn btn--plain btn--sm"
-                data-action={`agent-scenario-${scenario.id}`}
-                disabled={busy}
-                onClick={() => pickSuggestion(scenario.prompt)}
-              >
-                {scenario.label}
-              </button>
-            ))}
+          <div className="agent-column">
+            <div className="agent-input-box">
+              {/* 回合进行中也能先起草下一条（send 有 busy 守卫，不会误发）；占位提示换成进行中的说法。 */}
+              <textarea
+                ref={inputRef}
+                className="agent-input"
+                data-agent-input
+                rows={1}
+                placeholder={busy ? "可以先写下一条，等这回合结束再发…" : "交给助手一件事…"}
+                title="Enter 发送，Shift+Enter 换行"
+                aria-label="给助手的消息"
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  autoGrow(e.currentTarget);
+                }}
+                onKeyDown={onComposerKey}
+              />
+              <div className="agent-input-foot">
+                <div className="agent-scenarios">
+                  {SCENARIOS.map((scenario) => (
+                    <button
+                      key={scenario.id}
+                      type="button"
+                      className="chip"
+                      data-action={`agent-scenario-${scenario.id}`}
+                      disabled={busy}
+                      onClick={() => pickSuggestion(scenario.prompt)}
+                    >
+                      {scenario.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="spacer" />
+                {statusText !== null ? (
+                  <span className="agent-status" role="status" aria-live="polite" data-agent-activity>
+                    <span className="spinner" aria-hidden="true" />
+                    <span data-agent-activity-text>
+                      {statusText}
+                      {elapsed > 0 ? `（${elapsed}s）` : ""}
+                    </span>
+                  </span>
+                ) : null}
+                {draftCount > 7000 ? (
+                  <span
+                    className={`agent-draft-count num${draftCount > 8000 ? " is-over" : ""}`}
+                    data-field="draft-count"
+                  >
+                    {draftCount}/8000
+                  </span>
+                ) : null}
+                {busy ? (
+                  <button
+                    type="button"
+                    className="agent-send is-stop"
+                    data-action="agent-stop"
+                    aria-label="停止"
+                    data-tip="停止"
+                    onClick={stop}
+                  >
+                    <Icon name="stop" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="agent-send"
+                    data-action="agent-send"
+                    aria-label="发送"
+                    data-tip="发送"
+                    disabled={draft.trim() === ""}
+                    onClick={() => void send()}
+                  >
+                    <Icon name="send" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-          {draftCount > 7000 ? (
-            <span
-              className={`agent-draft-count num${draftCount > 8000 ? " is-over" : ""}`}
-              data-field="draft-count"
-            >
-              {draftCount}/8000
-            </span>
-          ) : null}
-          <textarea
-            ref={inputRef}
-            className="agent-input"
-            data-agent-input
-            rows={1}
-            placeholder="交给助手一件事…（Enter 发送，Shift+Enter 换行）"
-            aria-label="给助手的消息"
-            value={draft}
-            disabled={busy}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              autoGrow(e.currentTarget);
-            }}
-            onKeyDown={onComposerKey}
-          />
-          {busy ? (
-            <button
-              type="button"
-              className="btn agent-send"
-              data-action="agent-stop"
-              onClick={stop}
-            >
-              <Icon name="stop" />
-              停止
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn--primary agent-send"
-              data-action="agent-send"
-              disabled={draft.trim() === ""}
-              onClick={() => void send()}
-            >
-              <Icon name="send" />
-              发送
-            </button>
-          )}
         </div>
       ) : null}
     </section>

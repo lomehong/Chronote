@@ -63,3 +63,17 @@ test("识别活动文字里的工具调用与纠正重试", () => {
   assert.equal(isRetryActivity("重新回答：模型刚才误以为没有联网能力，正在重试…"), true);
   assert.equal(isRetryActivity("调用工具：web_search"), false);
 });
+
+test("回合进行到哪一步：思考 / 工具执行中 / 回复", async () => {
+  const { livePhase } = await import("../../src/agent/liveTranscript.ts");
+  assert.equal(livePhase([]), "thinking");
+  let list = reduceLive([], { type: "send", text: "查" });
+  assert.equal(livePhase(list), "thinking");
+  list = reduceLive(list, { type: "delta", text: "我先" });
+  assert.equal(livePhase(list), "streaming");
+  list = reduceLive(list, { type: "tool", name: "list_tasks" });
+  // 工具执行中：进度显示在过程线上，这里不重复
+  assert.equal(livePhase(list), null);
+  list = reduceLive(list, { type: "delta", text: "一共" });
+  assert.equal(livePhase(list), "streaming");
+});

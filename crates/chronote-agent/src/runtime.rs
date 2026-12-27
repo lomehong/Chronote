@@ -570,6 +570,53 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// 失败原因里保留给用户看的原文上限：供应商的错误体可能很长，界面只留开头。
+const FAILURE_RAW_MAX_CHARS: usize = 400;
+
+/// 把一回合的失败原因翻成用户能据以行动的一句话。rig 交来的是英文技术信息
+/// （`The model call failed: HttpError: …`），直接摆给用户看不懂；第一行是中文说明，
+/// 换行之后附上原文的开头备查（对话导出按行引用，界面把两段分开排）。
+fn friendly_failure(why: &str) -> String {
+    let lower = why.to_ascii_lowercase();
+    let head = if lower.contains("context window") {
+        "对话超出了模型的上下文窗口，请清空对话或换用窗口更大的模型"
+    } else if lower.contains("invalid authentication")
+        || lower.contains("401 unauthorized")
+        || lower.contains("403 forbidden")
+    {
+        "模型接口拒绝了凭据，请检查 API Key"
+    } else if lower.contains("429")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit")
+        || lower.contains("quota")
+    {
+        "模型接口限流或额度用尽，请稍后再试"
+    } else if lower.contains("404 not found") || lower.contains("urlerror") {
+        "模型接口找不到这个地址或模型，请检查 Base URL 与模型名"
+    } else if lower.contains("timed out") || lower.contains("timeout") || lower.contains("stalled")
+    {
+        "模型响应超时，请稍后重试"
+    } else if lower.contains("httperror")
+        || lower.contains("connection")
+        || lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("proxy")
+    {
+        "连不上模型接口，请检查网络、系统代理与 Base URL"
+    } else if lower.contains("json")
+        || lower.contains("responseerror")
+        || lower.contains("providererror")
+    {
+        "模型接口返回了意料之外的内容，请检查提供方、Base URL 与模型名是否匹配"
+    } else {
+        "模型调用失败"
+    };
+    format!(
+        "{head}\n{}",
+        truncate_chars(why.trim(), FAILURE_RAW_MAX_CHARS)
+    )
+}
+
 /// 把会话里新出现的 assistant 文字收进本回合展示条目（工具调用/结果另行收集）。
 fn scan_conversation(world: &mut World) {
     let Some(agent) = world.resource::<RootAgent>().0 else {
@@ -733,7 +780,7 @@ fn finalize_turn(world: &mut World) {
             }
             TurnEnd::Failed(why) => pending.entries.push(DisplayEntry {
                 role: "error".to_string(),
-                text: why,
+                text: friendly_failure(&why),
                 tool_name: None,
             }),
             TurnEnd::Stopped => pending.entries.push(DisplayEntry {
@@ -783,6 +830,53 @@ mod tests {
                 )])),
             ])));
         assert!(!truncate_before_last_user(&mut world, empty));
+    }
+
+    #[test]
+    fn friendly_failure_leads_with_an_actionable_line_and_keeps_the_raw_reason() {
+        let text = friendly_failure(
+            "The model call failed: HttpError: Http connection failed: tcp connect error: refused",
+        );
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some("连不上模型接口，请检查网络、系统代理与 Base URL")
+        );
+        assert_eq!(
+            lines.next(),
+            Some("The model call failed: HttpError: Http connection failed: tcp connect error: refused")
+        );
+        assert!(lines.next().is_none());
+
+        assert!(
+            friendly_failure("The model call failed: HttpError: HTTP status client error (401 Unauthorized) for url (x)")
+                .starts_with("模型接口拒绝了凭据")
+        );
+        assert!(
+            friendly_failure("The conversation does not fit the model's context window: x")
+                .starts_with("对话超出了模型的上下文窗口")
+        );
+        assert!(
+            friendly_failure("The model call failed: HttpError: operation timed out")
+                .starts_with("模型响应超时")
+        );
+        assert!(
+            friendly_failure("The model call failed: HttpError: HTTP status client error (404 Not Found) for url (x)")
+                .starts_with("模型接口找不到这个地址或模型")
+        );
+        assert!(
+            friendly_failure("The model call failed: RequestError: something odd")
+                .starts_with("模型调用失败\n")
+        );
+    }
+
+    #[test]
+    fn friendly_failure_truncates_long_provider_bodies() {
+        let raw = format!("ProviderError: {}", "细节".repeat(500));
+        let text = friendly_failure(&raw);
+        let raw_line = text.lines().nth(1).unwrap_or_default();
+        assert!(raw_line.ends_with('…'));
+        assert!(raw_line.chars().count() <= FAILURE_RAW_MAX_CHARS + 1);
     }
 
     #[test]

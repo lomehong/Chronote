@@ -376,7 +376,7 @@ export interface AgentUiState {
   messages: AgentDisplayMessage[];
   /** 展示记录被裁剪过：较早的消息不再显示（第四批 §27） */
   display_truncated: boolean;
-  /** 全部会话（第四批 §27），按创建时间升序 */
+  /** 全部会话（第四批 §27），最近用过的在前（排序在后端定） */
   sessions: AgentSessionSummary[];
   active_session: string;
   pending: AgentConfirmation[];

@@ -1558,6 +1558,8 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 
 ### 27.6 呈现与交互
 
+> 2026-12-27 修订：助手页呈现层整体重设计（§28）——`MarkdownBubble.tsx` 改为 `AgentMarkdown.tsx`（节拍渲染，不再是 100ms 防抖），工具行收成过程线，明细按形状排而不只是参数 JSON + 结果文本。以下条目里被 §28 覆盖的细节以 §28 为准；`ToolTrace` 的记录与配对机制不变。
+
 - **Markdown 渲染**：提示词规则 9 改为受限 Markdown（粗体 / 列表 / 行内代码与代码块 / http(s) 链接 / 表格；不插图片与原始 HTML）。前端 `ui/src/agent/MarkdownBubble.tsx` 复用 `note_preview` IPC（同一份 chronote-markdown 白名单），流式期间每次文本变化安排一次渲染（100ms 后、在途跳过）——最多 ~10 次/秒，流停后 ~100ms 收敛；等待期间按纯文本显示避免空白闪烁。读剪贴板在 WebView2 会挂权限——复制按钮只写不读，成功状态用按钮变对勾表达。
 - **工具行明细**：完整参数与结果只在壳网关 `POST /tool` 处存在。网关记进 `AppState.agent_tool_log`（`ToolTrace { name, args, result≤8KiB, ok }`，上限 50 条/回合），`send_message` 返回时按顺序拼到工具条目 `detail`（serde default，旧会话 JSON 兼容；随会话持久化 → 历史回合可展开），并广播 `agent-tool-detail` 事件供实时行按下标配对。
 - **接近上限**：草稿 > 7000 字显示计数（前端字数，后端 8000 拒绝不变）；`AgentUiState.display_truncated` 来自 `trim_display`（裁剪过即 true），会话 JSON 里持久化。
@@ -1577,3 +1579,31 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
 
 - 走查 26 / 26、回归七项（两项依赖所有者实例的前置不满足，未跑）；细节见 `docs/reports/assistant-usability-2026-12-26.md`。
 - **未验**：真实模型端点联调门（所有者亲手，清单在验收记录 §6——不过门不发版）；压缩真实触发；引用笔记任务（所有者批准范围内，实现遗漏，待所有者决定补做或挪批）；已安装版观感。
+
+## 28. 助手页呈现层（2026-12-27，所有者要求）
+
+界面口径见 ui-design S23；验收记录 `docs/reports/agent-page-redesign-2026-12-27.md`。本节只记实现上不显然的部分。
+
+### 28.1 纯逻辑的呈现层
+
+- `ui/src/agent/toolPresent.ts`——把工具调用翻成给人看的东西，全是纯函数：
+  - `toolLabel(name, args)`：系统名 → 动作（`web_fetch` → 读取网页、`browser_scroll` 按方向 → 向下滚动页面、`set_task_status` 按参数 → 完成任务 / 重开任务……）。
+  - `toolStepView`：一步的三个位置——动作、对象（`「查询词」` / 域名 / 标题）、结果一句话（`outcomeOf`：「3 条结果」「0 个任务」「20 篇笔记（共 40）」「失败：…」）。工具行自己的摘要文字只作兜底。
+  - `trailSummary`：过程线收起时的那一行（1 步照写；多步用顿号连接、同类 `×2`；超过三种写「a、b、c 等」）。
+  - `toolDetailModel`：明细的**按形状排**——`ResultView` = `search`（标题 / 链接 / 域名 / 摘要）| `list`（一行一项 +「还有 N 条」）| `text`（标题 + 开头 600 字，可展开）| `json`（格式化）。网关截断到 8 KiB 的 JSON 先用正则抢救出 `text` 字段，抢救不到才退回 JSON。参数里的状态 / 方向 / 布尔译成中文，UUID 类的值标成等宽。
+  - `ui/src` 零 URL 字面量的守卫（`https?://`）还在：去协议头用 `/^[a-z]+:\/\//i`，判断网页链接用 `isWebUrl`。
+- `ui/src/agent/threadModel.ts`——对话区的结构：`buildThread` 把「已落库的消息 + 回合进行中的实时条目」排成渲染块，**连续的工具行收成一条过程线**；实时工具行与本回合的 `ToolTrace` 明细按出现顺序配对（网关广播顺序就是执行顺序）。`regenerateAnchor` 定「重新生成」挂哪（最后一条回答，或上一轮没产出回答时的最后一条错误）；`trailHeadText` 定过程线那一行在进度态 / 摘要态的文字；`errorParts` 把错误拆成说明与原文。
+- 两个文件都由 `node --test` 直测（`toolPresent.test.mjs` / `threadModel.test.mjs`），组件（`AgentThread.tsx` / `Trail.tsx` / `AgentMarkdown.tsx`）只负责排，不做判定。
+
+### 28.2 踩到的点
+
+- **渲染后的 HTML 不能带 `pre-wrap`**：`white-space: pre-wrap` 只给等待渲染的纯文本帧（`.agent-md.is-plain`）。渲染结果的元素之间有换行文本节点，`pre-wrap` 会把它们画成空行（列表项之间各空一行就是这么来的）。
+- **流式期间按节拍渲染**（`AgentMarkdown`：每 240ms 一次，在途跳过，每次重读最新文本）而不是每次增量排一次防抖——后者在持续流式下会被不断推迟，页面长时间停在原始 Markdown 符号上。
+- **回合结束后的迟到事件**：`agent-stream` 的最后一个增量可能在 `agent_send_message` 返回之后才到，之前会在正式消息末尾多出一个字符（走查里见过多出的「?」）。`AgentPage` 用 `turnOpenRef` 门住三个事件监听器：`beginTurn` 打开、`endTurn` **同步**关闭（不能等 React 提交），关着时的事件直接丢弃。
+- **过程线的展开态跟回合走**：`Trail` 以 `useState(live)` 起步——回合进行中出现的步骤直接展开，回合结束换成正式消息后收起；不另外存状态。
+- **同一时刻只有一处 `data-agent-activity-text`**：`livePhase` 在有工具执行中时返回 `null`，输入区上方的状态行让位，进度写在过程线摘要上——否则页面上有两个加载圈。
+- **对话容器始终在**：`AgentThread` 在空状态时也渲染 `role="log"` 的容器（读屏软件要一个一直存在的 live region；走查脚本也是应用启动后就订阅它）。
+- **会话顺序在后端定**：`agent::session_summaries` 按 `updated_at` 倒序（并列按 `created_at` 升序），前端照排。
+- **失败原因翻成人话**：助手进程 `runtime::friendly_failure` 把 rig 的英文失败原因按关键词归类成一句能照着做的话（连不上 / 凭据被拒 / 限流或额度 / 找不到地址或模型 / 超时 / 超出上下文窗口 / 返回内容异常 / 其它），**第一行中文、换行后附原文开头（≤400 字）**。关键词取自 rig-core `ProviderError` 的 Display 文本（`HttpError:` / `invalid authentication:` / `UrlError:` / `JsonError:` …）与 reqwest 的状态行（`401 Unauthorized` / `404 Not Found`）。前端 `errorParts` 分两段排（原文小号次要文字），对话导出对错误的每一行都加 `>` 引用。
+- **浮层菜单项**加了可选 `icon` 与 `meta`（`FloatLayer.MenuItem`）：对话菜单的对勾与「最近用过」时间靠它们，菜单组件仍只有一套。
+- **走查脚本的选择器跟着变了**：助手回答在 `.agent-md`（不是气泡），工具行在过程线里（`data-role="tool"` / `"tool-live"`，`data-tool-name` 不变）；**回合结束后过程线收起，步骤不在 DOM 里**，要断言步骤先点 `.agent-trail-head` 展开。

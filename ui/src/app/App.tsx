@@ -3119,7 +3119,25 @@ export function App() {
       />
     );
   } else if (page === "agent") {
-    pageContent = <AgentPage onOpenSettings={(view) => openSettingsWindow(view)} />;
+    // 助手页的对话切换与「更多」复用应用壳的弹出菜单（从触发点展开、Esc 收、方向键移动）。
+    pageContent = (
+      <AgentPage
+        onOpenSettings={(view) => openSettingsWindow(view)}
+        openMenu={(anchor, items, onSelect, label) =>
+          setFloat({
+            kind: "menu",
+            anchor,
+            label,
+            items,
+            onSelect: (action) => {
+              closeFloat(false);
+              onSelect(action);
+            },
+            onClose: (restore) => closeFloat(restore),
+          })
+        }
+      />
+    );
   } else {
     const rangeNow = today ? reviewRange(reviewRangeMode, reviewAnchor || today, today) : null;
     pageContent = (

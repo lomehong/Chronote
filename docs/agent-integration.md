@@ -37,9 +37,9 @@
 
 - 进入「助手」页，输入消息后按 `Enter` 发送（`Shift+Enter` 换行）；「清空对话」清除界面记录、rig 会话日志与模型上下文。
 - 助手可以查询最新信息（`web_search`，必要时 `web_fetch` 打开结果页读取正文）并操作助手专用浏览器（先 `browser_navigate`，再 `browser_snapshot` 看带编号的页面元素，用 `browser_click` / `browser_type` / `browser_scroll` 操作，结束时可 `browser_close`）。系统提示要求助手引用来源链接、不编造未查到的内容，并在工具被关闭时如实说明。网页内容是不可信输入，只把助手当作浏览工具使用，不要让它代替你登录或提交敏感表单。
-- 助手回复为纯文本气泡；回复生成期间**流式显示文字增量**（`agent-stream` 事件），同时显示「正在思考… / 调用工具：<工具名>」活动状态；工具调用完成后在对话中以一行工具轨迹显示（工具名 + 结果摘要）；失败以错误样式显示；接口错误（HTTP 状态 / 网络失败）以错误消息出现在对话里，不会显示虚假的成功。
-- 对话展示记录保存在本机数据库 `meta.agent_session`（版本 v1、单会话，不含备份）；模型上下文由 `chronote-agent` 通过 rig-memory `DirStore` 保存在数据目录 `agent/sessions/`；应用重启后两者都会保留（rig-harness 会话恢复）。切换提供方 / 模型 / Base URL 会重新开始新会话；只更换 API Key 会重启助手进程但保留会话。
-- 工具调用循环由 rig-harness 内核管理（不再有旧的 8 轮硬上限）；启用 rig-basics 压缩插件（模型上下文窗口已知时接近上限自动摘要，超长请求后恢复）与效果日志；单条用户消息最多 8,000 字；对话展示最多保留最近 200 条。
+- 助手回复按受限 Markdown 渲染（粗体 / 列表 / 代码 / 链接 / 表格；不套气泡，像短文排在页面上）；回复生成期间**流式显示文字增量**（`agent-stream` 事件）。一回合里的工具调用收成一条**过程线**：回合进行中报告进度（「正在读取网页 …（5s）」），结束后收成人话摘要，点开是每一步「动作 · 对象 · 结果」，再点一步可看参数与按形状排的结果（界面设计 S23）。回合进行中可点「停止」中断（已流出的文字保留）；最后一条回答下可「重新生成」；模型接口失败时对话里先给一句能照着做的说明，下面附原文，不会显示虚假的成功。
+- 对话展示记录保存在本机数据库 `meta.agent_sessions`（多会话：当前会话 + 各会话的展示消息，不含备份；旧的单会话键 `agent_session` 首次读到时自动迁移）；模型上下文由 `chronote-agent` 通过 rig-memory `DirStore` 按会话保存在数据目录 `agent/sessions/<会话 id>/`；应用重启后两者都会保留（rig-harness 会话恢复）。切换提供方 / 模型 / Base URL **不再清空对话**（设置变化会重启助手进程；旧会话在下一条消息前会收到一条能力变化提示）；「清空对话」只清当前会话。
+- 工具调用循环由 rig-harness 内核管理（不再有旧的 8 轮硬上限）；启用 rig-basics 压缩插件（模型上下文窗口已知时接近上限自动摘要，超长请求后恢复；自定义模型的「上下文窗口」可在 设置 → 助手 填写，留空 = 不设置）与效果日志；单条用户消息最多 8,000 字；对话展示最多保留最近 200 条。
 
 ### 运行架构（S11，rig-harness）
 
@@ -48,7 +48,7 @@
                               │  启动 / 监督 chronote-agent.exe；本机回环工具网关（127.0.0.1 随机端口，Bearer Token）
                               ▼
                        chronote-agent.exe（独立 headless 进程，不依赖 Tauri / 不直接访问 SQLite）
-                         rig-harness 0.47.1：HeadlessPlugins + RigHarnessPlugins
+                         rig-harness 0.47.2：HeadlessPlugins + RigHarnessPlugins
                          rig-ecs 内核（回合 / 工具调用 / 会话日志恢复 / 重试）
                          rig-basics CompactionPlugin + EffectLogPlugin
                          rig-memory DirStore（数据目录 agent/sessions）
@@ -119,15 +119,16 @@
 
 ---
 
-## 3. 共享工具层（33 个工具）
+## 3. 共享工具层（34 个工具）
 
-工具定义在 `src-tauri/src/tools.rs`，内置助手（经工具网关）与 MCP 的 `tools/list` 使用同一份清单（`visible_tool_defs` 按联网 / 浏览器开关过滤）；写操作复用与 IPC 命令相同的写路径（`Db` 锁 → `BEGIN IMMEDIATE` 事务 → 成功后才替换快照 → 广播 `workspace-changed` 让主窗口即时刷新；失败时快照不动）。下文 33 = 只读 11 + 直接写入 12 + 浏览器操作 6 + 高风险 4。
+工具定义在 `src-tauri/src/tools.rs`，内置助手（经工具网关）与 MCP 的 `tools/list` 使用同一份清单（`visible_tool_defs` 按联网 / 浏览器开关过滤）；写操作复用与 IPC 命令相同的写路径（`Db` 锁 → `BEGIN IMMEDIATE` 事务 → 成功后才替换快照 → 广播 `workspace-changed` 让主窗口即时刷新；失败时快照不动）。下文 34 = 只读 12 + 直接写入 12 + 浏览器操作 6 + 高风险 4。
 
-### 只读（11）
+### 只读（12）
 
 | 工具 | 参数 | 说明 |
 | --- | --- | --- |
 | `get_today` | 无 | 今日视图（今日日期、待办、待续、今日已完成） |
+| `workspace_overview` | 无 | 一次看清工作区：今日待办 / 待续 / 已完成数、未来三天安排数、无日期任务数、最近七天完成数、笔记总数与最近 5 篇、回收站条数（回答「现在整体情况如何」「今日简报」时先调用它） |
 | `list_tasks` | `status`（`todo` 默认 / `done` / `all`）、`search`、`planned_from`、`planned_to`、`include_trashed`、`limit`（1–200，默认 50） | 列出任务；按候选任务排序（计划日期优先、再创建时间） |
 | `get_task` | `task_id` | 任务详情 + 关联笔记摘要（含回收站中的关联对象） |
 | `list_notes` | `search`、`limit`（1–100，默认 20） | 未在回收站笔记摘要 / 搜索片段 |
@@ -201,7 +202,8 @@ Agent 相关设置全部在既有 `meta` 表中，**不进入完整备份**（S1
 | `agent_base_url` | 模型端点基础地址（默认不落库，按提供方回退默认值） |
 | `agent_model` | 模型名 |
 | `agent_api_key` | API Key 明文（仅本机库；界面只回显尾号提示） |
-| `agent_session` | 助手界面展示记录 JSON（v1 单会话；模型原始上下文由 rig-memory `DirStore` 保存于数据目录 `agent/sessions/`） |
+| `agent_sessions` | 助手界面展示记录 JSON（多会话：当前会话与各会话的展示消息；模型原始上下文由 rig-memory `DirStore` 按会话保存于数据目录 `agent/sessions/<会话 id>/`）。旧的单会话键 `agent_session` 首次读到时迁移为一个会话 |
+| `agent_context_window` | 自定义模型的上下文窗口（tokens，1024–2,000,000）；未设置时为空字符串 |
 | `agent_web_enabled` / `agent_browser_enabled` | S13 联网工具 / 浏览器工具开关（`"1"` 开、`"0"` 关；缺省视为开） |
 | `mcp_enabled` / `mcp_port` / `mcp_token` | 本地 MCP 开关、端口与 Bearer Token |
 

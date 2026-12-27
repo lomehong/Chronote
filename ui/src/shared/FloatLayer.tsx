@@ -15,6 +15,10 @@ export interface MenuItem {
   disabled?: boolean;
   danger?: boolean;
   separatorBefore?: boolean;
+  /** 行首图标（Icon 名）：菜单里只要有一项带图标，各行就都留出图标位对齐 */
+  icon?: string;
+  /** 行右侧的说明文字（时间、计数） */
+  meta?: string;
 }
 
 export interface MenuFloat {
@@ -171,27 +175,39 @@ function MenuBody({
     box.querySelector<HTMLElement>('.menu-item:not([aria-disabled="true"])')?.focus();
   }, [float, elRef]);
 
+  const hasIcons = float.items.some((item) => item.icon !== undefined);
   return (
     <div ref={elRef} className="float menu" role="menu" aria-label={float.label ?? "任务操作"}>
       {float.items.map((item) => (
-        <MenuRow key={item.action} item={item} onSelect={float.onSelect} />
+        <MenuRow key={item.action} item={item} hasIcons={hasIcons} onSelect={float.onSelect} />
       ))}
     </div>
   );
 }
 
-function MenuRow({ item, onSelect }: { item: MenuItem; onSelect: (action: string) => void }) {
+function MenuRow({
+  item,
+  hasIcons,
+  onSelect,
+}: {
+  item: MenuItem;
+  hasIcons: boolean;
+  onSelect: (action: string) => void;
+}) {
   const button = (
     <button
       type="button"
       role="menuitem"
       className={item.danger ? "menu-item is-danger" : "menu-item"}
       aria-disabled={item.disabled ? "true" : undefined}
+      data-menu-action={item.action}
       onClick={() => {
         if (!item.disabled) onSelect(item.action);
       }}
     >
-      {item.label}
+      {hasIcons ? <span className="menu-ico">{item.icon ? <Icon name={item.icon} small /> : null}</span> : null}
+      <span className="menu-label">{item.label}</span>
+      {item.meta ? <span className="menu-meta num">{item.meta}</span> : null}
     </button>
   );
   if (item.separatorBefore) {

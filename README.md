@@ -10,7 +10,7 @@
 
 | 助手（可选 Agent 结合） | 快捷键速查 |
 | --- | --- |
-| ![助手页](docs/reports/assets/S9-agent-chat.png) | ![快捷键面板](docs/reports/assets/S9-shortcuts.png) |
+| ![助手页](docs/reports/assets/S23-agent-chat-light.png) | ![快捷键面板](docs/reports/assets/S9-shortcuts.png) |
 
 | 在线升级进度提示 | 设置 · 更新 |
 | --- | --- |
@@ -29,9 +29,9 @@
 - **备份与恢复**：完整备份为版本化 JSON + 规范化 SHA-256 校验和（当前格式版本 2，包含任务、笔记、笔记历史版本、关联与回收站；仍可读取版本 1 旧备份）；恢复前六步检查（格式 / 版本 / 校验和 / 字段 / 关联完整性 / 数量）；恢复前自动生成恢复前备份，单事务整体替换、不合并；跨窗口保存协调（备份 / 恢复前先完成主窗口未保存编辑）；数据无法打开时不删除原文件，改名保留并进入恢复向导（从备份恢复 / 退出）。
 - **每日本地快照**：每天自动在数据目录里留一份完整备份，只保留最近 7 份，不需要记得去点（设置 → 数据管理 可关；「立即创建快照」随时可点）。快照是普通的备份文件，可以直接用「从备份恢复…」恢复。
 - **Agent 结合（可选，默认关闭；模型配置后助手可使用可关闭的联网与浏览器工具）**：
-  - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份）；模型循环由独立的 **rig-harness 0.47.1** headless 助手进程（`chronote-agent.exe`）承担，支持流式文字回复、工具活动提示、会话日志恢复（rig-memory `DirStore`）与上下文压缩；界面展示经 `agent-stream` / `agent-activity` 事件实时更新：发送即显示用户消息，助手文字分段流式出现，工具调用即时入列（执行中 → 已返回结果），整轮结束后换成带结果摘要的正式消息；接口 / 网络错误如实显示，不伪造成功。
+  - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份），常用国产模型有预设可一键填端点；模型循环由独立的 **rig-harness 0.47.2** headless 助手进程（`chronote-agent.exe`）承担，支持流式文字回复、工具活动提示、会话日志恢复（rig-memory `DirStore`）与上下文压缩；界面展示经 `agent-stream` / `agent-activity` 事件实时更新：发送即显示用户消息，助手文字分段流式出现并按受限 Markdown 渲染，一回合里的工具调用收成一条**过程线**（回合进行中报告进度，结束后收成人话摘要，点开看每一步与明细），整轮结束后换成正式消息；回合可停止、可重新生成，支持多会话与对话导出；接口 / 网络错误先给一句能照着做的说明并附原文，不伪造成功。
   - **本地 MCP 接入**：默认关闭；开启后只监听 `127.0.0.1:<port>`，Bearer Token 认证，无状态 Streamable HTTP JSON-RPC（initialize / ping / tools/list / tools/call）；提供 `chronote --mcp-bridge` stdio 桥与可复制的客户端配置；可改端口、重置 Token、停用并立即关闭端口，重启自动恢复上次启用状态。
-  - **共享 33 个工具**：11 只读（含笔记历史版本与联网检索 / 网页读取）、12 直接写入（任务 / 笔记 / 笔记历史恢复 / 关联 / 恢复）、6 本机浏览器操作、4 高风险（任务 / 笔记移入回收站、永久删除）。普通读写直接执行；移入回收站与永久删除（及永久删除校验）在主窗口弹确认卡片，拒绝 / Esc / 遮罩 / 180 秒超时都不执行。详见 [Agent 接入指南](docs/agent-integration.md)。
+  - **共享 34 个工具**：12 只读（含工作区概览、笔记历史版本与联网检索 / 网页读取）、12 直接写入（任务 / 笔记 / 笔记历史恢复 / 关联 / 恢复）、6 本机浏览器操作、4 高风险（任务 / 笔记移入回收站、永久删除）。普通读写直接执行；移入回收站与永久删除（及永久删除校验）在主窗口弹确认卡片，拒绝 / Esc / 遮罩 / 180 秒超时都不执行。详见 [Agent 接入指南](docs/agent-integration.md)。
   - **联网搜索与本机浏览器（S13，设置 → 助手 可分别关闭）**：`web_search` 免密钥解析必应结果页（标题 / 链接 / 摘要，最多 10 条）；`web_fetch` 读取公开网页正文（仅公网 http/https 80/443、拒绝本机与内网地址、重定向逐跳复核、2 MB 上限、HTML→纯文本）；`browser_navigate` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_close` 通过本机回环 CDP 操作一个助手专用的 Microsoft Edge / Google Chrome 实例（独立配置目录，不读取日常浏览器登录态；默认可见窗口）。关闭开关后工具从助手与 MCP 清单隐藏并拒绝调用，关闭浏览器开关会立即关闭专用浏览器。
 - **在线升级（默认开启）**：启动后约 4 秒自动检查（之后每 6 小时）GitHub Releases 最新版本；发现新版本自动下载、用内置公钥校验 minisign 签名、通过既有保存握手协调主窗口未保存编辑，然后以 passive 模式启动 NSIS 安装器（仅进度条、无需点击，`/R` 自动重启新版本）；主窗口右下角显示下载 / 安装进度，自动检查失败不打扰主窗口；自动检查固定开启（设置 → 关于 页可手动「检查更新」，失败时附「打开发布页面」）。签名发布与密钥说明见 [在线升级与发布流程](docs/release-update.md)。
 - **快捷键与快速录入**：修饰键快捷键——Ctrl+N 新建任务（聚焦快速录入）、Ctrl+1 … Ctrl+6 切换页面、Ctrl+E 切换笔记编辑 / 预览、Ctrl+F 聚焦搜索、Ctrl+K 打开命令面板；集中维护的快捷键清单，按 `?`（或侧栏「快捷键」入口）打开速查面板（主窗口与设置窗口均支持，输入框内不拦截）；把任务 / 笔记移入回收站后的提示条提供「撤销」；任务页新建行支持轻量日期解析（今天 / 明天 / 后天、周X / 下周X / 本周X、M 月 D 日 / YYYY 年 M 月 D 日）并内联高亮日期词，自动日期胶囊可点击日历覆盖或一键清除（清除后日期词保留在标题里）。
@@ -49,7 +49,7 @@
 | 存储（SQLite WAL，`BEGIN IMMEDIATE` 事务） | Rust、rusqlite（bundled）、sha2 | `crates/chronote-storage` |
 | 受限 Markdown 渲染 | Rust、pulldown-cmark | `crates/chronote-markdown` |
 | 桌面应用壳（IPC 命令、状态、窗口、对话框、Agent 网关 / MCP / 在线升级 / 联网与浏览器工具） | Tauri 2、tauri-plugin-single-instance / opener / dialog、tauri-plugin-updater 2.14.1、reqwest 0.13（blocking + native-tls + system-proxy）、tiny_http、regex、encoding_rs、tungstenite 0.29（本机 CDP）、base64 | `src-tauri` |
-| 助手运行时（headless，不依赖 Tauri） | Rust、rig-harness / rig-ecs / rig-basics / rig-core / rig-memory 0.47.1、Bevy 0.20.1（无渲染）、tiny_http | `crates/chronote-agent` |
+| 助手运行时（headless，不依赖 Tauri） | Rust、rig-harness / rig-ecs / rig-basics / rig-core / rig-memory 0.47.2、Bevy 0.20.1（无渲染）、tiny_http | `crates/chronote-agent` |
 | 界面 | React 19、TypeScript、Vite（npm） | `ui` |
 
 依赖方向只能自上而下：
@@ -70,7 +70,7 @@ ui ──IPC──▶ src-tauri ──▶ chronote-storage ──▶ chronote-co
 ## 环境要求
 
 - Windows 10 / 11 x64，WebView2 Runtime
-- Rust 工具链（**1.98.1**，见 `rust-toolchain.toml`；MSVC 目标）与 Cargo（rig-harness 0.47.1 要求 ≥ 1.97.1）
+- Rust 工具链（**1.98.1**，见 `rust-toolchain.toml`；MSVC 目标）与 Cargo（rig-harness 0.47.2 要求 ≥ 1.97.1）
 - Node.js（已验证 24.x）与 npm
 - 注意：`tauri-plugin-dialog` 当前固定 `=2.6.0`（与前端 `@tauri-apps/plugin-dialog` 配套；升级需单独评估）
 
@@ -106,8 +106,8 @@ npm --prefix ui run check      # tsc --noEmit + eslint + node --test
 npm --prefix ui run build
 ```
 
-- Rust 工作区测试：**188 通过 / 4 忽略**（src-tauri 41 项、chronote-agent 14 项、chronote-core 55 项、chronote-markdown 20 项、chronote-storage 58 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`、`perf_probe_notes_history_backup`、`perf_probe_note_search_scaling` 与 `chronote-markdown` 的 `perf_probe_render_reported_overhead`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
-- 前端单测：**81 项**（合约镜像 20、格式化 10、快速录入日期 5、分组 5、键位 5、笔记 4、更新状态 4、搜索调度 4、助手实时对话 4、系统托盘载荷校验 3、列表行 3、回顾 3、托盘菜单条目与键盘移动 2、图标 2、品牌 2、双向关联 2、备份 1、主题 1、设置窗口 1）。
+- Rust 工作区测试：**217 通过 / 4 忽略**（src-tauri 56 项、chronote-agent 21 项、chronote-core 56 项、chronote-markdown 24 项、chronote-storage 60 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`、`perf_probe_notes_history_backup`、`perf_probe_note_search_scaling` 与 `chronote-markdown` 的 `perf_probe_render_reported_overhead`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
+- 前端单测：**115 项**（`node --test`；含合约镜像、格式化、快速录入日期、分组、键位、笔记、更新状态、搜索调度、助手实时对话、过程线与工具呈现、菜单与托盘载荷、列表行、回顾、图标、品牌、双向关联、备份、主题、设置窗口、命令面板等）。
 - 结构守卫：禁止 `unsafe`、纯逻辑 crate 不依赖 Tauri、前端零网络、能力逐项授权、依赖版本只在根 `Cargo.toml` 声明、字体分片与许可证齐全、外联跟随系统代理 / 回环 `no_proxy()`、界面调用的 IPC 命令与应用壳注册的命令逐个对齐。
 - 真机走查（WebView2 调试端口 + CDP）覆盖全部验收场景，记录与截图见 [`docs/reports/`](docs/reports/)。S12 / S13 真机 E2E：历史版本 Mock 走查 51 / 51、真实必应搜索 + 公网网页读取 4 / 4、可见窗口浏览器模式 5 / 5（见 `docs/reports/S12-note-revisions.md`、`docs/reports/S13-web-browser.md`）。性能实测（release，10,000 任务 / 1,000 篇平均 5,000 字符笔记）全部预算内，详见 [`docs/reports/S8-polish-acceptance.md`](docs/reports/S8-polish-acceptance.md)。系统托盘真机走查 29 / 29（见 `docs/reports/system-tray-2026-12-22.md`）。清账与稳 / 地基：在线升级退出收尾 20 / 20、遗留实例清扫 14 / 14、界面 14 / 14 + 48 / 48（见 `docs/reports/cleanup-foundation-2026-12-24.md`）。
 
@@ -190,6 +190,8 @@ v0.2.7（2026-12-25）发布**第三批「效率入口」**（所有者批准；
 v0.2.8（2026-12-26）按所有者要求**合并设置里的「更新」与「关于」**并收敛为极简更新入口（技术方案 §17 修订 / 界面设计 S21）：侧栏六节，关于页只有品牌卡——版本号旁一个「检查更新」链接，结果一行小字反馈（失败时附「打开发布页面」）；自动检查固定开启，设置里的自动更新开关删除。前端 101 项单测、专项走查 10 / 10、回归 143 / 143 全部通过，见 `docs/reports/settings-about-merge-2026-12-26.md`。
 
 v0.2.9（2026-12-26）发布**第四批「助手真正可用 + 对话交互完善」**（所有者批准；技术方案 §27 / 界面设计 S22）：rig 0.47.2、国产模型预设（DeepSeek / Kimi / 智谱 / Ollama 一键填端点）、自定义模型「上下文窗口」设置（长对话自动压缩的时机落地）、助手回合可**停止**（保留已流出文字、显示用时）与**重新生成本回合**、回复按受限 Markdown 渲染、消息复制、多会话（新建 / 切换 / 删除，换模型不再清空对话）、工具行可展开看完整参数与结果、对话导出为 Markdown、接近上限提醒、`workspace_overview` 一次调用看清工作区、场景入口「今日简报 / 周回顾草稿」。走查 26 / 26、回归与全量门（Rust 214 项 / 前端 101 项）通过；**真实模型端点联调门发布时未过**（清单见 `docs/reports/assistant-usability-2026-12-26.md` §6，待补验）。
+
+v0.2.10（2026-12-27）按所有者要求**重设计助手页**（技术方案 §28 / 界面设计 S23）：对话按「文档」排——用户的话是右侧气泡，助手的回答不套气泡、居中一列、一行约 45 个汉字；一回合里的工具调用收成一条**过程线**（人话摘要 → 带竖轨的步骤「动作 · 对象 · 结果」→ 按形状排的明细，不再是系统名与一堵 JSON），回合进行中报告进度；工具栏收成「对话切换 + 更多」两个菜单；输入区一张卡；模型接口失败时先给一句能照着做的话。走查 191 / 191、全量门（Rust 217 项 / 前端 115 项）通过；所有者看过助手页的观感之前即指示发版，见 `docs/reports/agent-page-redesign-2026-12-27.md`。
 
 ## 字体与许可
 
