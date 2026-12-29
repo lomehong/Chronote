@@ -161,17 +161,21 @@ impl Db {
     }
 
     /// 从任务新建笔记并关联（7.2）：`INSERT notes` + `INSERT links` 在同一事务里——
-    /// 要么都成，要么都不成（5.3-3、AC-18、AC-22）。
+    /// 要么都成，要么都不成（5.3-3、AC-18、AC-22）。`notebook_id` 为空时进默认笔记本。
     pub fn create_note_linked(
         &mut self,
         task_id: &str,
         title: &str,
         body: &str,
         now: &str,
+        notebook_id: Option<&str>,
     ) -> Result<CreatedNote, StorageError> {
         let created = in_tx(&mut self.conn, |tx| {
             require_live_task_row(tx, task_id)?;
+            let notebook_id = crate::notebooks::ensure_notebook_id_tx(tx, notebook_id, now)?;
             let note = Note::new(new_id(), title, body, now)?;
+            let mut note = note;
+            note.notebook_id = notebook_id;
             crate::notes::insert_note_row(tx, &note)?;
             fault::fail_point(fault::FaultPoint::AfterNoteInsert)?;
             let link = Link {
@@ -244,7 +248,7 @@ impl Db {
         }
         let pattern = format!("%{}%", escape_like(q));
         let mut stmt = self.conn.prepare(
-            r#"SELECT id, title, created_at, updated_at, body FROM notes
+            r#"SELECT id, title, created_at, updated_at, body, notebook_id FROM notes
              WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')
              ORDER BY updated_at DESC, id DESC"#,
         )?;
@@ -255,13 +259,16 @@ impl Db {
                 created_at: row.get(2)?,
                 updated_at: row.get(3)?,
                 deleted_at: None,
+                notebook_id: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                tags: Vec::new(),
             };
             let body: String = row.get(4)?;
             Ok((summary, body))
         })?;
         let mut hits = Vec::new();
         for row in mapped {
-            let (note, body) = row?;
+            let (mut note, body) = row?;
+            note.tags = Db::tags_of_note(&self.conn, &note.id)?;
             let snippet = make_snippet(&body, q);
             hits.push(NoteSearchHit { note, snippet });
         }
@@ -289,7 +296,7 @@ impl Db {
             |row| row.get(0),
         )?;
         let mut stmt = tx.prepare(
-            r#"SELECT id, title, created_at, updated_at, body FROM notes
+            r#"SELECT id, title, created_at, updated_at, body, notebook_id FROM notes
              WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')
              ORDER BY updated_at DESC, id DESC LIMIT ?2"#,
         )?;
@@ -300,13 +307,16 @@ impl Db {
                 created_at: row.get(2)?,
                 updated_at: row.get(3)?,
                 deleted_at: None,
+                notebook_id: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                tags: Vec::new(),
             };
             let body: String = row.get(4)?;
             Ok((summary, body))
         })?;
         let mut hits = Vec::new();
         for row in mapped {
-            let (note, body) = row?;
+            let (mut note, body) = row?;
+            note.tags = Db::tags_of_note(&tx, &note.id)?;
             let snippet = make_snippet(&body, q);
             hits.push(NoteSearchHit { note, snippet });
         }

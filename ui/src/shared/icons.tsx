@@ -42,6 +42,8 @@ export function Sprite() {
       <symbol id="i-agent" viewBox="0 0 24 24"><path d="m11 3.5 1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9L11 3.5Z"/><path d="m18.5 15 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></symbol>
       <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M19 3.5H7A2.5 2.5 0 0 0 4.5 6v12A2.5 2.5 0 0 0 7 20.5h12"/><path d="M19 3.5v17"/><path d="M4.5 18A2.5 2.5 0 0 1 7 15.5h12"/></symbol>
+      <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 10.4V5a1 1 0 0 1 1-1h5.4L20 13.6 13.6 20 4 10.4Z"/><circle cx="8.6" cy="8.6" r="1.4" fill="currentColor" stroke="none"/></symbol>
       <symbol id="g-today" viewBox="0 0 24 24">
       <circle cx="12" cy="12" r="4.1" fill="currentColor"/>
       <path d="M12 3.1v2.2M12 18.7v2.2M3.1 12h2.2M18.7 12h2.2M5.7 5.7l1.55 1.55M16.75 16.75l1.55 1.55M5.7 18.3l1.55-1.55M16.75 7.25l1.55-1.55" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"/>

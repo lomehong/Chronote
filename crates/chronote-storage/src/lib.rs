@@ -6,13 +6,16 @@
 mod backup;
 mod db;
 mod error;
+mod footers;
 mod import;
 mod links;
+mod notebooks;
 mod notes;
 #[cfg(any(debug_assertions, test))]
 mod perf_seed;
 mod schema;
 mod snapshot;
+mod tags;
 mod tasks;
 
 #[cfg(test)]
@@ -22,6 +25,8 @@ pub use backup::{
     inspect_backup, quarantine_database_files, write_text_atomic, BackupCounts, BackupCreated,
     RestoreOutcome, MAX_BACKUP_BYTES,
 };
+pub use chronote_core::notebook::Notebook;
+pub use chronote_core::tag::Tag;
 pub use chronote_core::views::notes::NoteSearchHit;
 pub use db::Db;
 pub use error::StorageError;

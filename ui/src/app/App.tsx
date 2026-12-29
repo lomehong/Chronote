@@ -3,7 +3,7 @@
 // 页面、筛选条件、计划页视图与锚点、快照、最近一次投影、详情编辑缓冲、内联新建行、
 // 笔记编辑会话（草稿 + 保存状态机）与覆盖层状态。
 
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
@@ -13,11 +13,13 @@ import type {
   NoteRevisionSummary,
   NoteSearchHit,
   NoteSummary,
+  NotebookSummary,
   NotesView,
   PlanDay,
   PlanWeek,
   ReviewView,
   StartupStatus,
+  TagSummary,
   Task,
   TaskLinksView,
   TaskQuery,
@@ -36,6 +38,7 @@ import {
   type FloatState,
   type LinkCandidate,
   type MenuItem,
+  type StructureCandidate,
 } from "../shared/FloatLayer.tsx";
 import { addDays, fmtMD, fmtMDW, localDateOf, relDay, weekStart, weekday } from "../shared/format.ts";
 import { pickSavePath } from "../shared/fileDialogs.ts";
@@ -51,8 +54,21 @@ import { ShortcutsSheet } from "../shared/ShortcutsSheet.tsx";
 import { UpdateToast } from "../shared/UpdateToast.tsx";
 import { type ShortcutAction } from "../shared/keymap.ts";
 import { handleGlobalKey } from "./globalKeys.ts";
+
+/** 稳定的空数组：让 useMemo 依赖在快照没带结构时保持不变。 */
+const EMPTY_NOTEBOOKS: NotebookSummary[] = [];
+const EMPTY_TAGS: TagSummary[] = [];
+const EMPTY_TAG_NAMES: string[] = [];
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
 import { NoteHistoryBody, type NoteHistorySelection } from "../notes/NoteHistory.tsx";
+import { TagManagerBody } from "../notes/TagManager.tsx";
+import {
+  filterNotes,
+  noteInScope,
+  notebookNameOf,
+  scopeLabel,
+  type NoteScope,
+} from "../notes/noteFilter.ts";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
 import { reuseNoteRows } from "../notes/listRows.ts";
 import { NoteSearchScheduler } from "../notes/searchScheduler.ts";
@@ -117,6 +133,16 @@ export function App() {
   const [notesQuery, setNotesQuery] = useState("");
   const [noteHits, setNoteHits] = useState<NoteSearchHit[] | null>(null);
   const [noteSession, setNoteSession] = useState<NoteSessionView>(EMPTY_NOTE_SESSION);
+  // 笔记本与标签（§31）：侧栏开关与当前范围；renamingNotebookId 由 more 菜单置位、侧栏就地输入。
+  const [railOpen, setRailOpen] = useState(
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? !window.matchMedia("(max-width: 1099px)").matches
+      : true,
+  );
+  const [activeNotebookId, setActiveNotebookId] = useState<string | null>(null);
+  const [activeTagId, setActiveTagId] = useState<string | null>(null);
+  const [renamingNotebookId, setRenamingNotebookId] = useState<string | null>(null);
+  const structurePickRef = useRef<{ pick: "notebook" | "tag"; noteId: string } | null>(null);
   // 来源返回：从任务进入笔记时记下来源任务与笔记；搜索暂存串（S4）。
   const [noteOrigin, setNoteOrigin] = useState<{ taskId: string; noteId: string } | null>(null);
   // 关联区投影（口径在 core 的 view_task_links / view_note_links）；带对象 id 防止切换瞬间串数据。
@@ -903,6 +929,8 @@ export function App() {
   const summaryOf = (note: Note): NoteSummary => ({
     id: note.id,
     title: note.title,
+    notebook_id: note.notebook_id,
+    tags: note.tags,
     created_at: note.created_at,
     updated_at: note.updated_at,
     deleted_at: note.deleted_at,
@@ -913,7 +941,16 @@ export function App() {
     if (!prev) return;
     const exists = prev.notes.some((n) => n.id === note.id);
     const notes = exists ? prev.notes.map((n) => (n.id === note.id ? note : n)) : [...prev.notes, note];
-    const next = { ...prev, notes };
+    // 本地补丁也要带上笔记本 / 标签的活笔记计数（§31），否则侧栏计数要等下次整读快照才对
+    const notebooks = (prev.notebooks ?? EMPTY_NOTEBOOKS).map((nb) => ({
+      ...nb,
+      notes: notes.filter((n) => n.notebook_id === nb.id && n.deleted_at === null).length,
+    }));
+    const tags = (prev.tags ?? EMPTY_TAGS).map((t) => ({
+      ...t,
+      notes: notes.filter((n) => n.deleted_at === null && (n.tags ?? []).includes(t.name)).length,
+    }));
+    const next = { ...prev, notes, notebooks, tags };
     snapshotRef.current = next;
     setSnapshot(next);
   };
@@ -1031,6 +1068,245 @@ export function App() {
     } else {
       await scheduler?.runNow(q);
     }
+  };
+
+  // ---------- 笔记本与标签（§31）----------
+
+  /** 结构写命令后：重读快照（侧栏计数、芯片条）+ 刷新当前列表（行的归属 / 标签变了会影响范围筛选）。 */
+  const reloadStructure = async (): Promise<void> => {
+    try {
+      const ws = await ipc.workspaceSnapshot();
+      snapshotRef.current = ws;
+      setSnapshot(ws);
+    } catch (e) {
+      showError("刷新数据失败", toIpcError(e).message);
+    }
+    void refreshNotes();
+  };
+
+  const toggleNotesRail = (): void => setRailOpen((v) => !v);
+  const selectNotebookScope = (id: string | null): void => setActiveNotebookId(id);
+  const selectTagScope = (id: string | null): void => setActiveTagId(id);
+
+  /** 结构选择器的候选：快照里的笔记本 / 标签按搜索词过滤；picked = 已落在当前笔记上。 */
+  const buildStructureRows = (pick: "notebook" | "tag", noteId: string, query: string): StructureCandidate[] => {
+    const ws = snapshotRef.current;
+    const q = query.trim().toLowerCase();
+    const note = ws?.notes.find((n) => n.id === noteId) ?? null;
+    if (pick === "notebook") {
+      return (ws?.notebooks ?? [])
+        .filter((nb) => q === "" || nb.name.toLowerCase().includes(q))
+        .map((nb) => ({
+          id: nb.id,
+          title: nb.name,
+          meta: `${nb.notes} 篇`,
+          picked: (note?.notebook_id ?? "") === nb.id,
+        }));
+    }
+    return (ws?.tags ?? [])
+      .filter((t) => q === "" || t.name.toLowerCase().includes(q))
+      .map((t) => ({
+        id: t.id,
+        title: t.name,
+        meta: `${t.notes} 篇`,
+        picked: (note?.tags ?? []).includes(t.name),
+      }));
+  };
+
+  const moveNoteToNotebook = async (noteId: string, notebookId: string): Promise<void> => {
+    try {
+      await ipc.noteMove(noteId, notebookId);
+      await reloadStructure();
+    } catch (e) {
+      showError("移动笔记失败", toIpcError(e).message);
+    }
+  };
+
+  const setNoteTags = async (noteId: string, names: string[]): Promise<void> => {
+    try {
+      await ipc.noteTagsSet(noteId, names);
+      await reloadStructure();
+    } catch (e) {
+      showError("保存标签失败", toIpcError(e).message);
+    }
+  };
+
+  /** 笔记面板的笔记本 / 标签选择器（照关联选择器：搜索 + 就地新建）。 */
+  const openStructurePicker = (pick: "notebook" | "tag", anchorEl: HTMLElement): void => {
+    const noteId = noteRef.current.id;
+    if (!noteId) return;
+    closeFloat(false);
+    structurePickRef.current = { pick, noteId };
+    const next: FloatState = {
+      kind: "structurePicker",
+      anchor: anchorEl,
+      pick,
+      query: "",
+      rows: buildStructureRows(pick, noteId, ""),
+      onQueryChange: (query) => {
+        const cur = floatRef.current;
+        if (!cur || cur.kind !== "structurePicker") return;
+        const updated: FloatState = {
+          ...cur,
+          query,
+          rows: buildStructureRows(pick, noteId, query),
+        };
+        floatRef.current = updated;
+        setFloat(updated);
+      },
+      onPick: (candidate) => {
+        closeFloat(false);
+        const target = structurePickRef.current;
+        if (!target) return;
+        if (target.pick === "notebook") {
+          const currentNb = snapshotRef.current?.notes.find((n) => n.id === target.noteId)?.notebook_id ?? "";
+          if (candidate.id !== currentNb) {
+            void moveNoteToNotebook(target.noteId, candidate.id);
+          }
+        } else {
+          // 已有标签再点 = 摘除；没有 = 加上
+          const current = snapshotRef.current?.notes.find((n) => n.id === target.noteId)?.tags ?? [];
+          const names = candidate.picked
+            ? current.filter((t) => t !== candidate.title)
+            : [...current, candidate.title];
+          void setNoteTags(target.noteId, names);
+        }
+      },
+      onNew: (name) => {
+        closeFloat(false);
+        const target = structurePickRef.current;
+        const trimmed = name.trim();
+        if (!target || trimmed === "") return;
+        void (async () => {
+          try {
+            if (target.pick === "notebook") {
+              const created = await ipc.notebookCreate(trimmed);
+              await ipc.noteMove(target.noteId, created.id);
+            } else {
+              const current = snapshotRef.current?.notes.find((n) => n.id === target.noteId)?.tags ?? [];
+              await ipc.noteTagsSet(target.noteId, [...current, trimmed]);
+            }
+            await reloadStructure();
+          } catch (e) {
+            showError(target.pick === "notebook" ? "新建笔记本失败" : "新建标签失败", toIpcError(e).message);
+          }
+        })();
+      },
+      onClose: (restore) => closeFloat(restore),
+    };
+    floatRef.current = next;
+    setFloat(next);
+  };
+
+  /** 侧栏笔记本行的 more 菜单：重命名（侧栏就地输入）与删除（确认面板）。 */
+  const openNotebookMenu = (id: string, anchor: HTMLElement): void => {
+    const nb = snapshotRef.current?.notebooks?.find((x) => x.id === id);
+    if (!nb) return;
+    setFloat({
+      kind: "menu",
+      anchor,
+      label: "笔记本操作",
+      items: [
+        { label: "重命名", action: "rename", icon: "pencil" },
+        { label: "删除笔记本", action: "delete", danger: true, icon: "trash" },
+      ],
+      onSelect: (action) => {
+        closeFloat(false);
+        if (action === "rename") {
+          setRenamingNotebookId(id);
+        } else if (action === "delete") {
+          confirmNotebookDelete(id);
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  };
+
+  /** 删除笔记本：里面的笔记（含回收站）移入默认笔记本；确认面板说清去向。 */
+  const confirmNotebookDelete = (id: string): void => {
+    const nb = snapshotRef.current?.notebooks?.find((x) => x.id === id);
+    if (!nb) return;
+    openSheet({
+      title: "删除笔记本？",
+      body: (
+        <p>
+          {`「${nb.name}」里的 ${nb.notes} 篇笔记（含回收站里的）将移入默认笔记本，笔记本本身删除。笔记不会被丢掉。`}
+        </p>
+      ),
+      actions: [
+        { label: "取消", kind: "secondary", action: "cancel" },
+        { label: "删除笔记本", kind: "danger", action: "ok" },
+      ],
+      autofocus: "cancel",
+      onAction: async (action) => {
+        if (action !== "ok") return;
+        try {
+          const moved = await ipc.notebookDelete(id);
+          setActiveNotebookId((cur) => (cur === id ? null : cur));
+          setRenamingNotebookId((cur) => (cur === id ? null : cur));
+          await reloadStructure();
+          setNotice({ kind: "info", title: `已删除「${nb.name}」`, body: `${moved} 篇笔记移入了默认笔记本。` });
+        } catch (e) {
+          showError("删除笔记本失败", toIpcError(e).message);
+        }
+      },
+    });
+  };
+
+  /** 侧栏的创建 / 重命名提交：返回错误文案（null = 成功），输入框留在原地显示错误。 */
+  const createNotebook = async (name: string): Promise<string | null> => {
+    try {
+      await ipc.notebookCreate(name);
+      await reloadStructure();
+      return null;
+    } catch (e) {
+      return toIpcError(e).message;
+    }
+  };
+
+  const renameNotebook = async (id: string, name: string): Promise<string | null> => {
+    try {
+      await ipc.notebookRename(id, name);
+      setRenamingNotebookId(null);
+      await reloadStructure();
+      return null;
+    } catch (e) {
+      return toIpcError(e).message;
+    }
+  };
+
+  const cancelRenameNotebook = (): void => setRenamingNotebookId(null);
+
+  /** 标签管理面板（在 sheet 里）：改名 / 删除走 ipc，成功后刷新快照。 */
+  const openTagManager = (): void => {
+    openSheet({
+      title: "管理标签",
+      body: (
+        <TagManagerBody
+          getTags={() => snapshotRef.current?.tags ?? []}
+          onRename={async (id, name) => {
+            try {
+              await ipc.tagRename(id, name);
+              await reloadStructure();
+              return null;
+            } catch (e) {
+              return toIpcError(e).message;
+            }
+          }}
+          onDelete={async (id) => {
+            try {
+              await ipc.tagDelete(id);
+              await reloadStructure();
+              return null;
+            } catch (e) {
+              return toIpcError(e).message;
+            }
+          }}
+        />
+      ),
+      actions: [{ label: "完成", kind: "primary", action: "close" }],
+      onAction: () => true,
+    });
   };
 
   const applyNotesQuery = (value: string): void => {
@@ -1420,7 +1696,7 @@ export function App() {
       noteBusyRef.current = true;
       void (async () => {
         try {
-          const note = await ipc.noteCreate("", "");
+          const note = await ipc.noteCreate("", "", null, notesScope.notebookId);
           applyNoteSummary(summaryOf(note));
           clearNoteTimer();
           noteLoadSeqRef.current++;
@@ -2961,6 +3237,35 @@ export function App() {
     };
   }, []);
 
+  // ---------- 笔记本与标签的派生（§31）：范围筛选纯客户端，排序仍在后端 ----------
+  const notebooks = snapshot?.notebooks ?? EMPTY_NOTEBOOKS;
+  const noteTags = snapshot?.tags ?? EMPTY_TAGS;
+  const activeTagName = activeTagId ? (noteTags.find((t) => t.id === activeTagId)?.name ?? null) : null;
+  const notesScope = useMemo<NoteScope>(
+    () => ({ notebookId: activeNotebookId, tagName: activeTagName }),
+    [activeNotebookId, activeTagName],
+  );
+  const scopedNotesView = useMemo(
+    () => (notesView ? { rows: filterNotes(notesView.rows, notesScope) } : null),
+    [notesView, notesScope],
+  );
+  const scopedNoteHits = useMemo(
+    () => (noteHits ? noteHits.filter((h) => noteInScope(h.note, notesScope)) : null),
+    [noteHits, notesScope],
+  );
+  const notesScopeText = scopeLabel(notesScope, notebooks);
+  const scopedNotesCount =
+    notesQueryRef.current.trim() !== ""
+      ? (scopedNoteHits?.length ?? 0)
+      : (scopedNotesView?.rows.length ?? 0);
+  // 当前笔记的归属与标签（芯片条显示；快照字段，随 reloadStructure 同步）
+  const sessionSummary =
+    noteSession.id && snapshot
+      ? (snapshot.notes.find((n) => n.id === noteSession.id) ?? null)
+      : null;
+  const sessionNotebookId = sessionSummary?.notebook_id ?? null;
+  const sessionNotebookName = notebookNameOf(sessionSummary?.notebook_id, notebooks);
+  const sessionTagsList = sessionSummary?.tags ?? EMPTY_TAG_NAMES;
   // ---------- 渲染 ----------
   if (startup === null) {
     return (
@@ -2995,6 +3300,7 @@ export function App() {
       : (tasksView?.open_count ?? 0),
     notes: snapshot ? snapshot.notes.filter((n) => n.deleted_at === null).length : 0,
   };
+
 
   const hasDetail = !!detail && !!detailTask;
   const detailId = detail?.id ?? null;
@@ -3080,9 +3386,20 @@ export function App() {
       <NotesPage
         today={today}
         query={notesQuery}
-        view={notesView}
-        hits={noteHits}
+        view={scopedNotesView}
+        hits={scopedNoteHits}
         totalNotes={counts.notes}
+        scopeText={notesScopeText}
+        scopedCount={scopedNotesCount}
+        notebooks={notebooks}
+        tags={noteTags}
+        railOpen={railOpen}
+        activeNotebookId={activeNotebookId}
+        activeTagId={activeTagId}
+        renamingNotebookId={renamingNotebookId}
+        sessionNotebookId={sessionNotebookId}
+        sessionNotebookName={sessionNotebookName}
+        sessionTags={sessionTagsList}
         session={noteSession}
         notice={pageNotice}
         originTask={originTask}
@@ -3116,6 +3433,25 @@ export function App() {
           if (id) openNewLinkedTaskPop(id, anchor);
         }}
         onGotoTrash={() => openSettingsWindow("trash", "task")}
+        onToggleRail={toggleNotesRail}
+        onSelectNotebook={selectNotebookScope}
+        onSelectTag={selectTagScope}
+        onNotebookMenu={openNotebookMenu}
+        onCreateNotebook={createNotebook}
+        onRenameNotebook={renameNotebook}
+        onRenameNotebookCancel={cancelRenameNotebook}
+        onManageTags={openTagManager}
+        onPickNotebook={(anchor) => openStructurePicker("notebook", anchor)}
+        onPickTags={(anchor) => openStructurePicker("tag", anchor)}
+        onRemoveTag={(tag) => {
+          const id = noteRef.current.id;
+          if (!id) return;
+          const current = snapshotRef.current?.notes.find((n) => n.id === id)?.tags ?? [];
+          void setNoteTags(
+            id,
+            current.filter((t) => t !== tag),
+          );
+        }}
       />
     );
   } else if (page === "agent") {

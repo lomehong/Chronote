@@ -1,8 +1,8 @@
-// 笔记页（P-04，ui-design v0.3 §7.4）：三栏 = 侧栏 | 笔记列表 280 | 编辑器（占满余宽）。
+// 笔记页（P-04，ui-design v0.3 §7.4）：三栏 = 笔记本 / 标签栏（§31，可收起） | 笔记列表 280 | 编辑器（占满余宽）。
 // 列表、搜索、保存状态机、离开保护与关联操作由 App 编排；这里只负责呈现与输入。
 
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import type { NoteLinksView, NoteSearchHit, NotesView, Task } from "../shared/contract.ts";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { NoteLinksView, NoteSearchHit, NotesView, NotebookSummary, TagSummary, Task } from "../shared/contract.ts";
 import { autoGrow } from "../shared/dom.ts";
 import { localDateOf, relDay } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
@@ -57,9 +57,25 @@ export interface NotesPageProps {
   query: string;
   view: NotesView | null;
   hits: NoteSearchHit[] | null;
-  /** 未在回收站的笔记总数（列表头计数；与搜索无关） */
+  /** 未在回收站的笔记总数（侧栏计数；与筛选无关） */
   totalNotes: number;
+  /** 当前范围文案（scopeLabel 算好；「全部笔记」「工作」「#核心」…）与范围内条数 */
+  scopeText: string;
+  scopedCount: number;
+  /** 笔记本 / 标签（快照里的摘要，带活笔记计数）与当前范围 */
+  notebooks: NotebookSummary[];
+  tags: TagSummary[];
+  railOpen: boolean;
+  /** 当前范围（侧栏高亮与范围芯片用） */
+  activeNotebookId: string | null;
+  activeTagId: string | null;
+  /** 正在就地重命名的笔记本 id；null = 没有（重命名入口在行内 more 菜单，App 打开） */
+  renamingNotebookId: string | null;
   session: NoteSessionView;
+  /** 当前笔记的笔记本 id 与名字（空 = 无归属的旧数据，显示默认）与标签 */
+  sessionNotebookId: string | null;
+  sessionNotebookName: string;
+  sessionTags: string[];
   notice: Notice | null;
   /** 来源任务（从任务进入本笔记时仍在工作区）；null = 不显示来源返回 */
   originTask: Task | null;
@@ -85,6 +101,19 @@ export interface NotesPageProps {
   onLinkExisting: (anchor: HTMLElement) => void;
   onNewLinkedTask: (anchor: HTMLElement) => void;
   onGotoTrash: () => void;
+  // ---------- 笔记本 / 标签（§31） ----------
+  onToggleRail: () => void;
+  onSelectNotebook: (id: string | null) => void;
+  onSelectTag: (id: string | null) => void;
+  onNotebookMenu: (id: string, anchor: HTMLElement) => void;
+  /** 返回错误文案（null = 成功；成功后 App 刷新快照） */
+  onCreateNotebook: (name: string) => Promise<string | null>;
+  onRenameNotebook: (id: string, name: string) => Promise<string | null>;
+  onRenameNotebookCancel: () => void;
+  onManageTags: () => void;
+  onPickNotebook: (anchor: HTMLElement) => void;
+  onPickTags: (anchor: HTMLElement) => void;
+  onRemoveTag: (tag: string) => void;
 }
 
 const MODE_OPTIONS: { value: "edit" | "preview"; label: string }[] = [
@@ -143,8 +172,257 @@ const NoteListItem = memo(
     prev.total === next.total,
 );
 
+/** 笔记本 / 标签栏（§31）：「全部笔记」入口 → 笔记本列表（行内重命名、more 菜单）→ 标签区 → 管理标签。 */
+const NotebookRail = memo(
+  function NotebookRail({
+    notebooks,
+    tags,
+    totalNotes,
+    activeNotebookId,
+    activeTagId,
+    renamingId,
+    onSelectNotebook,
+    onSelectTag,
+    onNotebookMenu,
+    onCreateNotebook,
+    onRenameCommit,
+    onRenameCancel,
+    onManageTags,
+  }: {
+    notebooks: NotebookSummary[];
+    tags: TagSummary[];
+    totalNotes: number;
+    activeNotebookId: string | null;
+    activeTagId: string | null;
+    renamingId: string | null;
+    onSelectNotebook: (id: string | null) => void;
+    onSelectTag: (id: string | null) => void;
+    onNotebookMenu: (id: string, anchor: HTMLElement) => void;
+    onCreateNotebook: (name: string) => Promise<string | null>;
+    onRenameCommit: (id: string, name: string) => Promise<string | null>;
+    onRenameCancel: () => void;
+    onManageTags: () => void;
+  }) {
+    const [creating, setCreating] = useState(false);
+    const [draft, setDraft] = useState("");
+    const [renameDraft, setRenameDraft] = useState("");
+    const [error, setError] = useState("");
+    const createRef = useRef<HTMLInputElement>(null);
+    const renameRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+      if (creating) createRef.current?.focus();
+    }, [creating]);
+    useEffect(() => {
+      if (renamingId) {
+        setRenameDraft(notebooks.find((nb) => nb.id === renamingId)?.name ?? "");
+        renameRef.current?.focus();
+        renameRef.current?.select();
+      }
+    }, [renamingId, notebooks]);
+
+    const submitCreate = async (): Promise<void> => {
+      const message = await onCreateNotebook(draft);
+      if (message) {
+        setError(message);
+        createRef.current?.focus();
+        return;
+      }
+      setError("");
+      setDraft("");
+      setCreating(false);
+    };
+
+    const submitRename = async (): Promise<void> => {
+      if (!renamingId) return;
+      const message = await onRenameCommit(renamingId, renameDraft);
+      if (message) {
+        setError(message);
+        renameRef.current?.focus();
+        return;
+      }
+      setError("");
+    };
+
+    const railKey = (e: KeyboardEvent<HTMLInputElement>, submit: () => void, cancel: () => void): void => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    };
+
+    return (
+      <nav className="notebook-rail" id="notebook-rail" aria-label="笔记本与标签">
+        <button
+          type="button"
+          className={activeNotebookId === null && activeTagId === null ? "rail-row is-active" : "rail-row"}
+          data-action="scope-all"
+          onClick={() => onSelectNotebook(null)}
+        >
+          <Icon name="notes" small />
+          <span className="rail-name">全部笔记</span>
+          <span className="count num">{totalNotes}</span>
+        </button>
+        {notebooks.map((nb) =>
+          renamingId === nb.id ? (
+            <div key={nb.id} className="rail-row is-renaming">
+              <input
+                ref={renameRef}
+                className="rail-input"
+                value={renameDraft}
+                aria-label="新的笔记本名"
+                autoComplete="off"
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e) =>
+                  railKey(
+                    e,
+                    () => void submitRename(),
+                    () => {
+                      onRenameCancel();
+                      setRenameDraft("");
+                      setError("");
+                    },
+                  )
+                }
+              />
+            </div>
+          ) : (
+            <div
+              key={nb.id}
+              className={activeNotebookId === nb.id ? "rail-row is-active" : "rail-row"}
+              data-notebook-id={nb.id}
+            >
+              <button
+                type="button"
+                className="rail-hit"
+                onClick={() => onSelectNotebook(nb.id)}
+                title={nb.name}
+              >
+                <Icon name="book" small />
+                <span className="rail-name">{nb.name}</span>
+                <span className="count num">{nb.notes}</span>
+              </button>
+              <button
+                type="button"
+                className="ibtn rail-more"
+                aria-label={`笔记本操作：${nb.name}`}
+                onClick={(e) => onNotebookMenu(nb.id, e.currentTarget)}
+              >
+                <Icon name="more" small />
+              </button>
+            </div>
+          ),
+        )}
+        {creating ? (
+          <div className="rail-row is-renaming">
+            <input
+              ref={createRef}
+              className="rail-input"
+              placeholder="新笔记本名"
+              aria-label="新笔记本名"
+              autoComplete="off"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) =>
+                railKey(
+                  e,
+                  () => void submitCreate(),
+                  () => {
+                    setCreating(false);
+                    setDraft("");
+                    setError("");
+                  },
+                )
+              }
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="rail-row rail-add"
+            data-action="new-notebook"
+            onClick={() => {
+              setCreating(true);
+              setError("");
+            }}
+          >
+            <Icon name="plus" small />
+            <span className="rail-name">新建笔记本</span>
+          </button>
+        )}
+        {error ? (
+          <p className="rail-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <div className="rail-sep" role="presentation" />
+        <div className="rail-section" aria-label="标签">
+          <span className="rail-heading">标签</span>
+          {tags.map((tag) => (
+            <button
+              key={tag.id}
+              type="button"
+              className={activeTagId === tag.id ? "rail-row is-active" : "rail-row"}
+              data-tag-id={tag.id}
+              onClick={() => onSelectTag(activeTagId === tag.id ? null : tag.id)}
+            >
+              <Icon name="tag" small />
+              <span className="rail-name" title={tag.name}>
+                {tag.name}
+              </span>
+              <span className="count num">{tag.notes}</span>
+            </button>
+          ))}
+          {tags.length === 0 ? <span className="rail-empty">还没有标签</span> : null}
+        </div>
+        <button type="button" className="rail-row rail-manage" data-action="manage-tags" onClick={onManageTags}>
+          <Icon name="settings" small />
+          <span className="rail-name">管理标签</span>
+        </button>
+      </nav>
+    );
+  },
+  (prev, next) =>
+    prev.notebooks === next.notebooks &&
+    prev.tags === next.tags &&
+    prev.totalNotes === next.totalNotes &&
+    prev.activeNotebookId === next.activeNotebookId &&
+    prev.activeTagId === next.activeTagId &&
+    prev.renamingId === next.renamingId &&
+    prev.onSelectNotebook === next.onSelectNotebook &&
+    prev.onSelectTag === next.onSelectTag &&
+    prev.onNotebookMenu === next.onNotebookMenu &&
+    prev.onCreateNotebook === next.onCreateNotebook &&
+    prev.onRenameCommit === next.onRenameCommit &&
+    prev.onRenameCancel === next.onRenameCancel &&
+    prev.onManageTags === next.onManageTags,
+);
+
 export function NotesPage(props: NotesPageProps) {
   const { session } = props;
+  // 笔记本 / 标签栏宽度（§31）：拖右缘分隔线调整（150–420px），会话内记忆，默认 190
+  const [railWidth, setRailWidth] = useState(190);
+  const [railDragging, setRailDragging] = useState(false);
+  const railDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const onRailResizeDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    railDragRef.current = { startX: e.clientX, startW: railWidth };
+    setRailDragging(true);
+  };
+  const onRailResizeMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = railDragRef.current;
+    if (!drag) return;
+    setRailWidth(Math.min(420, Math.max(150, drag.startW + e.clientX - drag.startX)));
+  };
+  const onRailResizeEnd = (): void => {
+    railDragRef.current = null;
+    setRailDragging(false);
+  };
   const searching = props.query.trim() !== "";
   const note = session.id && session.loaded ? session : null;
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -307,15 +585,57 @@ export function NotesPage(props: NotesPageProps) {
 
   return (
     <section className="page notes-page" id="page-notes" aria-labelledby="h-notes">
-      <div className="notes-layout">
+      <div
+        className={props.railOpen ? "notes-layout has-rail" : "notes-layout"}
+        style={props.railOpen ? ({ "--notebooks-w": `${railWidth}px` } as CSSProperties) : undefined}
+      >
+        {props.railOpen ? (
+          <div
+            className={railDragging ? "rail-resize is-dragging" : "rail-resize"}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整笔记本栏宽度"
+            onPointerDown={onRailResizeDown}
+            onPointerMove={onRailResizeMove}
+            onPointerUp={onRailResizeEnd}
+            onPointerCancel={onRailResizeEnd}
+          />
+        ) : null}
+        {props.railOpen ? (
+          <NotebookRail
+            notebooks={props.notebooks}
+            tags={props.tags}
+            totalNotes={props.totalNotes}
+            activeNotebookId={props.activeNotebookId}
+            activeTagId={props.activeTagId}
+            renamingId={props.renamingNotebookId}
+            onSelectNotebook={props.onSelectNotebook}
+            onSelectTag={props.onSelectTag}
+            onNotebookMenu={props.onNotebookMenu}
+            onCreateNotebook={props.onCreateNotebook}
+            onRenameCommit={props.onRenameNotebook}
+            onRenameCancel={props.onRenameNotebookCancel}
+            onManageTags={props.onManageTags}
+          />
+        ) : null}
         <div className="notes-list-pane">
           <div className="notes-list-head" data-tauri-drag-region>
             <div className="row1">
+              <button
+                type="button"
+                className="ibtn"
+                id="notes-rail-toggle"
+                aria-label={props.railOpen ? "收起笔记本栏" : "展开笔记本栏"}
+                aria-expanded={props.railOpen}
+                onClick={props.onToggleRail}
+              >
+                <Icon name={props.railOpen ? "chevron-left" : "chevron-right"} />
+              </button>
               <h1 className="page-title" id="h-notes">
                 笔记
               </h1>
               <span className="count num" id="notes-count">
-                {props.totalNotes > 0 ? `${props.totalNotes} 篇` : ""}
+                {props.scopedCount > 0 ? `${props.scopedCount} 篇` : ""}
               </span>
               <span className="spacer" />
               <button type="button" className="btn btn--sm" data-action="new-note" onClick={props.onNewNote}>
@@ -323,6 +643,24 @@ export function NotesPage(props: NotesPageProps) {
                 新建笔记
               </button>
             </div>
+            {props.activeNotebookId !== null || props.activeTagId !== null ? (
+              <div className="scope-row">
+                <button
+                  type="button"
+                  className="scope-chip"
+                  data-action="clear-scope"
+                  title={`${props.scopeText}（点击清除范围筛选）`}
+                  onClick={() => {
+                    props.onSelectNotebook(null);
+                    props.onSelectTag(null);
+                  }}
+                >
+                  <Icon name="search" small />
+                  <span className="scope-chip-name">{props.scopeText}</span>
+                  <Icon name="close" small />
+                </button>
+              </div>
+            ) : null}
             <span className="search">
               <Icon name="search" />
               <input
@@ -387,6 +725,41 @@ export function NotesPage(props: NotesPageProps) {
                   value={session.title}
                   onChange={(e) => props.onTitleChange(e.target.value)}
                 />
+              </div>
+              <div className="note-structure" id="note-structure">
+                <button
+                  type="button"
+                  className="nb-chip"
+                  data-action="pick-notebook"
+                  title="移动到其他笔记本"
+                  onClick={(e) => props.onPickNotebook(e.currentTarget)}
+                >
+                  <Icon name="book" small />
+                  <span className="nb-chip-name">{props.sessionNotebookName || "默认笔记本"}</span>
+                  <Icon name="chevron-down" small />
+                </button>
+                {props.sessionTags.map((tag) => (
+                  <span key={tag} className="tag-chip" data-note-tag={tag}>
+                    <span className="tag-chip-name">{tag}</span>
+                    <button
+                      type="button"
+                      className="ibtn"
+                      aria-label={`移除标签：${tag}`}
+                      onClick={() => props.onRemoveTag(tag)}
+                    >
+                      <Icon name="close" small />
+                    </button>
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn--plain btn--sm"
+                  data-action="pick-tags"
+                  onClick={(e) => props.onPickTags(e.currentTarget)}
+                >
+                  <Icon name="tag" small />
+                  标签
+                </button>
               </div>
               <div className="note-toolbar" id="note-toolbar">
                 <Segmented label="编辑或预览" options={MODE_OPTIONS} value={session.mode} onChange={props.onModeChange} />

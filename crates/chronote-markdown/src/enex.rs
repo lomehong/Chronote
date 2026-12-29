@@ -17,8 +17,8 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::enml::{
-    enml_to_markdown, escape_plain_text, is_web_url, markdown_link, push_ref, tag_attr, tag_name,
-    EnexResource, EnmlError,
+    enml_to_markdown, is_web_url, markdown_link, push_ref, tag_attr, tag_name, EnexResource,
+    EnmlError,
 };
 
 /// 一个导出文件（印象笔记里通常对应一个笔记本）。
@@ -245,6 +245,10 @@ pub struct ImportLimits {
 pub struct ImportNote {
     pub title: String,
     pub body: String,
+    /// 笔记本名（空字符串 = 没有归属，写库时进默认笔记本）。§31 起进真实结构，不再写进正文。
+    pub notebook: String,
+    /// 标签名。§31 起进真实结构，不再写进正文。
+    pub tags: Vec<String>,
     /// RFC 3339（UTC，毫秒，`Z` 结尾）；导出文件里的时间解析不出来时为 `None`
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
@@ -256,8 +260,9 @@ pub struct ImportNote {
 
 const TRUNCATED_MARK: &str = "\n\n（正文过长，已截断）";
 
-/// 把一条导出笔记转成时简笔记：ENML → Markdown，正文末尾记上笔记本 / 标签 / 原文链接，
-/// 按上限截断。ENML 本身不是合法 XML 时返回错误，由调用方决定是否退成纯文字。
+/// 把一条导出笔记转成时简笔记：ENML → Markdown，笔记本 / 标签作为结构字段带回，
+/// 网页剪藏的原文链接保留在正文末尾（内容来源不是结构），按上限截断。
+/// ENML 本身不是合法 XML 时返回错误，由调用方决定是否退成纯文字。
 pub fn build_import_note(
     note: &EnexNote,
     notebook: &str,
@@ -283,11 +288,11 @@ pub fn compose_import_note(
 ) -> ImportNote {
     let title = truncate_scalars(note.title.trim(), limits.title_max);
     let mut body = markdown.trim().to_string();
-    if let Some(footer) = footer(note, notebook) {
+    if let Some(link) = source_link_line(note) {
         if !body.is_empty() {
-            body.push_str("\n\n---\n");
+            body.push_str("\n\n");
         }
-        body.push_str(&footer);
+        body.push_str(&link);
     }
     let truncated_body = count_scalars(&body) > limits.body_max;
     if truncated_body {
@@ -299,6 +304,13 @@ pub fn compose_import_note(
     ImportNote {
         truncated_title: count_scalars(note.title.trim()) > limits.title_max,
         title,
+        notebook: notebook.trim().to_string(),
+        tags: note
+            .tags
+            .iter()
+            .map(|tag| tag.trim().replace('\n', " "))
+            .filter(|tag| !tag.is_empty())
+            .collect(),
         created_at: note.created_raw.as_deref().and_then(enex_stamp),
         updated_at: note.updated_raw.as_deref().and_then(enex_stamp),
         body,
@@ -307,32 +319,14 @@ pub fn compose_import_note(
     }
 }
 
-/// 正文末尾的说明行：`*来自印象笔记 · 笔记本：X · 标签：a、b*`，网页剪藏再带一行原文链接。
-fn footer(note: &EnexNote, notebook: &str) -> Option<String> {
-    let mut parts = vec!["来自印象笔记".to_string()];
-    if !notebook.trim().is_empty() {
-        parts.push(format!("笔记本：{}", escape_plain_text(notebook)));
-    }
-    let tags: Vec<String> = note
-        .tags
-        .iter()
-        .map(|tag| escape_plain_text(tag).replace('\n', " "))
-        .filter(|tag| !tag.is_empty())
-        .collect();
-    if !tags.is_empty() {
-        parts.push(format!("标签：{}", tags.join("、")));
-    }
-    let mut footer = format!("*{}*", parts.join(" · "));
-    if let Some(url) = note
+/// 网页剪藏的原文链接行：`原文链接：[url](url)`；不是公网网址（如印象笔记自己的内部链接）不写。
+fn source_link_line(note: &EnexNote) -> Option<String> {
+    let url = note
         .source_url
         .as_deref()
         .map(str::trim)
-        .filter(|u| is_web_url(u))
-    {
-        footer.push_str("\n原文链接：");
-        footer.push_str(&markdown_link("", url));
-    }
-    Some(footer)
+        .filter(|u| is_web_url(u))?;
+    Some(format!("原文链接：{}", markdown_link("", url)))
 }
 
 /// ENML 原文里 `en-media` 的个数（退成纯文字时没有占位文字可数，用它统计未导入的附件）。
@@ -497,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn build_import_note_composes_body_footer_and_stamps() {
+    fn build_import_note_composes_body_structure_and_stamps() {
         let export = parse(
             r#"<en-export><note><title>标题</title><content><![CDATA[<?xml version="1.0"?><en-note><div>第一段</div><div><en-todo checked="true"/>待办</div></en-note>]]></content><created>20200912T080000Z</created><updated>20210101T000000Z</updated><tag>甲</tag><tag>乙</tag><note-attributes><source-url>https://example.com/p</source-url></note-attributes></note></en-export>"#,
         )
@@ -512,9 +506,12 @@ mod tests {
         )
         .expect("enml");
         assert_eq!(note.title, "标题");
+        // 笔记本 / 标签进结构字段，不再写进正文；原文链接保留在正文末尾
+        assert_eq!(note.notebook, "工作");
+        assert_eq!(note.tags, ["甲", "乙"]);
         assert_eq!(
             note.body,
-            "第一段\n\n- [x] 待办\n\n---\n*来自印象笔记 · 笔记本：工作 · 标签：甲、乙*\n原文链接：[https://example.com/p](https://example.com/p)"
+            "第一段\n\n- [x] 待办\n\n原文链接：[https://example.com/p](https://example.com/p)"
         );
         assert_eq!(note.created_at.as_deref(), Some("2020-09-12T08:00:00.000Z"));
         assert_eq!(note.updated_at.as_deref(), Some("2021-01-01T00:00:00.000Z"));
@@ -531,7 +528,9 @@ mod tests {
         let note = compose_import_note(&export.notes[0], "", "甲", 3, limits());
         assert_eq!(note.title, "一二三四五六七八九十");
         assert!(note.truncated_title);
-        assert_eq!(note.body, "甲\n\n---\n*来自印象笔记*");
+        assert_eq!(note.body, "甲", "没有页脚行，正文就是正文");
+        assert!(note.notebook.is_empty());
+        assert!(note.tags.is_empty());
         assert!(!note.truncated_body);
         assert_eq!(note.attachments, 3);
         assert!(note.created_at.is_none() && note.updated_at.is_none());
@@ -544,13 +543,17 @@ mod tests {
     }
 
     #[test]
-    fn footer_without_notebook_or_tags_only_names_the_source() {
+    fn notebook_is_trimmed_and_source_link_only_for_web_urls() {
         let export = parse(
             r#"<en-export><note><content><![CDATA[<?xml version="1.0"?><en-note><div>正文</div></en-note>]]></content><note-attributes><source-url>evernote:///view/1/</source-url></note-attributes></note></en-export>"#,
         )
         .expect("enex");
-        let note = compose_import_note(&export.notes[0], "  ", "正文", 0, limits());
-        assert_eq!(note.body, "正文\n\n---\n*来自印象笔记*");
+        let note = compose_import_note(&export.notes[0], "  工作  ", "正文", 0, limits());
+        assert_eq!(
+            note.body, "正文",
+            "印象笔记内部链接不是网址，不写原文链接行"
+        );
+        assert_eq!(note.notebook, "工作", "笔记本名去首尾空白");
         assert_eq!(note.title, "");
     }
 

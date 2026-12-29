@@ -5,12 +5,16 @@
 //! 字段顺序由结构体声明固定）后的 SHA-256（小写十六进制）。
 //! 读取时把解析出的 `data` 重新规范化再算校验和并比对；因此输入里的记录顺序不影响判定。
 //!
-//! 版本：1 = 任务、笔记、关联；2 = 增加 `data.note_revisions` 与 `counts.note_revisions`。
-//! 版本 2 仍可读取版本 1 的旧备份（没有历史版本）；历史版本为空时不序列化 `note_revisions`，
-//! 所以版本 1 风格的 `data` 校验和保持不变。
+//! 版本：1 = 任务、笔记、关联；2 = 增加 `data.note_revisions` 与 `counts.note_revisions`；
+//! 3 = 增加 `data.notebooks` / `data.tags` / `data.note_tags`（笔记本与标签，技术方案 §31）。
+//! 新版本读取旧备份靠 `#[serde(default, skip_serializing_if = …)]`：旧文件没有新字段，
+//! 解析时缺省为空，为空时不序列化，旧备份的 `data` 规范化结果与校验和保持不变。
+//!
+//! 恢复旧版本（1 / 2）备份时：笔记缺归属 → 进默认笔记本；正文末尾若还带着旧导入页脚
+//! （「来自印象笔记 · 笔记本 / 标签」），按页脚迁移还原成真实的笔记本与标签。
 //!
 //! 写入先落到目标目录下的临时文件，`flush` + `sync_all` 后再改名为目标文件；任一步失败
-//! 都会删除临时文件。恢复在单个 `BEGIN IMMEDIATE` 事务里清空四张表并整体写入备份记录。
+//! 都会删除临时文件。恢复在单个 `BEGIN IMMEDIATE` 事务里清空全部业务表并整体写入备份记录。
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -22,6 +26,8 @@ use chronote_core::link::Link;
 use chronote_core::note::{
     validate_body, validate_title as validate_note_title, Note, NoteRevision,
 };
+use chronote_core::notebook::{validate_name as validate_notebook_name, Notebook};
+use chronote_core::tag::{validate_name as validate_tag_name, Tag};
 use chronote_core::task::{
     validate_description, validate_title as validate_task_title, Task, TaskStatus,
 };
@@ -38,7 +44,7 @@ use crate::tasks::{task_from_row, TASK_COLS};
 pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
 
 const FORMAT: &str = "chronote-backup";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// 读取时仍兼容的最旧备份版本。
 const MIN_VERSION: u32 = 1;
 const APP_NAME: &str = "chronote";
@@ -54,6 +60,15 @@ pub struct BackupCounts {
     /// 笔记历史版本数量（版本 2 起；读取版本 1 旧备份时缺省为 0）
     #[serde(default)]
     pub note_revisions: u64,
+    /// 笔记本数量（版本 3 起；读取旧备份时缺省为 0）
+    #[serde(default)]
+    pub notebooks: u64,
+    /// 标签数量（版本 3 起）
+    #[serde(default)]
+    pub tags: u64,
+    /// 笔记 ↔ 标签关系数量（版本 3 起）
+    #[serde(default)]
+    pub note_tags: u64,
 }
 
 /// 备份成功的结果（文件已完整落盘，`last_backup_at` 已更新）。
@@ -122,6 +137,21 @@ pub(crate) struct BackupData {
     /// 使版本 1 备份的 `data` 规范化结果与旧校验和保持一致。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) note_revisions: Vec<NoteRevision>,
+    /// 版本 3 起：笔记本、标签与笔记 ↔ 标签关系（§31）。旧备份没有这些字段，
+    /// 为空时不序列化，旧校验和不变。`notes` 里不带标签名（那是派生值，以 `note_tags` 为准）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notebooks: Vec<Notebook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tags: Vec<Tag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) note_tags: Vec<BackupNoteTag>,
+}
+
+/// 备份里的笔记 ↔ 标签关系（`note_tags` 表的行）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BackupNoteTag {
+    pub(crate) note_id: String,
+    pub(crate) tag_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -151,6 +181,8 @@ struct BackupFile {
 struct LoadedBackup {
     data: BackupData,
     counts: BackupCounts,
+    /// 备份文件声明的版本（已通过范围检查）。
+    version: u64,
 }
 
 /// 测试专用故障点（技术方案 11.3）：只在 `cfg(test)` 下可注入，用来验证失败路径。
@@ -164,7 +196,7 @@ pub(crate) mod fault {
         BackupAfterTemp,
         /// 恢复：生成恢复前备份之前
         PreRestoreBackup,
-        /// 恢复：事务内已清空三表并写入任务、尚未写入笔记与关联
+        /// 恢复：事务内已清空业务表并写入任务，尚未写入笔记与关联
         RestoreAfterTasks,
     }
 
@@ -225,6 +257,13 @@ fn canonicalize(mut data: BackupData) -> BackupData {
             .then_with(|| a.created_at.cmp(&b.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
+    data.notebooks.sort_by(|a, b| a.id.cmp(&b.id));
+    data.tags.sort_by(|a, b| a.id.cmp(&b.id));
+    data.note_tags.sort_by(|a, b| {
+        a.note_id
+            .cmp(&b.note_id)
+            .then_with(|| a.tag_id.cmp(&b.tag_id))
+    });
     data
 }
 
@@ -249,6 +288,9 @@ fn counts_of(data: &BackupData) -> BackupCounts {
         trashed_tasks: data.tasks.iter().filter(|t| t.deleted_at.is_some()).count() as u64,
         trashed_notes: data.notes.iter().filter(|n| n.deleted_at.is_some()).count() as u64,
         note_revisions: data.note_revisions.len() as u64,
+        notebooks: data.notebooks.len() as u64,
+        tags: data.tags.len() as u64,
+        note_tags: data.note_tags.len() as u64,
     }
 }
 
@@ -364,6 +406,86 @@ fn check_note_revision_shape(
     Ok(())
 }
 
+fn check_notebook_shape(entry: &Notebook) -> Result<(), StorageError> {
+    if entry.id.trim().is_empty() {
+        return Err(invalid("文件无效：存在没有标识的笔记本。"));
+    }
+    let name = validate_notebook_name(&entry.name)
+        .map_err(|e| invalid(format!("文件无效：笔记本名不符合要求（{}）。", e.message)))?;
+    if name != entry.name {
+        return Err(invalid("文件无效：笔记本名含有首尾空白。"));
+    }
+    if !is_utc_stamp(&entry.created_at) {
+        return Err(invalid("文件无效：笔记本创建时间的格式不正确。"));
+    }
+    Ok(())
+}
+
+fn check_tag_shape(entry: &Tag) -> Result<(), StorageError> {
+    if entry.id.trim().is_empty() {
+        return Err(invalid("文件无效：存在没有标识的标签。"));
+    }
+    let name = validate_tag_name(&entry.name)
+        .map_err(|e| invalid(format!("文件无效：标签名不符合要求（{}）。", e.message)))?;
+    if name != entry.name {
+        return Err(invalid("文件无效：标签名含有首尾空白。"));
+    }
+    if !is_utc_stamp(&entry.created_at) {
+        return Err(invalid("文件无效：标签创建时间的格式不正确。"));
+    }
+    Ok(())
+}
+
+/// 笔记本 / 标签的 id 与名字唯一、关系两端存在且不重复、笔记的归属（非空时）指向备份里的笔记本。
+/// 对没有这些段的旧版本备份是无操作。
+fn check_structure(data: &BackupData) -> Result<(), StorageError> {
+    let mut notebook_ids = HashSet::new();
+    let mut notebook_names = HashSet::new();
+    for entry in &data.notebooks {
+        if !notebook_ids.insert(entry.id.as_str()) {
+            return Err(invalid(format!(
+                "文件无效：笔记本标识重复（{}）。",
+                entry.id
+            )));
+        }
+        if !notebook_names.insert(entry.name.as_str()) {
+            return Err(invalid(format!(
+                "文件无效：笔记本名重复（{}）。",
+                entry.name
+            )));
+        }
+    }
+    let mut tag_ids = HashSet::new();
+    let mut tag_names = HashSet::new();
+    for entry in &data.tags {
+        if !tag_ids.insert(entry.id.as_str()) {
+            return Err(invalid(format!("文件无效：标签标识重复（{}）。", entry.id)));
+        }
+        if !tag_names.insert(entry.name.as_str()) {
+            return Err(invalid(format!("文件无效：标签名重复（{}）。", entry.name)));
+        }
+    }
+    let note_ids: HashSet<&str> = data.notes.iter().map(|n| n.id.as_str()).collect();
+    let mut pairs = HashSet::new();
+    for pair in &data.note_tags {
+        if !note_ids.contains(pair.note_id.as_str()) {
+            return Err(invalid("文件无效：有标签关系指向不存在的笔记。"));
+        }
+        if !tag_ids.contains(pair.tag_id.as_str()) {
+            return Err(invalid("文件无效：有标签关系指向不存在的标签。"));
+        }
+        if !pairs.insert((pair.note_id.as_str(), pair.tag_id.as_str())) {
+            return Err(invalid("文件无效：有重复的标签关系。"));
+        }
+    }
+    for note in &data.notes {
+        if !note.notebook_id.is_empty() && !notebook_ids.contains(note.notebook_id.as_str()) {
+            return Err(invalid("文件无效：有笔记指向不存在的笔记本。"));
+        }
+    }
+    Ok(())
+}
+
 fn check_links(data: &BackupData) -> Result<(), StorageError> {
     let mut task_ids = HashSet::new();
     for task in &data.tasks {
@@ -475,6 +597,13 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
     if version < u64::from(VERSION) && !parsed.note_revisions.is_empty() {
         return Err(invalid("文件无效：旧版本备份的数据里不应包含历史版本。"));
     }
+    if version < 3
+        && (!parsed.notebooks.is_empty() || !parsed.tags.is_empty() || !parsed.note_tags.is_empty())
+    {
+        return Err(invalid(
+            "文件无效：旧版本备份的数据里不应包含笔记本或标签。",
+        ));
+    }
     let data = canonicalize(parsed);
     let canonical = data_bytes(&data)?;
     let computed = sha256_hex(&canonical);
@@ -525,13 +654,21 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
             )));
         }
     }
+    for entry in &data.notebooks {
+        check_notebook_shape(entry)?;
+    }
+    for entry in &data.tags {
+        check_tag_shape(entry)?;
+    }
 
-    // 6) id 不重复、关联两端存在、同一对关系不重复
+    // 6) id 不重复、关联两端存在、同一对关系不重复；笔记本 / 标签形状与引用
     check_links(&data)?;
+    check_structure(&data)?;
 
     Ok(LoadedBackup {
         data,
         counts: actual_counts,
+        version,
     })
 }
 
@@ -637,18 +774,51 @@ fn insert_task_full(conn: &Connection, task: &Task) -> Result<(), StorageError> 
     Ok(())
 }
 
-fn insert_note_full(conn: &Connection, note: &Note) -> Result<(), StorageError> {
+fn insert_note_full(conn: &Connection, note: &Note, notebook_id: &str) -> Result<(), StorageError> {
     conn.execute(
-        "INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO notes (id, title, body, notebook_id, created_at, updated_at, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             note.id.as_str(),
             note.title.as_str(),
             note.body.as_str(),
+            notebook_id,
             note.created_at.as_str(),
             note.updated_at.as_str(),
             note.deleted_at.as_deref(),
         ],
+    )?;
+    Ok(())
+}
+
+fn insert_notebook_full(conn: &Connection, entry: &Notebook) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO notebooks (id, name, created_at) VALUES (?1, ?2, ?3)",
+        params![
+            entry.id.as_str(),
+            entry.name.as_str(),
+            entry.created_at.as_str()
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_tag_full(conn: &Connection, entry: &Tag) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO tags (id, name, created_at) VALUES (?1, ?2, ?3)",
+        params![
+            entry.id.as_str(),
+            entry.name.as_str(),
+            entry.created_at.as_str()
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_note_tag_full(conn: &Connection, pair: &BackupNoteTag) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+        params![pair.note_id.as_str(), pair.tag_id.as_str()],
     )?;
     Ok(())
 }
@@ -735,12 +905,57 @@ impl Db {
                 note_revisions.push(row?);
             }
         }
+        let mut notebooks = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, name, created_at FROM notebooks ORDER BY id")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Notebook {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })?;
+            for row in rows {
+                notebooks.push(row?);
+            }
+        }
+        let mut tags = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, name, created_at FROM tags ORDER BY id")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Tag {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })?;
+            for row in rows {
+                tags.push(row?);
+            }
+        }
+        let mut note_tags = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT note_id, tag_id FROM note_tags ORDER BY note_id, tag_id")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(BackupNoteTag {
+                    note_id: row.get(0)?,
+                    tag_id: row.get(1)?,
+                })
+            })?;
+            for row in rows {
+                note_tags.push(row?);
+            }
+        }
         tx.commit()?;
         Ok(canonicalize(BackupData {
             tasks,
             notes,
             links,
             note_revisions,
+            notebooks,
+            tags,
+            note_tags,
         }))
     }
 
@@ -781,7 +996,8 @@ impl Db {
     /// 从备份恢复（技术方案 7.4）：
     /// 1. 重新检查备份文件（失败时当前数据不变）；
     /// 2. `pre_restore_path = Some` 时先为当前数据生成恢复前备份（失败则停止恢复）；
-    /// 3. 单事务清空四表并写入备份中的全部记录（失败自动回滚）；
+    /// 3. 单事务清空业务表并按依赖顺序整体写入备份记录（失败自动回滚）；
+    ///    v1 / v2 备份的笔记缺归属 → 默认笔记本，带旧导入页脚 → 还原成真实结构；
     /// 4. 提交成功后写入 `meta.last_restore_at`。
     pub fn restore_backup(
         &mut self,
@@ -798,17 +1014,42 @@ impl Db {
         }
 
         let data = &loaded.data;
+        let from_v3 = loaded.version >= u64::from(VERSION);
         in_tx(&mut self.conn, |tx| {
             tx.execute("DELETE FROM task_note_links", [])?;
+            tx.execute("DELETE FROM note_tags", [])?;
             tx.execute("DELETE FROM note_revisions", [])?;
             tx.execute("DELETE FROM notes", [])?;
             tx.execute("DELETE FROM tasks", [])?;
+            tx.execute("DELETE FROM tags", [])?;
+            tx.execute("DELETE FROM notebooks", [])?;
+            for entry in &data.notebooks {
+                insert_notebook_full(tx, entry)?;
+            }
+            for entry in &data.tags {
+                insert_tag_full(tx, entry)?;
+            }
+            // 默认笔记本：meta 里记的 id 若在备份的笔记本里就沿用；否则取最早的；
+            // 备份没带笔记本（v1 / v2）时按缺省规则重建「笔记」
+            let default_id = crate::notebooks::ensure_default_notebook_tx(tx, now)?;
             for task in &data.tasks {
                 insert_task_full(tx, task)?;
             }
             fault::fail_point(fault::FaultPoint::RestoreAfterTasks)?;
             for note in &data.notes {
-                insert_note_full(tx, note)?;
+                let notebook = if note.notebook_id.is_empty() {
+                    default_id.as_str()
+                } else {
+                    note.notebook_id.as_str()
+                };
+                insert_note_full(tx, note, notebook)?;
+            }
+            if !from_v3 {
+                // v1 / v2 备份的笔记可能还带着旧导入页脚：还原成真实的笔记本与标签
+                crate::footers::migrate_note_footers(tx, &default_id, now)?;
+            }
+            for pair in &data.note_tags {
+                insert_note_tag_full(tx, pair)?;
             }
             for revision in &data.note_revisions {
                 insert_note_revision_full(tx, revision)?;

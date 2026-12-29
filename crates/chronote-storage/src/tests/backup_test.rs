@@ -103,8 +103,11 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
             trashed_tasks: 1,
             trashed_notes: 1,
             note_revisions: 0,
+            notebooks: 1,
+            tags: 0,
+            note_tags: 0,
         },
-        "备份数量：含回收站任务 / 笔记与全部关联"
+        "备份数量：含回收站任务 / 笔记与全部关联；默认笔记本也计入"
     );
     assert_eq!(created.path, backup);
     assert_eq!(created.created_at, BACKUP_NOW);
@@ -119,11 +122,26 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
     assert!(!raw.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 无 BOM");
     let value: serde_json::Value = serde_json::from_slice(&raw).expect("解析备份 JSON");
     assert_eq!(value["format"], "chronote-backup");
-    assert_eq!(value["version"], 2);
+    assert_eq!(value["version"], 3);
     assert_eq!(value["counts"]["note_revisions"], 0);
+    assert_eq!(value["counts"]["notebooks"], 1, "默认笔记本计入 counts");
+    assert_eq!(value["counts"]["tags"], 0);
+    assert_eq!(value["counts"]["note_tags"], 0);
     assert!(
         value["data"].get("note_revisions").is_none(),
         "没有历史版本时不写 data.note_revisions（保持旧校验和形状）"
+    );
+    assert_eq!(
+        value["data"]["notebooks"]
+            .as_array()
+            .expect("notebooks 数组")
+            .len(),
+        1,
+        "版本 3 备份带笔记本段（默认笔记本）"
+    );
+    assert!(
+        value["data"].get("tags").is_none() && value["data"].get("note_tags").is_none(),
+        "没有标签时不写 tags / note_tags 段"
     );
     assert_eq!(value["app"]["name"], "chronote");
     assert_eq!(value["app"]["version"], VERSION);
@@ -234,6 +252,9 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
             trashed_tasks: 2,
             trashed_notes: 1,
             note_revisions: 1,
+            notebooks: 1,
+            tags: 0,
+            note_tags: 0,
         }
     );
     let back =
@@ -266,6 +287,9 @@ fn backup_empty_dataset_and_restore_empty_overwrites() {
             trashed_tasks: 0,
             trashed_notes: 0,
             note_revisions: 0,
+            notebooks: 1,
+            tags: 0,
+            note_tags: 0,
         }
     );
     assert_eq!(inspect_backup(&backup).expect("检查空备份"), created.counts);
@@ -329,16 +353,16 @@ fn inspect_checks_format_version_checksum_fields_and_links() {
 
     // 3) version 不支持
     let mut value: serde_json::Value = serde_json::from_slice(&good_bytes).expect("解析");
-    value["version"] = serde_json::Value::from(3);
-    let version3 = case("version3.json");
-    fs::write(&version3, serde_json::to_vec(&value).expect("序列化")).expect("写");
-    let err = inspect_backup(&version3).expect_err("版本 3 被拒");
+    value["version"] = serde_json::Value::from(4);
+    let version4 = case("version4.json");
+    fs::write(&version4, serde_json::to_vec(&value).expect("序列化")).expect("写");
+    let err = inspect_backup(&version4).expect_err("版本 4 被拒");
     assert!(
         matches!(err, StorageError::UnsupportedVersion(_)),
         "version 错误 → unsupported_version"
     );
     assert_eq!(err.code(), "unsupported_version");
-    assert!(err.to_string().contains("版本是 3"), "消息含版本号：{err}");
+    assert!(err.to_string().contains("版本是 4"), "消息含版本号：{err}");
 
     // 4) 校验和不匹配（篡改数据但不改 checksum）
     let corrupt = case("corrupt.json");
@@ -442,7 +466,7 @@ fn inspect_checks_format_version_checksum_fields_and_links() {
     // 6) 任何被拒的恢复（包括合法文件 + 无效文件混合）都不改当前数据、不生成恢复前备份
     let rejected = [
         "corrupt.json",
-        "version3.json",
+        "version4.json",
         "dangling-task.json",
         "dup-link.json",
         "too-long.json",
@@ -719,7 +743,7 @@ fn backup_includes_note_revisions_and_restores_them() {
     let created = t.db.create_backup(&backup, BACKUP_NOW, VERSION).unwrap();
     assert_eq!(created.counts.note_revisions, 2);
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
-    assert_eq!(value["version"], 2);
+    assert_eq!(value["version"], 3);
     assert_eq!(value["data"]["note_revisions"].as_array().unwrap().len(), 2);
     assert_eq!(
         value["data"]["note_revisions"][0]["created_at"], NOW,
@@ -767,15 +791,28 @@ fn backup_v1_without_revisions_restores_and_v1_with_revisions_is_rejected() {
     seed_full(&mut t.db);
     let good = t.tmp.dir().join("good.json");
     t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
-    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&good).unwrap()).unwrap();
 
-    // 模拟版本 1 旧备份：version=1、counts 不含 note_revisions（数据里本来也没有）
-    value["version"] = serde_json::Value::from(1);
-    value["counts"]
-        .as_object_mut()
-        .unwrap()
-        .remove("note_revisions");
+    // 模拟版本 1 旧备份：version=1、数据与数量统计都不含历史版本 / 笔记本 / 标签段
+    // （结构段用 write_variant_for_test 清掉，校验和按 v1 的数据形状重算）
     let v1 = t.tmp.dir().join("v1.json");
+    write_variant_for_test(&good, &v1, |d| {
+        d.notebooks.clear();
+        d.tags.clear();
+        d.note_tags.clear();
+        // v1 的笔记没有归属字段：清空后 serde 跳过序列化
+        for note in &mut d.notes {
+            note.notebook_id.clear();
+        }
+    })
+    .unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&v1).unwrap()).unwrap();
+    value["version"] = serde_json::Value::from(1);
+    {
+        let counts = value["counts"].as_object_mut().unwrap();
+        for key in ["note_revisions", "notebooks", "tags", "note_tags"] {
+            counts.remove(key);
+        }
+    }
     fs::write(&v1, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
     let counts = inspect_backup(&v1).expect("版本 1 旧备份仍可检查");
     assert_eq!(counts.note_revisions, 0);
@@ -798,6 +835,10 @@ fn backup_v1_without_revisions_restores_and_v1_with_revisions_is_rejected() {
     let live_after = ws.notes.iter().find(|n| n.deleted_at.is_none()).unwrap();
     assert_eq!(live_after.title, "笔记甲");
     assert!(t.db.list_note_revisions(&live_after.id).unwrap().is_empty());
+    // v1 备份的笔记没有归属：全部进默认笔记本
+    assert_eq!(ws.notebooks.len(), 1);
+    assert_eq!(ws.notebooks[0].name, "笔记");
+    assert!(ws.notes.iter().all(|n| n.notebook_id == ws.notebooks[0].id));
 
     // 版本 1 的数据里出现 note_revisions → 拒绝
     let w = t.db.create_note("带历史", "正文", NOW).unwrap();
@@ -805,14 +846,34 @@ fn backup_v1_without_revisions_restores_and_v1_with_revisions_is_rejected() {
     let revs_backup = t.tmp.dir().join("revs.json");
     t.db.create_backup(&revs_backup, BACKUP_NOW, VERSION)
         .unwrap();
-    let mut bad: serde_json::Value =
-        serde_json::from_slice(&fs::read(&revs_backup).unwrap()).unwrap();
-    bad["version"] = serde_json::Value::from(1);
+    // 去掉版本 3 的结构段（重算校验和），只留下不该出现的历史版本
     let bad_path = t.tmp.dir().join("v1-with-revisions.json");
+    write_variant_for_test(&revs_backup, &bad_path, |d| {
+        d.notebooks.clear();
+        d.tags.clear();
+        d.note_tags.clear();
+    })
+    .unwrap();
+    let mut bad: serde_json::Value = serde_json::from_slice(&fs::read(&bad_path).unwrap()).unwrap();
+    bad["version"] = serde_json::Value::from(1);
     fs::write(&bad_path, serde_json::to_vec_pretty(&bad).unwrap()).unwrap();
     let err = inspect_backup(&bad_path).expect_err("版本 1 里带历史版本应被拒");
     assert_eq!(err.code(), "invalid_backup");
     assert!(err.to_string().contains("不应包含历史版本"), "{err}");
+
+    // 版本 2 的数据里出现笔记本段 → 同样拒绝（历史版本段先去掉，只留下不该出现的结构）
+    let bad2_path = t.tmp.dir().join("v2-with-notebooks.json");
+    write_variant_for_test(&revs_backup, &bad2_path, |d| {
+        d.note_revisions.clear();
+    })
+    .unwrap();
+    let mut bad2: serde_json::Value =
+        serde_json::from_slice(&fs::read(&bad2_path).unwrap()).unwrap();
+    bad2["version"] = serde_json::Value::from(2);
+    fs::write(&bad2_path, serde_json::to_vec_pretty(&bad2).unwrap()).unwrap();
+    let err = inspect_backup(&bad2_path).expect_err("版本 2 里带笔记本应被拒");
+    assert_eq!(err.code(), "invalid_backup");
+    assert!(err.to_string().contains("不应包含笔记本或标签"), "{err}");
 }
 
 #[test]
@@ -856,4 +917,260 @@ fn backup_rejects_bad_or_dangling_note_revisions() {
         assert_eq!(err.code(), "invalid_backup", "{name}");
         assert!(err.to_string().contains(expected), "{name}: {err}");
     }
+}
+
+#[test]
+fn restoring_v2_backup_migrates_footers_into_structure() {
+    // 造一个正文末尾带旧导入页脚的库，导出后改写成版本 2 的形状（无笔记本 / 标签段），
+    // 恢复进有其它数据的库：页脚还原成真实的笔记本与标签、正文剥掉页脚、原文链接保留
+    let mut t = TestDb::new();
+    let link_line = "原文链接：[https://example.com/a](https://example.com/a)";
+    t.db.create_note(
+        "剪藏",
+        &format!("剪藏正文\n{link_line}\n\n---\n*来自印象笔记 · 笔记本：工作 · 标签：甲、乙*"),
+        NOW,
+    )
+    .unwrap();
+    t.db.create_note(
+        "空正文只有页脚",
+        "\n\n---\n*来自印象笔记 · 笔记本：工作 · 标签：乙*",
+        NOW,
+    )
+    .unwrap();
+    t.db.create_note("没有页脚的", "普通正文", NOW).unwrap();
+
+    let good = t.tmp.dir().join("good.json");
+    t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
+    let v2 = t.tmp.dir().join("v2.json");
+    write_variant_for_test(&good, &v2, |d| {
+        d.notebooks.clear();
+        d.tags.clear();
+        d.note_tags.clear();
+        for note in &mut d.notes {
+            note.notebook_id.clear();
+        }
+    })
+    .unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&v2).unwrap()).unwrap();
+    value["version"] = serde_json::Value::from(2);
+    fs::write(&v2, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let counts = inspect_backup(&v2).expect("版本 2 备份可检查");
+    assert_eq!(counts.notes, 3);
+
+    // 当前库里有别的笔记本与标签：恢复必须整体替换，再按页脚重建结构
+    let stale = t.db.notebook_create("会被清掉的笔记本", NOW).unwrap();
+    t.db.note_tags_set(
+        &t.db.list_notes().unwrap()[0].id,
+        &["会被清掉的标签".to_string()],
+        NOW,
+    )
+    .unwrap();
+    let outcome =
+        t.db.restore_backup(&v2, None, RESTORE_NOW, VERSION)
+            .unwrap();
+    assert_eq!(outcome.counts.notes, 3);
+
+    let ws = t.db.load_workspace().unwrap();
+    // 无页脚（与只有「来自印象笔记」没有笔记本名的页脚）的笔记进重建的默认「笔记」；
+    // 页脚迁移出「工作」。stale 笔记本随整体替换消失。
+    assert_eq!(ws.notebooks.len(), 2);
+    assert_eq!(ws.notebooks[0].name, "工作");
+    assert_eq!(ws.notebooks[0].notes, 2);
+    assert_eq!(ws.notebooks[1].name, "笔记");
+    assert_eq!(ws.notebooks[1].notes, 1, "无页脚的那条留在默认笔记本");
+    let work_id = ws.notebooks[0].id.clone();
+    let default_id = ws.notebooks[1].id.clone();
+    // 标签：乙（2 条）、甲（1 条），stale 标签消失
+    let tag_names: Vec<&str> = ws.tags.iter().map(|tg| tg.name.as_str()).collect();
+    assert_eq!(tag_names, ["乙", "甲"], "按名字排序：{:?}", ws.tags);
+    assert_eq!(ws.tags[0].notes, 2);
+    assert_eq!(ws.tags[1].notes, 1);
+
+    // 正文：页脚剥掉、原文链接保留；空正文清空；无页脚的不动
+    let notes = t.db.list_notes().unwrap();
+    let clipped_id = notes.iter().find(|n| n.title == "剪藏").unwrap().id.clone();
+    let clipped = t.db.get_note(&clipped_id).unwrap().unwrap();
+    assert_eq!(clipped.body, format!("剪藏正文\n{link_line}"));
+    assert_eq!(clipped.notebook_id, work_id);
+    assert_eq!(clipped.tags, ["乙", "甲"]);
+    let bare_id = notes
+        .iter()
+        .find(|n| n.title == "空正文只有页脚")
+        .unwrap()
+        .id
+        .clone();
+    let bare = t.db.get_note(&bare_id).unwrap().unwrap();
+    assert_eq!(bare.body, "", "只有页脚的正文清空");
+    assert_eq!(bare.tags, ["乙"]);
+    let plain_id = notes
+        .iter()
+        .find(|n| n.title == "没有页脚的")
+        .unwrap()
+        .id
+        .clone();
+    let plain = t.db.get_note(&plain_id).unwrap().unwrap();
+    assert_eq!(plain.body, "普通正文");
+    assert!(plain.tags.is_empty());
+    assert_eq!(plain.notebook_id, default_id, "v2 笔记缺归属 → 默认笔记本");
+
+    // 迁移后的默认笔记本仍是重建的「笔记」
+    assert_eq!(t.db.default_notebook_id().unwrap(), default_id);
+    assert!(
+        !ws.notebooks.iter().any(|nb| nb.id == stale.id),
+        "stale 笔记本已随整体替换消失"
+    );
+}
+
+#[test]
+fn backup_rejects_bad_or_dangling_structure() {
+    let mut t = TestDb::new();
+    let work = t.db.notebook_create("工作", NOW).unwrap();
+    let note = t.db.create_note_in(&work.id, "标题", "正文", NOW).unwrap();
+    t.db.note_move(&note.id, &work.id).unwrap();
+    t.db.note_tags_set(&note.id, &["甲".to_string()], NOW)
+        .unwrap();
+    let good = t.tmp.dir().join("good.json");
+    t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
+
+    type Mutator = Box<dyn FnOnce(&mut BackupData)>;
+    let cases: Vec<(&str, Mutator, &str)> = vec![
+        (
+            "dangling-notebook.json",
+            Box::new(|d| d.notes[0].notebook_id = "no-such-notebook".to_string()),
+            "指向不存在的笔记本",
+        ),
+        (
+            "bad-notebook-name.json",
+            Box::new(|d| d.notebooks[0].name = " 带空白 ".to_string()),
+            "笔记本名含有首尾空白",
+        ),
+        (
+            "empty-notebook-name.json",
+            Box::new(|d| d.notebooks[0].name = "   ".to_string()),
+            "笔记本名不符合要求",
+        ),
+        (
+            "bad-notebook-stamp.json",
+            Box::new(|d| d.notebooks[0].created_at = "2026-12-20 05:00:00".to_string()),
+            "笔记本创建时间的格式不正确",
+        ),
+        (
+            "dup-notebook-id.json",
+            Box::new(|d| {
+                let clone = d.notebooks[0].clone();
+                d.notebooks.push(clone);
+            }),
+            "笔记本标识重复",
+        ),
+        (
+            "dup-notebook-name.json",
+            Box::new(|d| {
+                let clone = d.notebooks[0].clone();
+                let mut renamed = clone;
+                renamed.id = "another-id".to_string();
+                d.notebooks.push(renamed);
+            }),
+            "笔记本名重复",
+        ),
+        (
+            "dup-tag-name.json",
+            Box::new(|d| {
+                let clone = d.tags[0].clone();
+                let mut renamed = clone;
+                renamed.id = "another-tag-id".to_string();
+                d.tags.push(renamed);
+            }),
+            "标签名重复",
+        ),
+        (
+            "bad-tag-name.json",
+            Box::new(|d| d.tags[0].name = String::new()),
+            "标签名不符合要求",
+        ),
+        (
+            "dangling-note-tag.json",
+            Box::new(|d| {
+                d.note_tags[0].tag_id = "no-such-tag".to_string();
+            }),
+            "标签关系指向不存在的标签",
+        ),
+        (
+            "dangling-note-tag-note.json",
+            Box::new(|d| {
+                d.note_tags[0].note_id = "no-such-note".to_string();
+            }),
+            "标签关系指向不存在的笔记",
+        ),
+        (
+            "dup-note-tag.json",
+            Box::new(|d| {
+                let clone = d.note_tags[0].clone();
+                d.note_tags.push(clone);
+            }),
+            "重复的标签关系",
+        ),
+    ];
+    for (name, mutate, expected) in cases {
+        let path = t.tmp.dir().join(name);
+        write_variant_for_test(&good, &path, mutate).expect("生成变体");
+        let err = inspect_backup(&path).expect_err("无效结构被拒");
+        assert_eq!(err.code(), "invalid_backup", "{name}");
+        assert!(err.to_string().contains(expected), "{name}: {err}");
+    }
+}
+
+#[test]
+fn backup_roundtrip_keeps_notebooks_and_tags_exact() {
+    let mut t = TestDb::new();
+    let work = t.db.notebook_create("工作", LATER).unwrap();
+    let life = t.db.notebook_create("生活", LATER2).unwrap();
+    let n1 = t.db.create_note_in(&work.id, "甲", "正文甲", NOW).unwrap();
+    let n2 = t.db.create_note_in(&life.id, "乙", "正文乙", NOW).unwrap();
+    t.db.note_tags_set(&n1.id, &["核心".to_string(), "待整理".to_string()], NOW)
+        .unwrap();
+    t.db.note_tags_set(&n2.id, &["核心".to_string()], NOW)
+        .unwrap();
+    let original = t.db.load_workspace().unwrap();
+
+    let backup = t.tmp.dir().join("with-structure.json");
+    let created =
+        t.db.create_backup(&backup, BACKUP_NOW, VERSION)
+            .expect("创建备份");
+    assert_eq!(created.counts.notebooks, 3, "默认「笔记」+ 工作 + 生活");
+    assert_eq!(created.counts.tags, 2);
+    assert_eq!(created.counts.note_tags, 3);
+
+    // 改乱当前数据后恢复：笔记本 / 标签 / 归属 / 关系全部回到备份时
+    t.db.notebook_rename(&work.id, "改名的").unwrap();
+    t.db.tag_rename(&original.tags[0].id, "改名标签").unwrap();
+    t.db.note_move(&n1.id, &life.id).unwrap();
+    t.db.note_tags_set(&n1.id, &[], NOW).unwrap();
+    assert_ne!(t.db.load_workspace().unwrap(), original);
+
+    let outcome =
+        t.db.restore_backup(&backup, None, RESTORE_NOW, VERSION)
+            .expect("恢复");
+    assert_eq!(outcome.counts, created.counts);
+    assert_eq!(
+        t.db.load_workspace().unwrap(),
+        original,
+        "笔记本 / 标签 / 归属 / 标签关系完整恢复"
+    );
+
+    // 打乱结构段顺序后仍可通过检查（读取时重新规范化）
+    let mut shuffled: serde_json::Value =
+        serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+    for key in ["notebooks", "tags", "note_tags"] {
+        shuffled["data"][key]
+            .as_array_mut()
+            .expect("数组")
+            .reverse();
+    }
+    let reordered = t.tmp.dir().join("structure-reordered.json");
+    fs::write(&reordered, serde_json::to_vec(&shuffled).unwrap()).unwrap();
+    assert_eq!(
+        inspect_backup(&reordered).unwrap(),
+        created.counts,
+        "笔记本 / 标签顺序不影响校验和"
+    );
 }

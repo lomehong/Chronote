@@ -116,7 +116,31 @@ export interface LinkedTaskFloat {
   onClose: (restoreFocus: boolean) => void;
 }
 
-export type FloatState = MenuFloat | CalendarFloat | NewTaskFloat | ScheduleFloat | LinkPickerFloat | LinkedTaskFloat;
+/** 笔记本 / 标签选择器的一行候选（§31）：picked = 已落在当前对象上（选中态，可再点切换）。 */
+export interface StructureCandidate {
+  id: string;
+  title: string;
+  meta: string;
+  picked: boolean;
+}
+
+/** 笔记本 / 标签选择器（§31）：搜索 + 候选行 + 就地新建（名字取当前搜索词），照关联选择器。 */
+export interface StructurePickerFloat {
+  kind: "structurePicker";
+  anchor: HTMLElement;
+  /** 目标类型：笔记本 / 标签（只影响文案） */
+  pick: "notebook" | "tag";
+  query: string;
+  /** null = 加载中 */
+  rows: StructureCandidate[] | null;
+  onQueryChange: (query: string) => void;
+  onPick: (candidate: StructureCandidate) => void;
+  /** 「新建」：搜索词非空时以它为名字，否则调用方展开自己的命名方式 */
+  onNew: (name: string) => void;
+  onClose: (restoreFocus: boolean) => void;
+}
+
+export type FloatState = MenuFloat | CalendarFloat | NewTaskFloat | ScheduleFloat | LinkPickerFloat | LinkedTaskFloat | StructurePickerFloat;
 
 export function FloatLayer({ float }: { float: FloatState }) {
   const elRef = useRef<HTMLDivElement>(null);
@@ -152,6 +176,7 @@ export function FloatLayer({ float }: { float: FloatState }) {
   else if (float.kind === "newTask") body = <NewTaskPopBody elRef={elRef} float={float} />;
   else if (float.kind === "schedule") body = <ScheduleBody elRef={elRef} float={float} />;
   else if (float.kind === "linkPicker") body = <LinkPickerBody elRef={elRef} float={float} />;
+  else if (float.kind === "structurePicker") body = <StructurePickerBody elRef={elRef} float={float} />;
   else body = <LinkedTaskBody elRef={elRef} float={float} />;
 
   return (
@@ -610,6 +635,82 @@ function ScheduleBody({
       <div className="pop-foot">
         <span className="spacer" />
         <button type="button" className="btn btn--sm" data-action="sched-close" onClick={() => float.onClose(true)}>
+          关闭
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function StructurePickerBody({
+  elRef,
+  float,
+}: {
+  elRef: RefObject<HTMLDivElement | null>;
+  float: StructurePickerFloat;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const what = float.pick === "notebook" ? "笔记本" : "标签";
+  const q = float.query.trim();
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  return (
+    <div ref={elRef} className="float picker" role="dialog" aria-label={`选择${what}`}>
+      <div className="pop-title">{`选择${what}`}</div>
+      <div className="search">
+        <Icon name="search" />
+        <input
+          ref={inputRef}
+          id="structure-picker-q"
+          placeholder={`搜索${what}`}
+          aria-label={`搜索${what}`}
+          autoComplete="off"
+          value={float.query}
+          onChange={(e) => float.onQueryChange(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter：有精确匹配选它；否则就地新建（名字 = 搜索词）
+            if (e.key !== "Enter" || isImeComposing(e)) return;
+            e.preventDefault();
+            const exact = (float.rows ?? []).find((row) => row.title === q);
+            if (exact) float.onPick(exact);
+            else if (q) float.onNew(q);
+          }}
+        />
+      </div>
+      <div className="picker-list" id="structure-picker-list" role="list" aria-label={`可选择的${what}`}>
+        {float.rows === null ? null : float.rows.length === 0 ? (
+          <div className="picker-empty">{q ? `没有找到「${q}」。` : `还没有${what}。`}</div>
+        ) : (
+          float.rows.map((row) => (
+            <button
+              key={row.id}
+              type="button"
+              className={row.picked ? "picker-item is-linked" : "picker-item"}
+              data-action="pick-structure"
+              data-id={row.id}
+              onClick={() => float.onPick(row)}
+            >
+              <span className="picker-title">{row.title}</span>
+              <span className="picker-meta">{row.meta}</span>
+              {row.picked ? <span className="tag tag--blue">当前</span> : null}
+            </button>
+          ))
+        )}
+      </div>
+      <div className="pop-foot">
+        <button
+          type="button"
+          className="btn btn--plain btn--sm"
+          data-action="structure-new"
+          onClick={() => float.onNew(q)}
+        >
+          {q ? `新建「${q}」` : `新建${what}…`}
+        </button>
+        <span className="spacer" />
+        <button type="button" className="btn btn--sm" data-action="float-x" onClick={() => float.onClose(true)}>
           关闭
         </button>
       </div>

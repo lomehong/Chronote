@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use crate::db::{in_tx, Db};
 use crate::error::StorageError;
 
-pub(crate) const NOTE_COLS: &str = "id, title, body, created_at, updated_at, deleted_at";
-pub(crate) const NOTE_SUMMARY_COLS: &str = "id, title, created_at, updated_at, deleted_at";
+pub(crate) const NOTE_COLS: &str =
+    "id, title, body, created_at, updated_at, deleted_at, notebook_id";
+pub(crate) const NOTE_SUMMARY_COLS: &str =
+    "id, title, created_at, updated_at, deleted_at, notebook_id";
 const NOTE_REVISION_COLS: &str = "id, note_id, title, body, created_at";
 
 pub(crate) fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
@@ -27,6 +29,8 @@ pub(crate) fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
         deleted_at: row.get(5)?,
+        notebook_id: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+        tags: Vec::new(),
     })
 }
 
@@ -47,17 +51,23 @@ pub(crate) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<NoteSummary> {
         created_at: row.get(2)?,
         updated_at: row.get(3)?,
         deleted_at: row.get(4)?,
+        notebook_id: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        tags: Vec::new(),
     })
 }
 
 pub(crate) fn find_note(conn: &Connection, id: &str) -> Result<Option<Note>, StorageError> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {NOTE_COLS} FROM notes WHERE id = ?1"),
-            [id],
-            note_from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {NOTE_COLS} FROM notes WHERE id = ?1"),
+        [id],
+        note_from_row,
+    )
+    .optional()?
+    .map(|mut note| -> Result<Note, StorageError> {
+        note.tags = Db::tags_of_note(conn, id)?;
+        Ok(note)
+    })
+    .transpose()
 }
 
 pub(crate) fn find_note_summary(
@@ -84,14 +94,15 @@ pub(crate) fn require_live_note(conn: &Connection, id: &str) -> Result<Note, Sto
 
 pub(crate) fn insert_note_row(conn: &Connection, note: &Note) -> Result<(), StorageError> {
     conn.execute(
-        "INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+        "INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at, notebook_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
         params![
             note.id.as_str(),
             note.title.as_str(),
             note.body.as_str(),
             note.created_at.as_str(),
             note.updated_at.as_str(),
+            note.notebook_id.as_str(),
         ],
     )?;
     Ok(())
@@ -171,15 +182,37 @@ pub struct NoteExportSource {
 }
 
 impl Db {
-    /// 新建笔记：一行 INSERT。校验失败不创建对象。
+    /// 新建笔记：一行 INSERT，进默认笔记本（§31）。校验失败不创建对象。
     pub fn create_note(
         &mut self,
         title: &str,
         body: &str,
         now: &str,
     ) -> Result<Note, StorageError> {
-        let note = Note::new(new_id(), title, body, now)?;
+        let mut note = Note::new(new_id(), title, body, now)?;
         in_tx(&mut self.conn, |tx| {
+            note.notebook_id = crate::notebooks::ensure_default_notebook_tx(tx, now)?;
+            insert_note_row(tx, &note)?;
+            Ok(())
+        })?;
+        self.cache_note_excerpt(&note.id, &note.body);
+        Ok(note)
+    }
+
+    /// 新建笔记到指定笔记本：笔记本必须存在，否则 `NotFound`。其余同 [`Db::create_note`]。
+    pub fn create_note_in(
+        &mut self,
+        notebook_id: &str,
+        title: &str,
+        body: &str,
+        now: &str,
+    ) -> Result<Note, StorageError> {
+        let mut note = Note::new(new_id(), title, body, now)?;
+        in_tx(&mut self.conn, |tx| {
+            if !crate::notebooks::notebook_exists_tx(tx, notebook_id)? {
+                return Err(StorageError::NotFound);
+            }
+            note.notebook_id = notebook_id.to_string();
             insert_note_row(tx, &note)?;
             Ok(())
         })?;
@@ -441,7 +474,51 @@ impl Db {
         for row in mapped {
             out.push(row?);
         }
+        drop(stmt);
+        // 补标签名（按名字排序）
+        let mut stmt = self.conn.prepare(
+            "SELECT nt.note_id, t.name FROM note_tags nt \
+             JOIN tags t ON t.id = nt.tag_id ORDER BY t.name, nt.note_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut by_note: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (note_id, name) = row?;
+            by_note.entry(note_id).or_default().push(name);
+        }
+        for note in &mut out {
+            if let Some(tags) = by_note.get(&note.id) {
+                note.tags = tags.clone();
+            }
+        }
         Ok(out)
+    }
+
+    /// 把笔记移到另一个笔记本（§31）：只改归属，不动 `updated_at`（元数据不是内容）。
+    /// 目标笔记本必须存在；返回移动后的摘要。
+    pub fn note_move(
+        &mut self,
+        note_id: &str,
+        notebook_id: &str,
+    ) -> Result<NoteSummary, StorageError> {
+        require_live_note(&self.conn, note_id)?;
+        in_tx(&mut self.conn, |tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM notebooks WHERE id = ?1)",
+                [notebook_id],
+                |row| row.get::<_, i64>(0),
+            )? != 0;
+            if !exists {
+                return Err(StorageError::NotFound);
+            }
+            tx.execute(
+                "UPDATE notes SET notebook_id = ?2 WHERE id = ?1",
+                params![note_id, notebook_id],
+            )?;
+            find_note_summary(tx, note_id)?.ok_or(StorageError::NotFound)
+        })
     }
 
     /// 导出 Markdown 用的笔记全文（技术方案 §26.3）：未在回收站的笔记，按创建时间升序、同一时间按 id。

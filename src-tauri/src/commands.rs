@@ -32,7 +32,7 @@ use chronote_core::views::today::{view_today as project_today, TodayView};
 use chronote_core::views::trash::{view_trash as project_trash, TrashView};
 use chronote_core::workspace::Workspace;
 use chronote_storage::{
-    inspect_backup as inspect_backup_file, BackupCounts, BackupCreated, Db, LinkOutcome,
+    inspect_backup as inspect_backup_file, BackupCounts, BackupCreated, Db, LinkOutcome, Notebook,
     RestoreOutcome, StorageError,
 };
 use serde::Serialize;
@@ -357,20 +357,107 @@ async fn run_snapshot_write<T: Send + 'static>(
 
 /// 新建笔记（空标题 / 空正文合法；标题去首尾空白）。
 /// 带 `link_task_id` 时为“从任务新建笔记并关联”（7.2）：笔记与关联在同一事务里（AC-18、AC-22）。
+/// `notebook_id` 是目标笔记本（§31）：缺省 / 为空 / 不存在时进默认笔记本。
 #[tauri::command]
 pub async fn note_create(
     app: AppHandle,
     title: String,
     body: String,
     link_task_id: Option<String>,
+    notebook_id: Option<String>,
 ) -> Result<Note, IpcError> {
     run_snapshot_write(app, move |db, now| match link_task_id {
         Some(task_id) => {
             check_debug_fail_link_write()?;
-            let created = db.create_note_linked(&task_id, &title, &body, now)?;
+            let created =
+                db.create_note_linked(&task_id, &title, &body, now, notebook_id.as_deref())?;
             Ok((created.note, true))
         }
-        None => Ok((db.create_note(&title, &body, now)?, true)),
+        None => match notebook_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => Ok((db.create_note_in(id, &title, &body, now)?, true)),
+            None => Ok((db.create_note(&title, &body, now)?, true)),
+        },
+    })
+    .await
+}
+
+// ---------- 笔记本与标签（§31）：移动与改名不动 updated_at（元数据不是内容） ----------
+
+/// 新建笔记本：同名（去首尾空白后）已存在返回 validation 错误。
+#[tauri::command]
+pub async fn notebook_create(app: AppHandle, name: String) -> Result<Notebook, IpcError> {
+    run_snapshot_write(app, move |db, now| {
+        Ok((db.notebook_create(&name, now)?, true))
+    })
+    .await
+}
+
+/// 重命名笔记本；同名冲突返回 validation 错误。
+#[tauri::command]
+pub async fn notebook_rename(app: AppHandle, id: String, name: String) -> Result<(), IpcError> {
+    run_snapshot_write(app, move |db, _now| {
+        db.notebook_rename(&id, &name)?;
+        Ok(((), true))
+    })
+    .await
+}
+
+/// 删除笔记本：里面的笔记（含回收站里的）全部移入默认笔记本；返回移入的条数。
+#[tauri::command]
+pub async fn notebook_delete(app: AppHandle, id: String) -> Result<usize, IpcError> {
+    run_snapshot_write(app, move |db, now| {
+        let moved = db.notebook_delete(&id, now)?;
+        Ok((moved, true))
+    })
+    .await
+}
+
+/// 把笔记移到另一个笔记本（不动 `updated_at`）。
+#[tauri::command]
+pub async fn note_move(
+    app: AppHandle,
+    note_id: String,
+    notebook_id: String,
+) -> Result<NoteSummary, IpcError> {
+    run_snapshot_write(app, move |db, _now| {
+        Ok((db.note_move(&note_id, &notebook_id)?, true))
+    })
+    .await
+}
+
+/// 整组替换一篇笔记的标签（不存在的就地创建）；返回最终标签名。
+#[tauri::command]
+pub async fn note_tags_set(
+    app: AppHandle,
+    note_id: String,
+    tags: Vec<String>,
+) -> Result<Vec<String>, IpcError> {
+    run_snapshot_write(app, move |db, now| {
+        Ok((db.note_tags_set(&note_id, &tags, now)?, true))
+    })
+    .await
+}
+
+/// 重命名标签：所有贴着它的笔记跟着变（标签行只有一份名字）。
+#[tauri::command]
+pub async fn tag_rename(app: AppHandle, id: String, name: String) -> Result<(), IpcError> {
+    run_snapshot_write(app, move |db, _now| {
+        db.tag_rename(&id, &name)?;
+        Ok(((), true))
+    })
+    .await
+}
+
+/// 删除标签：把它从所有笔记上摘除，不动笔记本身。
+#[tauri::command]
+pub async fn tag_delete(app: AppHandle, id: String) -> Result<(), IpcError> {
+    run_snapshot_write(app, move |db, _now| {
+        db.tag_delete(&id)?;
+        Ok(((), true))
     })
     .await
 }

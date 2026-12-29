@@ -949,7 +949,8 @@ fn create_note(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     let link_task_id = arg_opt_id(args, "link_task_id")?;
     let note = with_write(app, |db, now| match link_task_id.as_deref() {
         Some(task_id) => Ok((
-            db.create_note_linked(task_id, &title, &body, now)?.note,
+            db.create_note_linked(task_id, &title, &body, now, None)?
+                .note,
             true,
         )),
         None => Ok((db.create_note(&title, &body, now)?, true)),

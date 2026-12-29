@@ -75,6 +75,8 @@ pub fn mk_note(id: &str, title: &str, created: &str, updated: &str) -> NoteSumma
         created_at: created.to_string(),
         updated_at: updated.to_string(),
         deleted_at: None,
+        notebook_id: String::new(),
+        tags: Vec::new(),
     }
     .summary()
 }
@@ -92,6 +94,8 @@ pub fn ws(tasks: Vec<Task>, notes: Vec<NoteSummary>, links: Vec<Link>) -> Worksp
         tasks,
         notes,
         links,
+        notebooks: Vec::new(),
+        tags: Vec::new(),
     }
 }
 

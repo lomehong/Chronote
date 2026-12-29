@@ -1351,9 +1351,10 @@ mod tests {
         for _ in 0..5 {
             gate.wait_turn(now_millis).expect("turn");
         }
-        // 第一个立刻走，后面四个各等一个间隔
+        // 第一个立刻走，后面四个各等一个间隔（下界留 10ms 余量：
+        // now_millis 是毫秒分辨率，等满 4×30ms 可能测得 119.8ms，2026-12-29 实际发生过）
         assert!(
-            started.elapsed() >= Duration::from_millis(120),
+            started.elapsed() >= Duration::from_millis(110),
             "{:?}",
             started.elapsed()
         );

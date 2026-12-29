@@ -1,8 +1,13 @@
-//! 快照装载（技术方案 4.1）：三条 `SELECT`——任务全列、笔记摘要（不含正文）、全部关联。
+//! 快照装载（技术方案 4.1）：任务全列、笔记摘要（不含正文，含所属笔记本与标签名）、全部关联、
+//! 笔记本与标签（含活笔记计数）。
 //!
 //! 启动时与每次写事务提交后调用；投影由 `chronote-core` 在快照上现算。
 
+use std::collections::HashMap;
+
 use chronote_core::link::Link;
+use chronote_core::notebook::NotebookSummary;
+use chronote_core::tag::TagSummary;
 use chronote_core::workspace::Workspace;
 
 use crate::db::Db;
@@ -39,6 +44,26 @@ impl Db {
                 notes.push(row?);
             }
         }
+        // 每条笔记的标签名（按名字排序）
+        let mut note_tags: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT nt.note_id, t.name FROM note_tags nt \
+                 JOIN tags t ON t.id = nt.tag_id ORDER BY t.name, nt.note_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (note_id, name) = row?;
+                note_tags.entry(note_id).or_default().push(name);
+            }
+        }
+        for note in &mut notes {
+            if let Some(tags) = note_tags.get(&note.id) {
+                note.tags = tags.clone();
+            }
+        }
 
         let mut links = Vec::new();
         {
@@ -57,10 +82,65 @@ impl Db {
             }
         }
 
+        // 笔记本与标签：活笔记计数直接从上面取回的摘要里数（未进回收站才算）。
+        let mut notebook_counts: HashMap<&str, u32> = HashMap::new();
+        let mut tag_counts: HashMap<&str, u32> = HashMap::new();
+        for note in &notes {
+            if note.is_trashed() {
+                continue;
+            }
+            *notebook_counts
+                .entry(note.notebook_id.as_str())
+                .or_insert(0) += 1;
+            for name in &note.tags {
+                *tag_counts.entry(name.as_str()).or_insert(0) += 1;
+            }
+        }
+        let mut notebooks = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, name FROM notebooks ORDER BY name, id")?;
+            let rows = stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let count = notebook_counts.get(id.as_str()).copied().unwrap_or(0);
+                Ok(NotebookSummary {
+                    id,
+                    name,
+                    notes: count,
+                })
+            })?;
+            for row in rows {
+                notebooks.push(row?);
+            }
+        }
+        let mut tags = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, name FROM tags ORDER BY name, id")?;
+            let rows = stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let count = tag_counts.get(name.as_str()).copied().unwrap_or(0);
+                Ok(TagSummary {
+                    id,
+                    name,
+                    notes: count,
+                })
+            })?;
+            for row in rows {
+                tags.push(row?);
+            }
+        }
+
         Ok(Workspace {
             tasks,
             notes,
             links,
+            notebooks,
+            tags,
         })
     }
 }

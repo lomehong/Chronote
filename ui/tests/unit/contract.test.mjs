@@ -59,7 +59,14 @@ function checkTask(task, where) {
 }
 
 function checkNoteSummary(note, where) {
-  assert.deepEqual(Object.keys(note).sort(), interfaceFields("NoteSummary"), `${where}: 键集合与 NoteSummary 不一致`);
+  // notebook_id / tags 是可选字段（旧快照没有，缺省时不序列化）：只要求必有字段齐、不出现未知字段
+  const fields = interfaceFields("NoteSummary");
+  for (const key of Object.keys(note)) {
+    assert.ok(fields.includes(key), `${where}: 出现未知字段 ${key}`);
+  }
+  for (const key of ["id", "title", "created_at", "updated_at", "deleted_at"]) {
+    assert.ok(Object.keys(note).includes(key), `${where}: 缺少字段 ${key}`);
+  }
   assert.equal(typeof note.id, "string");
   assert.equal(typeof note.title, "string");
   assert.match(note.created_at, UTC_STAMP, `${where}: created_at`);
@@ -99,19 +106,19 @@ test("contract.ts 的字段与 Rust 夹具一致", () => {
   assert.deepEqual(interfaceFields("Task"), [
     "completed_at", "created_at", "deleted_at", "description", "id", "planned_date", "status", "title", "updated_at",
   ]);
-  assert.deepEqual(interfaceFields("NoteSummary"), ["created_at", "deleted_at", "id", "title", "updated_at"]);
+  assert.deepEqual(interfaceFields("NoteSummary"), ["created_at", "deleted_at", "id", "notebook_id", "tags", "title", "updated_at"]);
   assert.deepEqual(interfaceFields("Link"), ["created_at", "note_id", "task_id"]);
-  assert.deepEqual(interfaceFields("Workspace"), ["links", "notes", "tasks"]);
+  assert.deepEqual(interfaceFields("Workspace"), ["links", "notebooks", "notes", "tags", "tasks"]);
   assert.deepEqual(interfaceFields("TodayView"), ["carried", "date", "done", "due"]);
   assert.deepEqual(interfaceFields("TaskQuery"), ["search", "status", "unscheduled"]);
   assert.deepEqual(interfaceFields("TasksView"), ["done_count", "open_count", "rows"]);
   assert.deepEqual(interfaceFields("NewTask"), ["description", "planned_date", "title"]);
   assert.deepEqual(interfaceFields("PlanDay"), ["date", "done", "open"]);
   assert.deepEqual(interfaceFields("PlanWeek"), ["days", "end", "start"]);
-  assert.deepEqual(interfaceFields("Note"), ["body", "created_at", "deleted_at", "id", "title", "updated_at"]);
+  assert.deepEqual(interfaceFields("Note"), ["body", "created_at", "deleted_at", "id", "notebook_id", "tags", "title", "updated_at"]);
   assert.deepEqual(interfaceFields("NoteRevision"), ["body", "created_at", "id", "note_id", "title"]);
   assert.deepEqual(interfaceFields("NoteRevisionSummary"), ["chars", "created_at", "excerpt", "id", "note_id", "title"]);
-  assert.deepEqual(interfaceFields("NoteListRow"), ["created_at", "excerpt", "id", "title", "updated_at"]);
+  assert.deepEqual(interfaceFields("NoteListRow"), ["created_at", "excerpt", "id", "notebook_id", "tags", "title", "updated_at"]);
   assert.deepEqual(interfaceFields("NotesView"), ["rows"]);
   assert.deepEqual(interfaceFields("NoteSearchHit"), ["note", "snippet"]);
   assert.deepEqual(interfaceFields("TaskLinksView"), ["hidden_notes", "notes"]);
@@ -162,7 +169,12 @@ test("task.json 符合 Task 契约（含描述）", () => {
 
 test("workspace.json 符合 Workspace 契约（任务全列、笔记摘要、关联）", () => {
   const workspace = loadFixture("workspace.json");
-  assert.deepEqual(Object.keys(workspace).sort(), interfaceFields("Workspace"));
+  for (const key of Object.keys(workspace)) {
+    assert.ok(interfaceFields("Workspace").includes(key), `Workspace 出现未知字段 ${key}`);
+  }
+  for (const key of ["tasks", "notes", "links"]) {
+    assert.ok(Object.keys(workspace).includes(key), `Workspace 缺少字段 ${key}`);
+  }
   assert.equal(workspace.tasks.length, 9);
   workspace.tasks.forEach((task, i) => checkTask(task, `workspace.tasks[${i}]`));
   assert.equal(workspace.notes.length, 2);
@@ -237,7 +249,10 @@ test("plan_week.json 符合 PlanWeek 契约（周一到周日恒 7 天）", () =
 
 test("note.json 符合 Note 契约（含完整正文与可空删除时间）", () => {
   const note = loadFixture("note.json");
-  assert.deepEqual(Object.keys(note).sort(), interfaceFields("Note"), "键集合与 Note 不一致");
+  // notebook_id / tags 可选（旧快照没有）：只要求不出现未知字段
+  for (const key of Object.keys(note)) {
+    assert.ok(interfaceFields("Note").includes(key), `Note 出现未知字段 ${key}`);
+  }
   assert.equal(note.id, "n_sample");
   assert.equal(note.title, "读书笔记");
   assert.ok(typeof note.body === "string" && note.body.includes("\n"));
@@ -251,7 +266,9 @@ test("notes_view.json 符合 NotesView 契约（摘要 + 正文摘录）", () =>
   assert.deepEqual(Object.keys(view).sort(), interfaceFields("NotesView"));
   assert.equal(view.rows.length, 1);
   const row = view.rows[0];
-  assert.deepEqual(Object.keys(row).sort(), interfaceFields("NoteListRow"));
+  for (const key of Object.keys(row)) {
+    assert.ok(interfaceFields("NoteListRow").includes(key), `NoteListRow 出现未知字段 ${key}`);
+  }
   assert.equal(row.id, "n1");
   assert.equal(row.title, "读书笔记");
   assert.match(row.created_at, UTC_STAMP);

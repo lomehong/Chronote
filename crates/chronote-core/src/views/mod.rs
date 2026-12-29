@@ -1,6 +1,7 @@
 //! 五个页面的投影（技术方案 4）：对快照的纯函数，每次现算、不缓存。
 
 pub mod links;
+pub mod notebooks;
 pub mod notes;
 pub mod overview;
 pub mod plan;

@@ -38,4 +38,15 @@ impl StorageError {
             StorageError::UnsupportedVersion(_) => "unsupported_version",
         }
     }
+
+    /// 字段级校验错误（自带完整文案，如「已存在同名笔记本。」）。
+    pub fn validation_message(message: impl Into<String>) -> Self {
+        StorageError::Validation(FieldError {
+            field: "name".into(),
+            rule: "duplicate".into(),
+            limit: None,
+            actual: None,
+            message: message.into(),
+        })
+    }
 }

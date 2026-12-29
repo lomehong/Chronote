@@ -1693,3 +1693,45 @@ CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, 
   4. `saving`：写入线程攒够 200 条就提交一批（单事务 + 重建快照 + `workspace-changed`），下载结束后把剩余的写完。限流等得起就一路导完（2562 条约 5 小时、经历约 5 次暂停）；真正中止时已写入的保留，报告带 `interrupted`（原因 + 还剩多少条，再导一次接着导）。
 - 结果复用 `EnexImportReport`（`file` / `notebook` 都填笔记本名，`total` 含没下载的重复条目），完成面板与文件导入是同一张。
 - **Token 的去向**：只经命令参数进 Rust（解析成 `DeveloperToken`——`Debug` 手写、不打印原文；错误文案里出现 Token 的地方换成 `***`）；前端把它放在不受控的输入框与几张面板的闭包里，不进组件状态、面板一换就没了。不落盘、不进日志（日志只记「几个笔记本、共几条、要下载几条 / 新导入几条、跳过几条」）。界面里不出现带协议头的地址（守卫第 3 条），Token 页面的地址只写主机与路径。
+
+## 31. 笔记本与标签（印象笔记式结构，2026-12-29，所有者要求）
+
+界面口径见 ui-design S26；验收记录 `docs/reports/notebooks-tags-2026-12-29.md`。背景：§29 / §30 导入把笔记本与标签压成了正文末尾的一行页脚（`*来自印象笔记 · 笔记本：X · 标签：a、b*`），所有者要求「结构跟印象笔记中一致——可以创建不同的笔记本，每个笔记本下面可以创建多份笔记，每份笔记可以设置标签，有标签管理」。两项取舍已确认：**存量已导入笔记自动迁移**（升级打开时从页脚还原真实结构并删掉页脚文字）；**删除笔记本时里面的笔记移入默认笔记本**（不丢笔记）。这是首版刻意平铺之后所有者批准的形态变更（AGENTS §6 的例外条款已同步）。
+
+### 31.1 数据模型与迁移（schema v3）
+
+- `SCHEMA_VERSION = "3"`。新表：`notebooks(id, name UNIQUE, created_at)`、`tags(id, name UNIQUE, created_at)`、`note_tags(note_id → notes ON DELETE CASCADE, tag_id → tags ON DELETE CASCADE, PK(note_id, tag_id))`；`notes` 加 `notebook_id TEXT REFERENCES notebooks(id)`（SQLite 不能给现存表加 NOT NULL 列，迁移事务里回填，代码路径保证必填）+ `notes_notebook` / `note_tags_by_tag` 索引。每条笔记**恰好属于一个**笔记本（无层级、不做笔记本组）；标签多对多、纯文本、无颜色。
+- 迁移臂 `Some("1") | Some("2")`：单事务里先（v1）补 `note_revisions`，再建三张表 → 建 / 取回默认笔记本并写 `meta.default_notebook_id` → 全部存量笔记回填默认笔记本 → **页脚迁移**（§31.2）→ 升版本号。未知版本照旧拒绝（测试里的「不支持版本」断言从 3 改成 4）。
+- **默认笔记本「笔记」**：id 记在 `meta.default_notebook_id`（meta 不进备份），缺失 / 悬空时回退最早的笔记本，一个都没有就重建「笔记」。可重命名、不可删除（删除返回 validation：「默认笔记本不能删除。可以把其他笔记本里的笔记移进来，或先重命名。」）。
+- core：`Notebook` / `Tag`（全文，备份用）、`NotebookSummary` / `TagSummary`（快照用，`notes` 是活笔记计数）；名字规则同一处 `limits::validate_structure_name`（去首尾空白、非空、最多 50 个标量，同名唯一由数据库约束）。`Note` / `NoteSummary` / `NoteListRow` 增 `notebook_id: String` 与 `tags: Vec<String>`（标签名，按名排序），`Workspace` 增 `notebooks` / `tags` 两个摘要列表（按名排序）——serde 用 `#[serde(default, skip_serializing_if = …)]` 复用 §19 的兼容技巧：旧备份 / 旧快照没有这些字段 → 缺省空 → 空时不序列化，**v1 / v2 备份与合约夹具的规范化字节不变**（夹具未重生成即通过）。
+
+### 31.2 页脚迁移（`chronote-storage/src/footers.rs`）
+
+v0.2.11 及之前两条导入入口写在正文末尾的页脚格式完全确定（`enex::compose_import_note` 生成）：`正文 + "\n\n---\n" + "*来自印象笔记( · 笔记本：X)?( · 标签：a、b)*" + ("\n原文链接：…")?`，其后可能还有截断标记「\n\n（正文过长，已截断）」。`parse_trailing_footer` **只锚定在正文末尾**且要求整段结构完全吻合——不吻合返回 `None`，绝不动用户手写的正文（重复段 / 未知段 / 缺 `---` 前缀都不认）；名字按导入时的 `escape_plain_text` 反转义（去掉 ASCII 标点前的反斜杠）。迁移（`migrate_note_footers`）逐条扫描：匹配就建 / 取回同名笔记本与标签、回填 `notebook_id`、写 `note_tags`，正文剥掉 `---` 与斜体行——**原文链接行与截断标记保留**（链接是内容来源不是结构，丢了找不回；空行接回成独立段落，渲染成单独的 `<p>`）。只有页脚的空正文清空。没有页脚的笔记不动。同一段代码服务两条路径：schema v2→v3 迁移与「恢复 v1 / v2 备份」（§31.4）。
+
+### 31.3 存储读写
+
+- **移动与打标签不动 `updated_at`**（是元数据不是内容，列表顺序保持稳定；测试守着）。
+- `notebooks.rs`：`ensure_default_notebook_tx`（meta → 最早 → 重建）、`ensure_by_name_tx`（导入与页脚迁移用，宽松规范化：trim、截 50、空名回落默认）、`notebook_create / notebook_rename`（同名冲突 → validation「已存在同名笔记本。」）、`notebook_delete`（里面的笔记**含回收站里的**全部 `UPDATE notes SET notebook_id = 默认`，然后删行；返回移入条数）。
+- `tags.rs`：`ensure_by_name_tx` / `ensure_exact_tx`、`tag_rename`（标签行只有一份名字，改一次全库生效）、`tag_delete`（`note_tags` 级联摘除，不动笔记）、`note_tags_set(note_id, names)`（整组替换：去重、不存在的就地创建；最终以传入顺序为准）。
+- `notes.rs`：`create_note` 进默认笔记本；`create_note_in`（指定笔记本，不存在 `NotFound`）；`note_move`（只改归属）；列表与 `find_note` 带 `notebook_id` / `tags`（标签一条 JOIN 批量取）。`links.rs` 的 `create_note_linked` 加可选 `notebook_id` 参数（None → 默认）。**摘标签不删标签行**：计数归 0 的标签保留（可在标签管理里显式删除，也方便再次贴上）。
+- `import.rs`（存储）：`NoteImport` 增 `notebook: String` + `tags: Vec<String>`，导入在同一事务里解析 / 创建笔记本与标签；去重键（标题 + 创建时间）**不变**。
+- `backup.rs`：`VERSION = 3`、`MIN_VERSION = 1`；`BackupData` / `BackupCounts` 增 `notebooks` / `tags` / `note_tags`（`default + skip_serializing_if`，旧文件校验和不变）；校验加形状（名字规则、时间戳）与引用检查（id / 名字唯一、`note_tags` 两端存在且不重复、笔记的非空 `notebook_id` 必须指向备份里的笔记本）；旧版本备份的数据里出现这些段 → 拒绝（照 note_revisions 的先例）。**恢复顺序** notebooks → tags → tasks → notes → note_tags → revisions → links，清表按外键反向；v1 / v2 的笔记缺归属 → 恢复时进重建的默认笔记本，`version < 3` 时在事务里跑页脚迁移。备份**包含**默认笔记本本身（整体替换后 id 不变、meta 里的默认指向仍然有效；meta 里记的 id 若不在备份里就落到最早笔记本）。
+
+### 31.4 应用壳
+
+- 两条导入入口不再写页脚：`ImportNote` 改为携带 `notebook` / `tags` 结构字段，网页剪藏的原文链接行保留在正文末尾（空行分段；印象笔记自己的内部链接 `evernote:///…` 不是网址，不写）。页脚相关断言全部改写（markdown crate 单测 / 集成测试 / 壳测试 / 两个走查脚本）。
+- 新命令 7 个（全部走 `run_snapshot_write`，不触碰 `updated_at`）：`notebook_create` / `notebook_rename` / `notebook_delete`（返回移入条数）/ `note_move` / `note_tags_set`（返回最终标签名）/ `tag_rename` / `tag_delete`；`note_create` 加可选 `notebookId`（缺省 / 为空 / 不存在 → 默认笔记本；「从任务新建并关联」同样带）。`tools.rs` 不加工具（34 个不变）：`get_note` / `list_notes` 的输出自然带上结构。
+
+### 31.5 界面（S26）
+
+- **笔记页三栏**：`notes-layout` 最左加笔记本 / 标签栏（`--notebooks-w: 190px`，列表头 chevron 可收起；窄窗 < 1100px 用 `matchMedia` 默认收起）：「全部笔记」（总数）→ 笔记本列表（名字 + 活笔记数，行尾 more 浮层：重命名 / 删除）→ 底部「新建笔记本」（就地输入，Enter 提交、Esc 取消，错误就地显示）→ 分隔的「标签」区（名字 + 计数，点按筛选）→ 底部「管理标签」。
+- **列表筛选纯客户端**（`ui/src/notes/noteFilter.ts`，`node --test` 直测 7 项）：笔记本 × 标签 ×（已有的）搜索结果取交集；顺序不动（排序口径只在后端）。列表头显示当前范围（`全部笔记` / `工作` / `#核心` / `工作 · #核心`）与范围内条数；选了范围时出现可清除的范围芯片。
+- **笔记面板**：标题下加结构条——笔记本芯片（点击开选择器浮层）+ 标签芯片组（× 摘除）+「标签」入口。选择器（`StructurePickerFloat`，笔记本 / 标签共用一种浮层）照关联选择器：搜索过滤 + 候选行带计数与「当前」标记 + 就地新建（搜索词即名字，Enter 有精确匹配选它、否则新建）。标签再点一次 = 摘除。
+- **标签管理 sheet**：全部标签（按名排序）+ 计数，每行就地重命名（Enter / Esc）与删除；改名全库生效（标签行只有一份名字）。sheet 体经 `getTags` 实时读快照（动作成功后本地重渲染跟上，不等下次整读）。
+- **本地快照补丁也要带计数**：`applyNoteSummary`（新建 / 回收站等单条更新）就地重算 `notebooks` / `tags` 的活笔记计数，侧栏不用等下次整读快照；`reuseNoteRows` 的行复用比较补上 `notebook_id` / `tags`（移动 / 打标签不改 `updated_at`，不比较的话筛选会读到旧行）。
+- **不动 `updated_at` 的连带**：列表顺序在移动 / 打标签后不变；范围筛选（含搜索结果）即时生效。
+
+### 31.6 已知边界与不做
+
+任务不参与标签；不做层级笔记本组、标签颜色、批量移动 / 多选打标签；助手不新增笔记本 / 标签管理工具（工具数 34 不变）；`.enex` 与 Token 导入的笔记本 / 标签直接进结构（去重键不变，再导一次只补没导过的）。导出的 Markdown 不带笔记本 / 标签（§26 的口径未动）。恢复 v1 / v2 备份的页脚迁移与 schema 升级共用同一段解析（§31.2），所以「恢复旧备份」也能把页脚还原成结构。

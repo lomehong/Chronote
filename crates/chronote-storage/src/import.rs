@@ -1,25 +1,31 @@
-//! 从印象笔记导入笔记（技术方案 §29）：批量写入 + 按「标题 + 创建时间」去重。
+//! 从印象笔记导入笔记（技术方案 §29 / §31）：批量写入 + 按「标题 + 创建时间」去重。
 //!
-//! 时间取导入来源的原始时间，由调用方先换成 `clock.stamp()` 的格式；整批在同一个
+//! 时间取导入来源的原始时间，由调用方先换成 `clock.stamp()` 的格式；笔记本与标签按名字就地创建
+//! （宽松规范化：去首尾空白、截到 50 个标量；空笔记本名回落到默认笔记本）。整批在同一个
 //! `BEGIN IMMEDIATE` 事务里写完，快照由应用壳在提交后重建。校验失败整批回滚、什么都不写。
 
 use std::collections::HashSet;
 
 use chronote_core::ids::new_id;
 use chronote_core::note::Note;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
 use crate::db::{in_tx, Db};
 use crate::error::StorageError;
+use crate::notebooks::ensure_by_name_tx;
 use crate::notes::insert_note_row;
+use crate::tags::ensure_by_name_tx as ensure_tag_by_name_tx;
 
-/// 一条待导入的笔记：标题与正文沿用产品规则的上限，时间是 UTC RFC 3339（毫秒、`Z` 结尾）。
+/// 一条待导入的笔记：标题与正文沿用产品规则的上限，时间是 UTC RFC 3339（毫秒、`Z` 结尾）；
+/// `notebook` 为空（或纯空白）时进默认笔记本，`tags` 里的空名字跳过。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteImport {
     pub title: String,
     pub body: String,
     pub created_at: String,
     pub updated_at: String,
+    pub notebook: String,
+    pub tags: Vec<String>,
 }
 
 /// 一次导入的结果：新建笔记的 id 与因为重复跳过的条数。
@@ -90,6 +96,7 @@ impl Db {
     /// 跳过。任何一条校验失败整批回滚。
     pub fn import_notes(&mut self, items: &[NoteImport]) -> Result<NotesImported, StorageError> {
         let outcome = in_tx(&mut self.conn, |tx| {
+            let now = crate::notebooks::now_stamp();
             let mut keys = existing_keys(tx)?;
             let mut ids = Vec::with_capacity(items.len());
             let mut skipped_duplicates = 0;
@@ -98,6 +105,7 @@ impl Db {
                     skipped_duplicates += 1;
                     continue;
                 }
+                let notebook_id = ensure_by_name_tx(tx, &item.notebook, &now)?;
                 let note = Note::with_stamps(
                     new_id(),
                     &item.title,
@@ -105,7 +113,27 @@ impl Db {
                     &item.created_at,
                     &item.updated_at,
                 )?;
+                let mut note = note;
+                note.notebook_id = notebook_id;
+                note.tags = {
+                    let mut tags = Vec::new();
+                    for raw in &item.tags {
+                        let name: String = raw.trim().chars().take(50).collect();
+                        if !name.is_empty() && !tags.contains(&name) {
+                            tags.push(name);
+                        }
+                    }
+                    tags
+                };
                 insert_note_row(tx, &note)?;
+                for tag in &note.tags {
+                    let tag_id = ensure_tag_by_name_tx(tx, tag, &now)?
+                        .ok_or_else(|| StorageError::Database(format!("标签名无效：{tag}")))?;
+                    tx.execute(
+                        "INSERT INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+                        params![note.id.as_str(), tag_id],
+                    )?;
+                }
                 ids.push(note.id);
             }
             Ok(NotesImported {

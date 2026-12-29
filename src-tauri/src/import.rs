@@ -280,6 +280,8 @@ fn prepare_note(
     prepared.items.push(NoteImport {
         title: imported.title,
         body: imported.body,
+        notebook: imported.notebook,
+        tags: imported.tags,
         created_at,
         updated_at,
     });
@@ -784,6 +786,8 @@ pub async fn notes_import_evernote(
             stubs.push(NoteImport {
                 title: meta.title.clone(),
                 body: String::new(),
+                notebook: nb.name.clone(),
+                tags: Vec::new(),
                 created_at: stamp_or(meta.created_ms, &fallback_now),
                 updated_at: stamp_or(meta.updated_ms.or(meta.created_ms), &fallback_now),
             });
@@ -917,6 +921,8 @@ mod tests {
         NoteImport {
             title: title.to_string(),
             body: String::new(),
+            notebook: String::new(),
+            tags: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -959,9 +965,10 @@ mod tests {
         assert_eq!(first.title, "周会记录：发布安排");
         assert_eq!(first.created_at, "2018-03-05T09:30:00.000Z");
         assert_eq!(first.updated_at, "2020-09-12T08:00:00.000Z");
-        assert!(first
-            .body
-            .ends_with("*来自印象笔记 · 笔记本：工作 · 标签：工作、会议*"));
+        // 笔记本 / 标签进结构字段，正文不再有页脚行（技术方案 §31）
+        assert_eq!(first.notebook, "工作");
+        assert_eq!(first.tags, ["工作", "会议"]);
+        assert!(!first.body.contains("来自印象笔记"));
         assert_eq!(prepared.attachments_skipped, 2);
         assert_eq!(prepared.truncated, 0);
         assert_eq!(prepared.plain_text_fallback, 0);
@@ -1128,9 +1135,10 @@ mod tests {
             "{}",
             item.body
         );
-        assert!(item
-            .body
-            .ends_with("*来自印象笔记 · 笔记本：我的笔记本 · 标签：工作*"));
+        // 笔记本 / 标签进结构字段，正文不再有页脚行（技术方案 §31）
+        assert_eq!(item.notebook, "我的笔记本");
+        assert_eq!(item.tags, ["工作"]);
+        assert!(!item.body.contains("来自印象笔记"));
         assert_eq!(prepared.attachments_skipped, 1);
     }
 

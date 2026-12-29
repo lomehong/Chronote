@@ -11,7 +11,7 @@ use crate::workspace::Workspace;
 /// 列表正文摘要的最大标量数（超出时截断并加省略号）。
 pub const NOTE_EXCERPT_MAX: usize = 40;
 
-/// 笔记列表行：摘要字段 + 正文摘录（不含完整正文）。
+/// 笔记列表行：摘要字段 + 正文摘录（不含完整正文）。`notebook_id` 与 `tags` 供前端按笔记本 / 标签筛选。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteListRow {
     pub id: String,
@@ -20,6 +20,10 @@ pub struct NoteListRow {
     pub updated_at: String,
     /// 正文摘录：空白折叠为单个空格并去首尾，最多 40 个标量，截断时末尾加省略号；空正文为空串
     pub excerpt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notebook_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// 笔记页默认列表（P-04）：未在回收站的笔记，按更新时间倒序。
@@ -88,6 +92,8 @@ impl NoteListRow {
             created_at: note.created_at.clone(),
             updated_at: note.updated_at.clone(),
             excerpt: excerpt.into(),
+            notebook_id: note.notebook_id.clone(),
+            tags: note.tags.clone(),
         }
     }
 }

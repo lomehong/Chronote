@@ -211,7 +211,8 @@ async function main() {
   app = await launch(DEBUG_EXE);
   cdp = await connectApp();
   console.log("seeded", JSON.stringify(await cdp.invoke("debug_seed_perf_data", { tasks: 10000, notes: 1000 })));
-  await cdp.invoke("updates_set_auto", { autoUpdate: false });
+  // 该命令已于 v0.2.8 删除（自动检查固定开启）；调用仅为兼容更旧的调试构建，失败无所谓。
+  await cdp.invoke("updates_set_auto", { autoUpdate: false }).catch(() => {});
   // 临时库里没有这条 meta 时快速捕获默认开，应用会真的注册全局热键；测量期间不需要它。
   await cdp.invoke("capture_settings_set", { enabled: false, hotkey: "Ctrl+Shift+Space" }).catch(() => {});
   kill(app.pid);

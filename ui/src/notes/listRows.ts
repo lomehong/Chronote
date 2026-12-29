@@ -9,7 +9,10 @@ function sameRow(a: NoteListRow, b: NoteListRow): boolean {
     a.title === b.title &&
     a.created_at === b.created_at &&
     a.updated_at === b.updated_at &&
-    a.excerpt === b.excerpt
+    a.excerpt === b.excerpt &&
+    // 归属与标签变了（移动 / 打标签不改动 updated_at）必须换新对象，否则范围筛选读到旧数据
+    (a.notebook_id ?? "") === (b.notebook_id ?? "") &&
+    JSON.stringify(a.tags ?? []) === JSON.stringify(b.tags ?? [])
   );
 }
 

@@ -1,4 +1,5 @@
 //! 笔记实体（产品文档 5.2）：Markdown 原文 + 标题；正文上限 100,000 标量。
+//! 每条笔记恰好属于一个笔记本（技术方案 §31），并可以带任意多个标签。
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,12 @@ pub struct Note {
     pub updated_at: String,
     /// 非空 = 已移入回收站
     pub deleted_at: Option<String>,
+    /// 所属笔记本；代码路径保证必填（serde 缺省是为旧备份文件兼容，见 §31）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notebook_id: String,
+    /// 标签名（已排序；serde 缺省同上）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// 笔记摘要（不含正文）：快照、列表、搜索结果用。
@@ -27,6 +34,10 @@ pub struct NoteSummary {
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notebook_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// 笔记的历史版本（保存前的标题与正文）。当前内容始终在 `notes` 表里，不在历史表里重复保存。
@@ -112,6 +123,8 @@ impl Note {
             created_at: created_at.to_string(),
             updated_at: updated_at.to_string(),
             deleted_at: None,
+            notebook_id: String::new(),
+            tags: Vec::new(),
         })
     }
 
@@ -141,6 +154,8 @@ impl Note {
             created_at: self.created_at.clone(),
             updated_at: self.updated_at.clone(),
             deleted_at: self.deleted_at.clone(),
+            notebook_id: self.notebook_id.clone(),
+            tags: self.tags.clone(),
         }
     }
 

@@ -76,7 +76,7 @@ fn create_note_linked_is_one_transaction() {
         t.db.create_task(&crate::tests::new_task_helper("来源任务"), NOW)
             .unwrap();
     let created =
-        t.db.create_note_linked(&task.id, "  新笔记 ", "# 正文", LATER)
+        t.db.create_note_linked(&task.id, "  新笔记 ", "# 正文", LATER, None)
             .unwrap();
     assert_eq!(created.note.title, "新笔记");
     assert_eq!(created.note.body, "# 正文");
@@ -100,11 +100,11 @@ fn create_note_linked_is_one_transaction() {
     let before_notes = t.db.list_notes().unwrap().len();
     let before_links = t.db.list_links().unwrap().len();
     let err =
-        t.db.create_note_linked(&task.id, &"题".repeat(201), "正文", LATER)
+        t.db.create_note_linked(&task.id, &"题".repeat(201), "正文", LATER, None)
             .unwrap_err();
     assert!(matches!(err, StorageError::Validation(_)));
     assert!(matches!(
-        t.db.create_note_linked("missing-task", "标题", "正文", LATER),
+        t.db.create_note_linked("missing-task", "标题", "正文", LATER, None),
         Err(StorageError::NotFound)
     ));
     assert_eq!(t.db.list_notes().unwrap().len(), before_notes);
@@ -113,7 +113,7 @@ fn create_note_linked_is_one_transaction() {
     // 回收站里的任务不能作为来源
     t.db.trash_task(&task.id, LATER).unwrap();
     assert!(matches!(
-        t.db.create_note_linked(&task.id, "标题", "正文", LATER),
+        t.db.create_note_linked(&task.id, "标题", "正文", LATER, None),
         Err(StorageError::NotFound)
     ));
     assert_eq!(t.db.list_notes().unwrap().len(), before_notes);
@@ -128,7 +128,7 @@ fn create_note_linked_rolls_back_when_link_insert_fails() {
             .unwrap();
     arm(FaultPoint::AfterNoteInsert);
     let err =
-        t.db.create_note_linked(&task.id, "会回滚的笔记", "正文", LATER)
+        t.db.create_note_linked(&task.id, "会回滚的笔记", "正文", LATER, None)
             .unwrap_err();
     assert!(matches!(err, StorageError::Database(_)), "得到 {err:?}");
     assert!(t.db.list_notes().unwrap().is_empty(), "笔记不应留下");
@@ -137,7 +137,7 @@ fn create_note_linked_rolls_back_when_link_insert_fails() {
 
     // 连接仍可用，随后正常创建成功
     let created =
-        t.db.create_note_linked(&task.id, "正常笔记", "正文", LATER)
+        t.db.create_note_linked(&task.id, "正常笔记", "正文", LATER, None)
             .unwrap();
     assert_eq!(t.db.list_notes().unwrap().len(), 1);
     assert_eq!(t.db.list_links().unwrap(), vec![created.link]);

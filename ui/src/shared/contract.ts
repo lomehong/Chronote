@@ -38,6 +38,10 @@ export interface TaskRow {
 export interface NoteSummary {
   id: string;
   title: string;
+  /** 所属笔记本 id；空（JSON 里缺省）= 默认笔记本的旧备份语义，界面按快照的 notebooks 解析 */
+  notebook_id?: string;
+  /** 标签名，按名字排序；空（JSON 里缺省）= 没有标签 */
+  tags?: string[];
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -49,9 +53,34 @@ export interface Note {
   title: string;
   /** Markdown 原文；最多 100,000 标量；原样保存 */
   body: string;
+  /** 所属笔记本 id；空（JSON 里缺省）= 默认笔记本的旧备份语义 */
+  notebook_id?: string;
+  /** 标签名，按名字排序；空（JSON 里缺省）= 没有标签 */
+  tags?: string[];
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+/** 笔记本全文（notebook_create 返回用） */
+export interface Notebook {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+/** 笔记本摘要（快照用）：notes 是其中未进回收站的笔记条数；按名字排序 */
+export interface NotebookSummary {
+  id: string;
+  name: string;
+  notes: number;
+}
+
+/** 标签摘要（快照用）：notes 是贴着它的未回收笔记条数；按名字排序 */
+export interface TagSummary {
+  id: string;
+  name: string;
+  notes: number;
 }
 
 /** 笔记的历史版本（某一时刻保存过的标题与正文；当前内容在 `Note` 里，不重复保存） */
@@ -80,6 +109,10 @@ export interface NoteRevisionSummary {
 export interface NoteListRow {
   id: string;
   title: string;
+  /** 所属笔记本 id；空（JSON 里缺省）= 默认笔记本的旧备份语义 */
+  notebook_id?: string;
+  /** 标签名，按名字排序；空（JSON 里缺省）= 没有标签 */
+  tags?: string[];
   created_at: string;
   updated_at: string;
   /** 正文摘录：空白折叠、最多 40 标量、截断加省略号；空正文为空串 */
@@ -119,11 +152,15 @@ export interface NoteLinksView {
   hidden_tasks: number;
 }
 
-/** 内存快照（全部任务全列、笔记摘要、全部关联，含回收站对象） */
+/** 内存快照（全部任务全列、笔记摘要、全部关联，含回收站对象；笔记本 / 标签含活笔记计数） */
 export interface Workspace {
   tasks: Task[];
   notes: NoteSummary[];
   links: Link[];
+  /** 笔记本（按名字排序；JSON 里为空时缺省） */
+  notebooks?: NotebookSummary[];
+  /** 标签（按名字排序；JSON 里为空时缺省） */
+  tags?: TagSummary[];
 }
 
 /** 今日投影（P-01，技术方案 4.2）：三组互斥，均排除回收站对象 */

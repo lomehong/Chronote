@@ -568,3 +568,52 @@ fn schema_entities_serialize_to_snake_case_contract() {
     let back: Task = serde_json::from_value(v).unwrap();
     assert_eq!(back, t);
 }
+
+#[test]
+fn notebook_and_tag_names_are_trimmed_bounded_and_required() {
+    use chronote_core::limits::{validate_structure_name, NOTEBOOK_NAME_MAX, TAG_NAME_MAX};
+    use chronote_core::notebook::validate_name as notebook_name;
+    use chronote_core::tag::validate_name as tag_name;
+
+    // 去首尾空白
+    assert_eq!(notebook_name("  工作  ").unwrap(), "工作");
+    assert_eq!(tag_name("\t重要\n").unwrap(), "重要");
+    // 空与纯空白：required
+    let err = notebook_name("   ").unwrap_err();
+    assert_eq!(
+        (err.field.as_str(), err.rule.as_str()),
+        ("name", "required")
+    );
+    assert!(tag_name("").unwrap_err().message.contains("不能为空"));
+    // 超长：too_long（50 标量上限，按标量计数）
+    let long = "字".repeat(51);
+    let err = notebook_name(&long).unwrap_err();
+    assert_eq!(err.rule, "too_long");
+    assert_eq!(err.limit, Some(NOTEBOOK_NAME_MAX));
+    let long_tag = "标".repeat(TAG_NAME_MAX + 1);
+    assert_eq!(tag_name(&long_tag).unwrap_err().rule, "too_long");
+    // 恰好 50 个标量通过；跨代理字符按标量计数
+    assert_eq!(
+        validate_structure_name("name", "笔记本名", &"字".repeat(50)).unwrap(),
+        "字".repeat(50)
+    );
+}
+
+#[test]
+fn note_serialization_keeps_structure_only_when_present() {
+    // 旧备份兼容（技术方案 §31）：没有笔记本与标签的 Note 序列化不含这两个字段
+    let plain = Note::new("n1", "标题", "正文", NOW).unwrap();
+    let v = serde_json::to_value(&plain).unwrap();
+    assert!(v.get("notebook_id").is_none(), "{v}");
+    assert!(v.get("tags").is_none(), "{v}");
+    let back: Note = serde_json::from_value(v).unwrap();
+    assert_eq!(back.notebook_id, "");
+    assert!(back.tags.is_empty());
+    // 有结构时照常序列化
+    let mut with = plain.clone();
+    with.notebook_id = "nb1".into();
+    with.tags = vec!["工作".into()];
+    let v = serde_json::to_value(&with).unwrap();
+    assert_eq!(v["notebook_id"], "nb1");
+    assert_eq!(v["tags"][0], "工作");
+}

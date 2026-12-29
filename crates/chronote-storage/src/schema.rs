@@ -1,14 +1,17 @@
-//! 表结构与迁移（技术方案 2.2）。`meta.schema_version` 记录版本；未知版本拒绝打开而不是猜测。
+//! 表结构与迁移（技术方案 2.2、§31）。`meta.schema_version` 记录版本；未知版本拒绝打开而不是猜测。
 //!
 //! 版本历史：
 //! - 1：任务、笔记、关联、meta；
 //! - 2：新增 `note_revisions`（笔记历史版本，随笔记级联删除）。旧库打开时在单个事务里自动升级。
+//! - 3：新增 `notebooks` / `tags` / `note_tags`（笔记本与标签，§31），`notes` 加 `notebook_id` 列；
+//!   迁移时把全部笔记回填进默认笔记本「笔记」，并把 v0.2.11 及之前导入时写在正文末尾的
+//!   「笔记本 / 标签」页脚还原成真实结构（[`crate::footers`]）。
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::error::StorageError;
 
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE tasks (
@@ -25,13 +28,20 @@ CREATE TABLE tasks (
   CHECK (planned_date IS NULL OR length(planned_date) = 10)
 );
 
-CREATE TABLE notes (
+CREATE TABLE notebooks (
   id         TEXT PRIMARY KEY,
-  title      TEXT NOT NULL DEFAULT '',
-  body       TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  deleted_at TEXT
+  name       TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE notes (
+  id          TEXT PRIMARY KEY,
+  title       TEXT NOT NULL DEFAULT '',
+  body        TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  deleted_at  TEXT,
+  notebook_id TEXT REFERENCES notebooks(id)
 );
 
 CREATE TABLE task_note_links (
@@ -41,20 +51,34 @@ CREATE TABLE task_note_links (
   PRIMARY KEY (task_id, note_id)
 );
 
+CREATE TABLE tags (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE note_tags (
+  note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  tag_id  TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (note_id, tag_id)
+);
+
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 
-CREATE INDEX tasks_planned   ON tasks(planned_date) WHERE deleted_at IS NULL;
-CREATE INDEX tasks_status    ON tasks(status, completed_at) WHERE deleted_at IS NULL;
-CREATE INDEX tasks_trash     ON tasks(deleted_at) WHERE deleted_at IS NOT NULL;
-CREATE INDEX notes_updated   ON notes(updated_at) WHERE deleted_at IS NULL;
-CREATE INDEX notes_trash     ON notes(deleted_at) WHERE deleted_at IS NOT NULL;
-CREATE INDEX links_by_task   ON task_note_links(task_id);
-CREATE INDEX links_by_note   ON task_note_links(note_id);
-CREATE INDEX tasks_snapshot  ON tasks(created_at, id);
-CREATE INDEX notes_snapshot  ON notes(created_at, id, title, updated_at, deleted_at);
+CREATE INDEX tasks_planned     ON tasks(planned_date) WHERE deleted_at IS NULL;
+CREATE INDEX tasks_status      ON tasks(status, completed_at) WHERE deleted_at IS NULL;
+CREATE INDEX tasks_trash       ON tasks(deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX notes_updated     ON notes(updated_at) WHERE deleted_at IS NULL;
+CREATE INDEX notes_trash       ON notes(deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX notes_notebook    ON notes(notebook_id);
+CREATE INDEX links_by_task     ON task_note_links(task_id);
+CREATE INDEX links_by_note     ON task_note_links(note_id);
+CREATE INDEX tasks_snapshot    ON tasks(created_at, id);
+CREATE INDEX notes_snapshot    ON notes(created_at, id, title, updated_at, deleted_at);
+CREATE INDEX note_tags_by_tag  ON note_tags(tag_id);
 "#;
 
 /// 版本 2 新增：笔记历史版本表（`ON DELETE CASCADE`：永久删除笔记时一并清掉历史）。
@@ -70,14 +94,41 @@ CREATE TABLE note_revisions (
 CREATE INDEX note_revisions_by_note ON note_revisions(note_id, created_at DESC, id DESC);
 "#;
 
+/// 版本 3 新增：笔记本与标签（§31）。`notes.notebook_id` 用 ALTER 加列（SQLite 无法给现存表
+/// 加 NOT NULL 列）；迁移事务里回填并把旧导入的页脚还原成真实结构。
+const NOTEBOOKS_TAGS_SQL: &str = r#"
+CREATE TABLE notebooks (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE tags (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE note_tags (
+  note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  tag_id  TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (note_id, tag_id)
+);
+
+ALTER TABLE notes ADD COLUMN notebook_id TEXT REFERENCES notebooks(id);
+
+CREATE INDEX notes_notebook   ON notes(notebook_id);
+CREATE INDEX note_tags_by_tag ON note_tags(tag_id);
+"#;
+
 /// 快照 / 列表查询用的覆盖索引（旧库升级时幂等补建，不改逻辑表结构）。
 const ENSURE_INDEXES_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS tasks_snapshot ON tasks(created_at, id);
 CREATE INDEX IF NOT EXISTS notes_snapshot ON notes(created_at, id, title, updated_at, deleted_at);
 "#;
 
-/// 建表或校验版本。全新库（没有 meta 表）在一个事务里建表并写入版本号；
-/// 版本 1 的旧库在单个事务里补建 `note_revisions` 后升到版本 2；其他版本返回错误且不改写任何内容。
+/// 建表或校验版本。全新库（没有 meta 表）在一个事务里建表并写入版本号；版本 2 的旧库在单个事务里
+/// 升到版本 3（新表 + 回填 + 页脚迁移）；其他版本返回错误且不改写任何内容。
 pub fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
     let has_meta: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
@@ -101,9 +152,26 @@ pub fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
             conn.execute_batch(ENSURE_INDEXES_SQL)?;
             Ok(())
         }
-        Some("1") => {
+        Some("1") | Some("2") => {
+            let from_v1 = current.as_deref() == Some("1");
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(NOTE_REVISIONS_SQL)?;
+            if from_v1 {
+                // 版本 1 → 2 的历史步骤：先补 note_revisions（再走下面的 2 → 3）
+                tx.execute_batch(NOTE_REVISIONS_SQL)?;
+            }
+            tx.execute_batch(NOTEBOOKS_TAGS_SQL)?;
+            let now = tx.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%S', 'now') || '.000Z'",
+                [],
+                |row| row.get::<_, String>(0),
+            )?;
+            let default_id = crate::notebooks::ensure_default_notebook_tx(&tx, &now)?;
+            // 全部存量笔记（含回收站）回填进默认笔记本，再把旧导入的页脚还原成真实结构
+            tx.execute(
+                "UPDATE notes SET notebook_id = ?1 WHERE notebook_id IS NULL",
+                [&default_id],
+            )?;
+            crate::footers::migrate_note_footers(&tx, &default_id, &now)?;
             tx.execute(
                 "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
                 [SCHEMA_VERSION],
@@ -124,6 +192,12 @@ pub fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA_SQL)?;
             tx.execute_batch(NOTE_REVISIONS_SQL)?;
+            let now = tx.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%S', 'now') || '.000Z'",
+                [],
+                |row| row.get::<_, String>(0),
+            )?;
+            let _ = crate::notebooks::ensure_default_notebook_tx(&tx, &now)?;
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
                 [SCHEMA_VERSION],

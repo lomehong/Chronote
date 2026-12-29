@@ -712,6 +712,8 @@ fn trash_view_lists_trashed_objects_newest_first() {
         created_at: C_1218_1000.to_string(),
         updated_at: C_1218_1000.to_string(),
         deleted_at: None,
+        notebook_id: String::new(),
+        tags: Vec::new(),
     };
     trash::trash_task(&mut t1, "2026-12-20T01:00:00.000Z");
     trash::trash_task(&mut t2, "2026-12-20T03:00:00.000Z");

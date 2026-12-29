@@ -9,12 +9,36 @@
   grid-template-columns: var(--notes-w) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
+/* 笔记本 / 标签栏（§31）：开着时多一列；窄窗默认收起（App 按 matchMedia 初始化） */
+.notes-layout.has-rail { grid-template-columns: var(--notebooks-w) var(--notes-w) minmax(0, 1fr); }
+.notes-layout { position: relative; }
+/* 拖拽手柄：压在侧栏右缘分隔线上（命中区 7px），悬停 / 拖动时显出蓝线 */
+.rail-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--notebooks-w, 190px) - 3px);
+  width: 7px;
+  cursor: col-resize;
+  z-index: 6;
+  touch-action: none;
+}
+.rail-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+}
+.rail-resize:hover::after, .rail-resize.is-dragging::after { background: var(--blue); width: 2px; }
 
 /* ---------- 列表栏 ---------- */
 .notes-list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--sep); }
 .notes-list-head { flex: none; padding: var(--sp-4) 14px 10px; display: flex; flex-direction: column; gap: 10px; }
 .notes-list-head .row1 { display: flex; align-items: center; gap: var(--sp-2); }
-.notes-list-head .page-title { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; letter-spacing: -.02em; }
+.notes-list-head .page-title { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; letter-spacing: -.02em; flex: none; white-space: nowrap; }
 .notes-list-head .search { width: 100%; }
 .notes-list {
   flex: 1;
@@ -216,3 +240,156 @@
 @media (hover: hover) and (pointer: fine) {
   .note-history-item:hover:not(.is-selected) { background: color-mix(in srgb, var(--label) 8%, transparent); }
 }
+
+/* ---------- 笔记本 / 标签栏（§31）---------- */
+.notebook-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-4) var(--sp-2) var(--sp-3);
+  border-right: 1px solid var(--sep);
+  gap: 2px;
+}
+.rail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: var(--fs-control);
+  color: var(--label-1);
+  text-align: left;
+  cursor: pointer;
+}
+.rail-row .count { margin-left: auto; color: var(--label-2); font-size: var(--fs-tag); }
+.rail-row.is-active { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); font-weight: 500; }
+.rail-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rail-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-more { flex: none; opacity: 0; }
+.rail-row:hover .rail-more, .rail-row:focus-within .rail-more { opacity: 1; }
+.rail-add { color: var(--label-2); }
+.rail-add:hover { color: var(--blue); background: color-mix(in srgb, var(--blue) 8%, transparent); }
+.rail-row.is-renaming { padding: 2px 4px; }
+.rail-input {
+  width: 100%;
+  border: 1px solid var(--blue);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--label-1);
+  font: inherit;
+  font-size: var(--fs-control);
+  padding: 4px 8px;
+  outline: none;
+}
+.rail-error { margin: 4px 8px 0; font-size: var(--fs-tag); color: var(--red); }
+.rail-sep { height: 1px; background: var(--sep); margin: var(--sp-2) var(--sp-1); }
+.rail-section { display: flex; flex-direction: column; gap: 2px; }
+.rail-heading { padding: 2px 8px 4px; font-size: var(--fs-tag); color: var(--label-2); }
+.rail-empty { padding: 2px 8px; font-size: var(--fs-tag); color: var(--label-2); }
+.rail-manage { margin-top: auto; color: var(--label-2); }
+.rail-manage:hover { color: var(--label-1); background: color-mix(in srgb, var(--label) 8%, transparent); }
+
+/* 范围芯片（选中笔记本 / 标签时出现在标题行下，独立一行占满整宽，点 × 清掉） */
+.scope-row { display: flex; min-width: 0; }
+.scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  color: var(--blue);
+  font-size: var(--fs-tag);
+  padding: 3px 10px;
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.scope-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- 笔记面板的归属与标签芯片条（§31）---------- */
+.note-structure {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 140px 6px 32px;
+}
+.nb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--sep);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--blue);
+  font-size: var(--fs-tag);
+  padding: 3px 10px;
+  cursor: pointer;
+  max-width: 220px;
+}
+.nb-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-chip:hover { background: color-mix(in srgb, var(--blue) 16%, transparent); }
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--sep);
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--label-1);
+  font-size: var(--fs-tag);
+  padding: 3px 4px 3px 10px;
+}
+.tag-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.tag-chip .ibtn { width: 18px; height: 18px; }
+
+/* ---------- 标签管理面板 ---------- */
+.tag-manager { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; }
+.tag-manager-error { margin: 0; font-size: var(--fs-control); color: var(--red); }
+.tag-manager-empty { margin: 0; font-size: var(--fs-control); color: var(--label-2); }
+.tag-manager-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.tag-manager-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-radius: 8px;
+  padding: 4px 6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tag-manager-row:hover:not(.is-editing) { background: color-mix(in srgb, var(--label) 6%, transparent); }
+}
+.tag-manager-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-manager-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--blue);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--label-1);
+  font: inherit;
+  font-size: var(--fs-control);
+  padding: 4px 8px;
+  outline: none;
+}
+.tag-manager-foot { display: flex; justify-content: flex-start; padding-top: var(--sp-1); }
+.btn--plain.is-danger { color: var(--red); }

@@ -16,6 +16,7 @@ import type {
   LinkOutcome,
   NewTask,
   Note,
+  Notebook,
   NoteExported,
   NoteLinksView,
   NotePreview,
@@ -137,9 +138,52 @@ export function noteSearch(query: string): Promise<NoteSearchHit[]> {
   return invoke<NoteSearchHit[]>("note_search", { query });
 }
 
-/** 新建笔记（空标题 / 空正文合法）；带 linkTaskId 时为“从任务新建笔记并关联”（单事务，7.2）。 */
-export function noteCreate(title: string, body: string, linkTaskId: string | null = null): Promise<Note> {
-  return invoke<Note>("note_create", { title, body, linkTaskId });
+/** 新建笔记（空标题 / 空正文合法）；带 linkTaskId 时为“从任务新建笔记并关联”（单事务，7.2）。
+ * `notebookId` 是目标笔记本（§31）：缺省 / 为空时进默认笔记本。 */
+export function noteCreate(
+  title: string,
+  body: string,
+  linkTaskId: string | null = null,
+  notebookId: string | null = null,
+): Promise<Note> {
+  return invoke<Note>("note_create", { title, body, linkTaskId, notebookId });
+}
+
+// ---------- 笔记本与标签（§31）：移动与改名不动 updated_at ----------
+
+/** 新建笔记本；同名（去首尾空白后）返回 validation 错误。 */
+export function notebookCreate(name: string): Promise<Notebook> {
+  return invoke<Notebook>("notebook_create", { name });
+}
+
+/** 重命名笔记本；同名冲突返回 validation 错误。 */
+export function notebookRename(id: string, name: string): Promise<void> {
+  return invoke<void>("notebook_rename", { id, name });
+}
+
+/** 删除笔记本：里面的笔记（含回收站里的）全部移入默认笔记本；返回移入的条数。 */
+export function notebookDelete(id: string): Promise<number> {
+  return invoke<number>("notebook_delete", { id });
+}
+
+/** 把笔记移到另一个笔记本（不动 updated_at）。 */
+export function noteMove(noteId: string, notebookId: string): Promise<NoteSummary> {
+  return invoke<NoteSummary>("note_move", { noteId, notebookId });
+}
+
+/** 整组替换一篇笔记的标签（不存在的就地创建）；返回最终标签名。 */
+export function noteTagsSet(noteId: string, tags: string[]): Promise<string[]> {
+  return invoke<string[]>("note_tags_set", { noteId, tags });
+}
+
+/** 重命名标签：所有贴着它的笔记跟着变。 */
+export function tagRename(id: string, name: string): Promise<void> {
+  return invoke<void>("tag_rename", { id, name });
+}
+
+/** 删除标签：把它从所有笔记上摘除，不动笔记本身。 */
+export function tagDelete(id: string): Promise<void> {
+  return invoke<void>("tag_delete", { id });
 }
 
 /** 任务详情的「关联笔记」区：可见关联笔记 + 回收站隐藏计数（口径在 core）。 */

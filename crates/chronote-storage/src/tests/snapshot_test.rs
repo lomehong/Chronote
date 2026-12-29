@@ -1,7 +1,5 @@
 //! 建表 / PRAGMA / 快照装载（存储集成）。
 
-use chronote_core::workspace::Workspace;
-
 use super::{TempDir, TestDb, LATER, NOW};
 use crate::tests::new_task_helper;
 use crate::{Db, StorageError, SCHEMA_VERSION};
@@ -40,9 +38,17 @@ fn file_db_uses_wal_full_sync_foreign_keys_and_exclusive_locking() {
 }
 
 #[test]
-fn empty_db_loads_empty_workspace() {
+fn empty_db_loads_only_the_default_notebook() {
     let t = TestDb::new();
-    assert_eq!(t.db.load_workspace().unwrap(), Workspace::default());
+    let ws = t.db.load_workspace().unwrap();
+    assert!(ws.tasks.is_empty());
+    assert!(ws.notes.is_empty());
+    assert!(ws.links.is_empty());
+    assert!(ws.tags.is_empty());
+    // 空库也有一个默认笔记本「笔记」，计数为 0
+    assert_eq!(ws.notebooks.len(), 1);
+    assert_eq!(ws.notebooks[0].name, "笔记");
+    assert_eq!(ws.notebooks[0].notes, 0);
 }
 
 #[test]
@@ -118,7 +124,7 @@ fn reopening_existing_db_keeps_data_and_refuses_unknown_version() {
     // 重新打开：数据还在，版本不变、没有被重置
     {
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap().as_deref(), Some("2"));
+        assert_eq!(db.schema_version().unwrap().as_deref(), Some("3"));
         assert_eq!(db.list_tasks().unwrap().len(), 1);
         assert_eq!(db.list_notes().unwrap().len(), 1);
         assert_eq!(

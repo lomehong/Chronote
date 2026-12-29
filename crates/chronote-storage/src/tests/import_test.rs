@@ -9,6 +9,8 @@ fn item(title: &str, created: &str, updated: &str) -> NoteImport {
         body: format!("正文：{title}"),
         created_at: created.to_string(),
         updated_at: updated.to_string(),
+        notebook: "工作".to_string(),
+        tags: Vec::new(),
     }
 }
 

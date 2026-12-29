@@ -213,7 +213,7 @@ INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at)
     }
 
     let mut db = Db::open(&path).expect("旧库打开并自动升级");
-    assert_eq!(db.schema_version().unwrap().as_deref(), Some("2"));
+    assert_eq!(db.schema_version().unwrap().as_deref(), Some("3"));
     let old = db.get_note("old-note").unwrap().expect("旧笔记仍在");
     assert_eq!(old.title, "旧笔记");
     assert_eq!(old.body, "版本 1 里的正文");
@@ -237,7 +237,7 @@ INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at)
     {
         let conn = Connection::open(&path).unwrap();
         conn.execute(
-            "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
+            "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
             [],
         )
         .unwrap();
@@ -246,7 +246,7 @@ INSERT INTO notes (id, title, body, created_at, updated_at, deleted_at)
         Ok(_) => panic!("未知版本应拒绝打开"),
         Err(err) => err,
     };
-    assert!(err.to_string().contains("不支持的数据库版本：3"), "{err}");
+    assert!(err.to_string().contains("不支持的数据库版本：4"), "{err}");
 }
 
 #[test]

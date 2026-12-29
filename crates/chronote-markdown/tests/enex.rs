@@ -41,6 +41,9 @@ fn parses_a_realistic_notebook_file() {
         Some("2020-09-12T08:00:00.000Z")
     );
     assert_eq!(first.attachments, 2);
+    // 笔记本 / 标签进结构字段，不再写进正文（技术方案 §31）
+    assert_eq!(first.notebook, "工作");
+    assert_eq!(first.tags, ["工作", "会议"]);
     assert_eq!(
         first.body,
         [
@@ -52,7 +55,6 @@ fn parses_a_realistic_notebook_file() {
             "（图片未导入：白板.png）",
             "（附件未导入：需求说明.pdf）",
             "| 项目 | 负责人 |\n| --- | --- |\n| 发布 | 小王 |",
-            "---\n*来自印象笔记 · 笔记本：工作 · 标签：工作、会议*",
         ]
         .join("\n\n")
     );
@@ -60,6 +62,8 @@ fn parses_a_realistic_notebook_file() {
     let second = build_import_note(&export.notes[1], "工作", product_limits()).expect("enml");
     assert_eq!(second.title, "网页剪藏：一篇关于 Rust 的文章");
     assert_eq!(second.attachments, 0);
+    assert_eq!(second.notebook, "工作");
+    // 网页剪藏的原文链接是内容来源不是结构：保留在正文末尾
     assert_eq!(
         second.body,
         [
@@ -69,17 +73,15 @@ fn parses_a_realistic_notebook_file() {
             "> 引用一句：\\*不是斜体\\*",
             "第一行\\\n第二行",
             "（加密内容未导入）",
-            "---\n*来自印象笔记 · 笔记本：工作*\n原文链接：[https://example.com/rust-article?a=1&b=2](https://example.com/rust-article?a=1&b=2)",
+            "原文链接：[https://example.com/rust-article?a=1&b=2](https://example.com/rust-article?a=1&b=2)",
         ]
         .join("\n\n")
     );
 
     let third = build_import_note(&export.notes[2], "工作", product_limits()).expect("enml");
     assert_eq!(third.title, "");
-    assert_eq!(
-        third.body,
-        "只有一句话。\n\n---\n*来自印象笔记 · 笔记本：工作*"
-    );
+    assert_eq!(third.body, "只有一句话。");
+    assert_eq!(third.notebook, "工作");
     assert_eq!(third.created_at, third.updated_at);
     assert_eq!(
         third.created_at.as_deref(),
@@ -112,7 +114,6 @@ fn converted_bodies_render_without_degradation() {
         "（图片未导入：白板.png）",
         "<table>",
         "<th scope=\"col\">项目</th>",
-        "<em>来自印象笔记 · 笔记本：工作 · 标签：工作、会议</em>",
     ] {
         assert!(html.contains(fragment), "缺 {fragment:?}：\n{html}");
     }
@@ -170,7 +171,11 @@ fn plain_text_fallback_escapes_markup() {
         product_limits(),
     );
     assert_eq!(note.attachments, 2);
+    assert_eq!(note.notebook, "工作");
+    assert_eq!(note.tags, ["工作", "会议"]);
+    // 退成纯文字的正文同样没有页脚行
     assert!(note
         .body
-        .ends_with("*来自印象笔记 · 笔记本：工作 · 标签：工作、会议*"));
+        .starts_with("\\<div>甲 \\&amp; 乙\\</div>\n\\*丙\\*"));
+    assert!(!note.body.contains("来自印象笔记"));
 }
