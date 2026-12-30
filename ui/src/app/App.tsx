@@ -61,7 +61,10 @@ const EMPTY_TAGS: TagSummary[] = [];
 const EMPTY_TAG_NAMES: string[] = [];
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
 import { NoteHistoryBody, type NoteHistorySelection } from "../notes/NoteHistory.tsx";
+import type { NoteLinkRef } from "../shared/noteLinks.ts";
+import type { NoteTitleCandidate } from "../agent/noteRefLinks.ts";
 import { TagManagerBody } from "../notes/TagManager.tsx";
+import { locateInPreview, type PreviewLocate } from "../notes/locateInPreview.ts";
 import {
   filterNotes,
   noteInScope,
@@ -1087,6 +1090,81 @@ export function App() {
   const toggleNotesRail = (): void => setRailOpen((v) => !v);
   const selectNotebookScope = (id: string | null): void => setActiveNotebookId(id);
   const selectTagScope = (id: string | null): void => setActiveTagId(id);
+
+  // ---------- 回答里的笔记链接（技术方案 §32）----------
+  /** 标题兜底用的活笔记清单（传给 AgentPage → AgentMarkdown）。 */
+  const liveNoteTitles = useMemo<NoteTitleCandidate[]>(
+    () =>
+      (snapshot?.notes ?? [])
+        .filter((n) => n.deleted_at === null)
+        .map((n) => ({ id: n.id, name: n.title })),
+    [snapshot],
+  );
+
+  /** 预览渲染就绪后定位（轮询 noteRef 的会话状态；预览是异步渲染的）。 */
+  const locateWhenPreviewReady = (locate: PreviewLocate, attempt = 0): void => {
+    const session = noteRef.current;
+    const rendered =
+      session.loaded &&
+      session.mode === "preview" &&
+      !session.previewPending &&
+      session.previewFor === session.body;
+    if (!rendered) {
+      if (attempt < 20) {
+        window.setTimeout(() => locateWhenPreviewReady(locate, attempt + 1), 250);
+        return;
+      }
+      setNotice({ kind: "error", title: "预览还没准备好", body: "没能定位到引用的章节或文字，请在笔记里查看。" });
+      return;
+    }
+    if (locateInPreview(locate) === "miss") {
+      const what = locate.heading !== undefined ? `章节「${locate.heading}」` : "引用的那句原文";
+      setNotice({ kind: "error", title: `没找到${what}`, body: "笔记里没有这段内容（可能已改动）。" });
+    }
+  };
+
+  /** 回答里的 chronote-note:// 链接：跳到对应笔记（含章节 / 文字定位）。
+   * 返回失败文案（非 null）时由调用方在当前页显示——此时还在助手页，App 的通知条看不见；
+   * 定位失败的提示发生在已切到笔记页之后，仍走 setNotice。 */
+  const openNoteLink = (ref: NoteLinkRef): string | null => {
+    const note = snapshotRef.current?.notes.find((n) => n.id === ref.id);
+    if (!note) {
+      return "引用的笔记不存在或已删除——回答里链接的这篇笔记已经不在时简里了。";
+    }
+    if (note.deleted_at !== null) {
+      return `「${note.title}」在回收站里。先把这篇笔记从回收站恢复，再从回答里的链接打开。`;
+    }
+    withNoteGuard(() => {
+      // 挪开挡路的筛选：范围里看不到这篇才清范围；有搜索词才清搜索
+      if (!noteInScope(note, notesScope)) {
+        setActiveNotebookId(null);
+        setActiveTagId(null);
+      }
+      if (notesQueryRef.current.trim() !== "") {
+        notesQueryRef.current = "";
+        setNotesQuery("");
+        setNoteHits(null);
+      }
+      applySwitch("notes");
+      clearNoteOrigin();
+      const locate: PreviewLocate | null =
+        ref.heading !== undefined
+          ? { heading: ref.heading }
+          : ref.text !== undefined
+            ? { text: ref.text }
+            : null;
+      if (noteRef.current.id === ref.id) {
+        // 这篇已开着：确保在预览模式再定位
+        if (noteRef.current.mode !== "preview") changeNoteMode("preview");
+        if (locate) locateWhenPreviewReady(locate);
+      } else {
+        void loadNote(ref.id, null).then(() => {
+          if (locate) locateWhenPreviewReady(locate);
+        });
+      }
+    });
+    return null;
+  };
 
   /** 结构选择器的候选：快照里的笔记本 / 标签按搜索词过滤；picked = 已落在当前笔记上。 */
   const buildStructureRows = (pick: "notebook" | "tag", noteId: string, query: string): StructureCandidate[] => {
@@ -3472,6 +3550,8 @@ export function App() {
             onClose: (restore) => closeFloat(restore),
           })
         }
+        onOpenNoteLink={openNoteLink}
+        noteTitles={liveNoteTitles}
       />
     );
   } else {

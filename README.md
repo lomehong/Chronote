@@ -29,6 +29,7 @@
 - **从印象笔记导入**：设置 → 数据管理里选印象笔记 / Evernote 导出的 `.enex` 文件（每个笔记本一个，可多选）导入笔记，或用印象笔记的开发者 Token 直接从账号导入（只读、不保存 Token）；保留原来的创建与更新时间，笔记本与标签直接归入时简的笔记本 / 标签结构（网页剪藏的原文链接保留在正文末尾），图片与附件不导入（正文里留一行说明）；从 v0.2.11 及之前导入的旧笔记在升级后第一次打开时自动把正文末尾的「来自印象笔记 · …」页脚还原成真实的笔记本与标签（原文链接保留）；之前导入过的（标题 + 创建时间相同）自动跳过；文件有问题时整次失败、不动现有笔记。印象笔记 2022 年起导出的 `.notes` 是加密的，时简读不了，导入时会明确提示。
 - **备份与恢复**：完整备份为版本化 JSON + 规范化 SHA-256 校验和（当前格式版本 3，包含任务、笔记、笔记本与标签、笔记标签关系、笔记历史版本、关联与回收站；仍可读取版本 1 / 2 旧备份——恢复旧备份同样会把正文末尾的旧导入页脚还原成真实结构）；恢复前六步检查（格式 / 版本 / 校验和 / 字段 / 关联完整性 / 数量）；恢复前自动生成恢复前备份，单事务整体替换、不合并；跨窗口保存协调（备份 / 恢复前先完成主窗口未保存编辑）；数据无法打开时不删除原文件，改名保留并进入恢复向导（从备份恢复 / 退出）。
 - **每日本地快照**：每天自动在数据目录里留一份完整备份，只保留最近 7 份，不需要记得去点（设置 → 数据管理 可关；「立即创建快照」随时可点）。快照是普通的备份文件，可以直接用「从备份恢复…」恢复。
+- **回答里的笔记链接（v0.4.0）**：助手提到或创建的笔记在回答里是可点击的链接——点击跳到对应笔记；引用精确到章节或某句原文时（`#h=章节标题` / `#t=一句原文`），打开后自动滚动定位并高亮；回答里的《精确标题》也会自动识别成链接；引用不存在时明确提示、不假装跳转。
 - **Agent 结合（可选，默认关闭；模型配置后助手可使用可关闭的联网与浏览器工具）**：
   - **内置 AI 助手**：侧栏「助手」页；支持 OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种提供方，可配置 Base URL、模型与 API Key（只存本机数据库、只回显尾号、不进备份），常用国产模型有预设可一键填端点；模型循环由独立的 **rig-harness 0.47.2** headless 助手进程（`chronote-agent.exe`）承担，支持流式文字回复、工具活动提示、会话日志恢复（rig-memory `DirStore`）与上下文压缩；界面展示经 `agent-stream` / `agent-activity` 事件实时更新：发送即显示用户消息，助手文字分段流式出现并按受限 Markdown 渲染，一回合里的工具调用收成一条**过程线**（回合进行中报告进度，结束后收成人话摘要，点开看每一步与明细），整轮结束后换成正式消息；回合可停止、可重新生成，支持多会话与对话导出；接口 / 网络错误先给一句能照着做的说明并附原文，不伪造成功。
   - **本地 MCP 接入**：默认关闭；开启后只监听 `127.0.0.1:<port>`，Bearer Token 认证，无状态 Streamable HTTP JSON-RPC（initialize / ping / tools/list / tools/call）；提供 `chronote --mcp-bridge` stdio 桥与可复制的客户端配置；可改端口、重置 Token、停用并立即关闭端口，重启自动恢复上次启用状态。
@@ -107,8 +108,8 @@ npm --prefix ui run check      # tsc --noEmit + eslint + node --test
 npm --prefix ui run build
 ```
 
-- Rust 工作区测试：**283 通过 / 3 忽略**（src-tauri 85 项、chronote-agent 21 项、chronote-core 59 项、chronote-markdown 46 项、chronote-storage 72 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`、`perf_probe_notes_history_backup`、`perf_probe_note_search_scaling` 与 `chronote-markdown` 的 `perf_probe_render_reported_overhead`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
-- 前端单测：**130 项**（`node --test`；含合约镜像、格式化、快速录入日期、分组、键位、笔记、笔记范围筛选、更新状态、搜索调度、助手实时对话、过程线与工具呈现、菜单与托盘载荷、列表行、回顾、图标、品牌、双向关联、备份、主题、设置窗口、命令面板、印象笔记导入文案等）。
+- Rust 工作区测试：**284 通过 / 3 忽略**（src-tauri 85 项、chronote-agent 21 项、chronote-core 59 项、chronote-markdown 47 项、chronote-storage 72 项；忽略项为 `chronote-storage` 的 release 手动性能探针 `perf_probe_snapshot_and_write`、`perf_probe_notes_history_backup`、`perf_probe_note_search_scaling` 与 `chronote-markdown` 的 `perf_probe_render_reported_overhead`，`cargo test --release -p chronote-storage --jobs 2 perf_probe -- --ignored --nocapture`）。
+- 前端单测：**136 项**（`node --test`；含合约镜像、格式化、快速录入日期、分组、键位、笔记、笔记范围筛选、更新状态、搜索调度、助手实时对话、过程线与工具呈现、菜单与托盘载荷、列表行、回顾、图标、品牌、双向关联、备份、主题、设置窗口、命令面板、印象笔记导入文案等）。
 - 结构守卫：禁止 `unsafe`、纯逻辑 crate 不依赖 Tauri、前端零网络、能力逐项授权、依赖版本只在根 `Cargo.toml` 声明、字体分片与许可证齐全、外联跟随系统代理 / 回环 `no_proxy()`、界面调用的 IPC 命令与应用壳注册的命令逐个对齐。
 - 真机走查（WebView2 调试端口 + CDP）覆盖全部验收场景，记录与截图见 [`docs/reports/`](docs/reports/)。S12 / S13 真机 E2E：历史版本 Mock 走查 51 / 51、真实必应搜索 + 公网网页读取 4 / 4、可见窗口浏览器模式 5 / 5（见 `docs/reports/S12-note-revisions.md`、`docs/reports/S13-web-browser.md`）。性能实测（release，10,000 任务 / 1,000 篇平均 5,000 字符笔记）全部预算内，详见 [`docs/reports/S8-polish-acceptance.md`](docs/reports/S8-polish-acceptance.md)。系统托盘真机走查 29 / 29（见 `docs/reports/system-tray-2026-12-22.md`）。清账与稳 / 地基：在线升级退出收尾 20 / 20、遗留实例清扫 14 / 14、界面 14 / 14 + 48 / 48（见 `docs/reports/cleanup-foundation-2026-12-24.md`）。
 

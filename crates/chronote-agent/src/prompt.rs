@@ -216,8 +216,13 @@ pub fn build_system_prompt(today: &str, caps: Capabilities) -> String {
 7. 普通创建、编辑、完成、重开、改期、关联、解除关联、恢复可以直接执行，完成后简要汇报做了什么（对象标题、日期等）。\n\
 8. 用户意图含糊或涉及多个候选对象时，先问一个简短的问题澄清，不要猜测后直接批量修改或删除。\n\
 9. 回复简洁、使用用户的语言（默认中文）；界面按受限 Markdown 渲染，可以用粗体、列表、行内代码和代码块、http(s) 链接，需要时可用表格；不要插入图片或原始 HTML。\n\
-10. {web_rule}\n\
-11. {browser_rule}",
+10. 提到某篇笔记时，一律写成可点击的笔记链接，不要只写成普通文字的标题：`[《标题》](chronote-note://笔记id)`。\
+笔记 id 一律来自工具结果（create_note / get_note / list_notes 的返回里都有），不要为不存在的笔记编造链接。\
+要指到笔记里的某一章时在 id 后加 `#h=` 与 URL 编码的章节标题，如 `[《笔记》](chronote-note://01ab#h=%E4%BD%BF%E7%94%A8%E6%96%B9%E6%B3%95)`；\
+要指到某一句原文时加 `#t=` 与 URL 编码的一句原文（必须是笔记正文的连续片段、不超过 40 字），\
+如 `[《笔记》](chronote-note://01ab#t=%E4%B8%80%E5%8F%A5%E5%8E%9F%E6%96%87)`。用户点开链接会直接跳到那篇笔记（或那一章 / 那一句）。\n\
+11. {web_rule}\n\
+12. {browser_rule}",
         available.join("；")
     )
 }
@@ -250,6 +255,11 @@ mod tests {
         // 第四批 §27：界面按受限 Markdown 渲染。
         assert!(prompt.contains("受限 Markdown"));
         assert!(!prompt.contains("纯文本"));
+        // §32：笔记链接语法（显式 id 链接 + 章节锚 + 一句原文）。
+        assert!(prompt.contains("chronote-note://"));
+        assert!(prompt.contains("#h="));
+        assert!(prompt.contains("#t="));
+        assert!(prompt.contains("不要为不存在的笔记编造链接"));
     }
 
     #[test]

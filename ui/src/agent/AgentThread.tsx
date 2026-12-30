@@ -7,6 +7,8 @@ import { fmtStamp } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
 import { AgentMarkdown } from "./AgentMarkdown.tsx";
 import type { LiveEntry } from "./liveTranscript.ts";
+import type { NoteLinkRef } from "../shared/noteLinks.ts";
+import type { NoteTitleCandidate } from "./noteRefLinks.ts";
 import { Trail } from "./Trail.tsx";
 import { buildThread, regenerateAnchor, type ThreadBlock } from "./threadModel.ts";
 
@@ -22,6 +24,10 @@ interface Props {
   empty: ReactNode;
   onRegenerate: () => void;
   onOpenLink: (href: string) => void;
+  /** 笔记链接（技术方案 §32）：跳到对应笔记（含章节 / 文字定位） */
+  onOpenNoteLink: (ref: NoteLinkRef) => void;
+  /** 标题兜底用的活笔记清单 */
+  noteTitles: readonly NoteTitleCandidate[];
 }
 
 export function AgentThread({
@@ -34,6 +40,8 @@ export function AgentThread({
   empty,
   onRegenerate,
   onOpenLink,
+  onOpenNoteLink,
+  noteTitles,
 }: Props) {
   const blocks = useMemo(() => buildThread(messages, live, toolDetails), [messages, live, toolDetails]);
   // 「重新生成」只挂在最后一条回答（或错误）上：后端重跑的就是最后一轮。
@@ -81,6 +89,9 @@ export function AgentThread({
             last={index === anchor}
             showRegenerate={index === anchor && !busy}
             onRegenerate={onRegenerate}
+            onOpenLink={onOpenLink}
+            onOpenNoteLink={onOpenNoteLink}
+            noteTitles={noteTitles}
           />
         );
       })}
@@ -106,11 +117,17 @@ function AssistantMessage({
   last,
   showRegenerate,
   onRegenerate,
+  onOpenLink,
+  onOpenNoteLink,
+  noteTitles,
 }: {
   block: Extract<ThreadBlock, { kind: "assistant" }>;
   last: boolean;
   showRegenerate: boolean;
   onRegenerate: () => void;
+  onOpenLink: (href: string) => void;
+  onOpenNoteLink: (ref: NoteLinkRef) => void;
+  noteTitles: readonly NoteTitleCandidate[];
 }) {
   const live = block.live;
   return (
@@ -119,7 +136,12 @@ function AssistantMessage({
       data-role={live ? "assistant-stream" : "assistant"}
       aria-live={live ? "polite" : undefined}
     >
-      <AgentMarkdown text={block.text} />
+      <AgentMarkdown
+        text={block.text}
+        noteTitles={noteTitles}
+        onOpenNoteLink={onOpenNoteLink}
+        onOpenExternalLink={onOpenLink}
+      />
       {live ? null : (
         <Actions time={fmtStamp(block.createdAt ?? "")}>
           <CopyAction text={block.text} />

@@ -3,7 +3,9 @@
 //! 单一安全边界：只输出白名单里的元素，其余语法按降级规则处理——
 //! - 四至六级标题降为 `<h3>`；
 //! - 图片不输出 `<img>`，只输出替代文字；
-//! - 链接仅放行 `http:` / `https:`，其他协议降为纯文字；
+//! - 链接放行 `http:` / `https:`（外链，由系统浏览器打开）与应用内部的
+//!   `chronote-note:` 笔记链接（技术方案 §32，前端拦截做应用内跳转，无网络行为）；
+//!   其他协议降为纯文字；
 //! - 原始 HTML（块级与行内）整体丢弃；
 //! - 表格按 GFM 渲染（技术方案 §26.4，2026-12-25 所有者批准）：单元格里只会有行内元素，
 //!   走与正文相同的行内规则；对齐用类名表达，不写内联样式；
@@ -317,9 +319,14 @@ fn heading_tag(level: HeadingLevel) -> u8 {
     }
 }
 
-/// 链接协议白名单：仅 `http://` 与 `https://`（大小写不敏感），且后面必须有主机部分。
+/// 链接协议白名单：仅 `http://` 与 `https://`（大小写不敏感），且后面必须有主机部分；
+/// 以及应用内部的笔记链接 `chronote-note://<笔记id>[#h=章节 | #t=一句原文]`（技术方案 §32）
+/// ——它只由前端拦截做应用内跳转，不产生任何网络行为。其余协议降为纯文字。
 fn is_allowed_url(url: &str) -> bool {
     let u = url.trim();
+    if let Some(rest) = strip_prefix_ascii_ci(u, "chronote-note://") {
+        return is_benign_note_link_rest(rest);
+    }
     let rest = if let Some(rest) = strip_prefix_ascii_ci(u, "https://") {
         rest
     } else if let Some(rest) = strip_prefix_ascii_ci(u, "http://") {
@@ -329,6 +336,15 @@ fn is_allowed_url(url: &str) -> bool {
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     !host.is_empty()
+}
+
+/// `chronote-note://` 之后的余量：非空，且不含空白、控制字符与引号 / 尖括号 / 反引号
+/// （id 与锚的具体格式由前端解析与校验，这里只把明显越界的挡在白名单外）。
+fn is_benign_note_link_rest(rest: &str) -> bool {
+    !rest.is_empty()
+        && !rest.chars().any(|ch| {
+            ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\'' | '<' | '>' | '`')
+        })
 }
 
 fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {

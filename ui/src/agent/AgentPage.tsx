@@ -9,6 +9,8 @@ import type { AgentToolDetail, AgentUiState } from "../shared/contract.ts";
 import { autoGrow, isImeComposing } from "../shared/dom.ts";
 import { pickSavePath } from "../shared/fileDialogs.ts";
 import type { MenuItem } from "../shared/FloatLayer.tsx";
+import type { NoteLinkRef } from "../shared/noteLinks.ts";
+import type { NoteTitleCandidate } from "./noteRefLinks.ts";
 import { fmtStamp } from "../shared/format.ts";
 import { Glyph, Icon } from "../shared/icons.tsx";
 import { MARKDOWN_FILTERS } from "../shared/markdownExport.ts";
@@ -49,9 +51,19 @@ export interface AgentPageProps {
     onSelect: (action: string) => void,
     label: string,
   ) => void;
+  /** 笔记链接（技术方案 §32）：点击回答里的 chronote-note:// 链接，跳到对应笔记（含章节 / 文字定位）。
+   * 返回失败文案（引用不存在 / 在回收站）——由助手页自己的通知条显示（App 的通知条不在本页）。 */
+  onOpenNoteLink: (ref: NoteLinkRef) => string | null;
+  /** 标题兜底用的活笔记清单（快照里未在回收站的 id + 标题） */
+  noteTitles: readonly NoteTitleCandidate[];
 }
 
-export function AgentPage({ onOpenSettings, openMenu }: AgentPageProps) {
+export function AgentPage({ onOpenSettings, openMenu, onOpenNoteLink, noteTitles }: AgentPageProps) {
+  /** 失效引用的失败文案显示在本页通知条上（App 的通知条不在助手页）。 */
+  const openNoteLink = (ref: NoteLinkRef): void => {
+    const failure = onOpenNoteLink(ref);
+    if (failure) setNotice({ kind: "error", title: failure });
+  };
   const [state, setState] = useState<AgentUiState | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -531,6 +543,8 @@ export function AgentPage({ onOpenSettings, openMenu }: AgentPageProps) {
                 }
                 onRegenerate={() => void regenerate()}
                 onOpenLink={openLink}
+                onOpenNoteLink={openNoteLink}
+                noteTitles={noteTitles}
               />
             )}
           </div>

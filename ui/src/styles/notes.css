@@ -363,6 +363,12 @@
 .tag-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .tag-chip .ibtn { width: 18px; height: 18px; }
 
+/* 笔记链接定位的高亮（技术方案 §32）：章节标题短闪、文字命中持续到下一次渲染 */
+.locate-hit {
+  background: color-mix(in srgb, var(--blue) 26%, transparent);
+  border-radius: 3px;
+}
+
 /* ---------- 标签管理面板 ---------- */
 .tag-manager { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; }
 .tag-manager-error { margin: 0; font-size: var(--fs-control); color: var(--red); }

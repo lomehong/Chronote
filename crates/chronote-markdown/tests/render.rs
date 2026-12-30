@@ -143,6 +143,45 @@ fn links_only_http_and_https() {
 }
 
 #[test]
+fn links_allow_internal_chronote_note_scheme() {
+    // 应用内部笔记链接（技术方案 §32）：前端拦截做应用内跳转，不产生网络行为。
+    check(
+        "[《笔记》](chronote-note://01ab)",
+        "<p><a href=\"chronote-note://01ab\">《笔记》</a></p>\n",
+    );
+    check(
+        "[《笔记》](chronote-note://01ab#h=%E4%BD%BF%E7%94%A8%E6%96%B9%E6%B3%95)",
+        "<p><a href=\"chronote-note://01ab#h=%E4%BD%BF%E7%94%A8%E6%96%B9%E6%B3%95\">《笔记》</a></p>\n",
+    );
+    check(
+        "[《笔记》](chronote-note://01ab#t=%E4%B8%80%E5%8F%A5%E5%8E%9F%E6%96%87)",
+        "<p><a href=\"chronote-note://01ab#t=%E4%B8%80%E5%8F%A5%E5%8E%9F%E6%96%87\">《笔记》</a></p>\n",
+    );
+    // 未编码的中文锚也放行（escape_href 自动百分号编码成合法 href）
+    check(
+        "[《笔记》](chronote-note://01ab#h=使用方法)",
+        "<p><a href=\"chronote-note://01ab#h=%E4%BD%BF%E7%94%A8%E6%96%B9%E6%B3%95\">《笔记》</a></p>\n",
+    );
+    // 大小写不敏感
+    check(
+        "[x](CHRONOTE-NOTE://01ab)",
+        "<p><a href=\"CHRONOTE-NOTE://01ab\">x</a></p>\n",
+    );
+    // 越界余量：引号 / 尖括号 / 反引号 / 空 —— 降为纯文字
+    // （含空格 / 制表符的地址 CommonMark 本就不解析为链接，输出原文）
+    check(
+        "[x](chronote-note://01ab a)",
+        "<p>[x](chronote-note://01ab a)</p>\n",
+    );
+    check("[x](chronote-note://)", "<p>x</p>\n");
+    check("[x](chronote-note://01ab\"onclick=\"x)", "<p>x</p>\n");
+    check("[x](chronote-note://01ab<a>)", "<p>x</p>\n");
+    check("[x](chronote-note://01ab`x)", "<p>x</p>\n");
+    // 伪装前缀：只有恰好 chronote-note:// 才算（例如带多余路径分隔的另一个协议不算）
+    check("[x](chronote-notex://01ab)", "<p>x</p>\n");
+}
+
+#[test]
 fn images_output_alt_text_only() {
     check(
         "![替代文字](https://example.com/a.png)",
