@@ -1057,3 +1057,14 @@ S24 的文件导入在印象笔记 2022 年起的加密导出上走不通（技�
 ### S28.7 验收记录
 
 见 `docs/reports/knowledge-base-2027-01-01.md`。
+
+### S28.8 后续修正：笔记页的拖动区与宽屏阅读（2027-01-01 所有者反馈）
+
+所有者装上 v0.5.0 后指出两处：① 笔记本栏顶部与右侧阅读区顶部（标题上方那条留白）拖不动窗口；② 窗口拉大后，最右栏的正文（预览 / 编辑）被限制在居中的 760px 版心里，左右各留一大块空白。修正：
+
+- **拖动区补齐**（无边框窗口，拖动只认 `data-tauri-drag-region`）：
+  - 笔记本栏最顶上加一条专用拖动条 `.rail-drag`（高 14px + 栏的 2px 列间距 = 原来 16px 顶部留白，负外边距铺满整列宽；栏加 `overflow-x: hidden` 防横向滚动条）：属性是 bare（React 渲染为 `"true"`，Tauri 的 drag.js 把 `''` / `"true"` 都当 bare——只直接点它自身触发拖动，双击最大化）。整条拖动条不在滚动条上（滚动条在右缘，拦它的是 `.rail-resize` 手柄 / 滚动条自身）。
+  - 阅读区标题栏 `.note-head` 加 `data-tauri-drag-region="deep"`：deep 会沿事件路径向上找——非交互子元素（顶部 18px 留白、`#note-origin` 空容器）都算拖动区；`#note-title` 输入框是 INPUT（可点击元素默认拦下拖动）、来源返回按钮是 BUTTON，照常可点/可聚焦。窗口按钮 `.winbtns` 是绝对定位在右上、z-index 40 的独立层，不受影响。空状态 `.note-empty` 同样加 `deep`（没有笔记时右侧顶部也能拖 / 双击最大化）。
+  - 中间列表栏的 `.notes-list-head` 原本就有 bare 拖动区，未动。
+- **阅读区铺满整栏**：`.note-editor, .note-preview` 去掉 `max-width: 760px; margin: 0 auto`，`width: 100%`，内边距保持 `var(--sp-5) 32px 80px`（窄窗口容器查询里的 `var(--sp-4)` 覆盖不变）；`.note-preview-err` / `.note-preview-empty` / `.note-preview-note` 同步去掉 760px 居中。§21 记录的「最大宽度 / 内边距不变」由此修订：正文不再有 760px 版心，宽窗口下文字从栏左 32px 一直用到栏右，只在窗口左右边缘留 32px。助手回答栏的 760px 居中是 S23 的独立口径（对话列），未改。
+- 走查（隔离标识符 + 临时目录，`notes-layout-e2e.mjs`）：**14 / 14**——`.rail-drag` 高 14 / 与栏同宽 / 贴顶 / bare 属性 / 命中测试；`.note-head` deep 属性、占满整栏宽、顶部整条留白（左 / 中 / 右三点）`elementFromPoint` 都落在 `.note-head` 内且不是 INPUT/BUTTON；标题输入框与窗口按钮仍命中自身；「全部笔记」行位置基本不变；视口放大到 1900px 宽后预览区宽度≈栏宽、贴左、`max-width: none`，正文段落用满预览区（只留 32px 内边距），切到编辑态 `#note-editor` 同样铺满；宽屏截图人工复核左右无大块空白。

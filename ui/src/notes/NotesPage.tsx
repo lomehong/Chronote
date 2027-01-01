@@ -351,6 +351,8 @@ const NotebookRail = memo(
 
     return (
       <nav className="notebook-rail" id="notebook-rail" aria-label="笔记本与标签">
+        {/* 顶部留白条：无边框窗口的拖动区（点击 / 双击最大化）；只作拖动，不放任何内容 */}
+        <div className="rail-drag" data-tauri-drag-region aria-hidden="true" />
         <button
           type="button"
           className={activeNotebookId === null && activeTagId === null ? "rail-row is-active" : "rail-row"}
@@ -900,7 +902,7 @@ export function NotesPage(props: NotesPageProps) {
           <NoticeBar notice={props.notice} onClose={props.onCloseNotice} />
           {note ? (
             <div className="note-main" id="note-main">
-              <div className="note-head">
+              <div className="note-head" data-tauri-drag-region="deep">
                 <div id="note-origin">
                   {props.originTask ? (
                     <button
@@ -1199,7 +1201,7 @@ export function NotesPage(props: NotesPageProps) {
               </div>
             </div>
           ) : (
-            <div className="note-empty" id="note-empty">
+            <div className="note-empty" id="note-empty" data-tauri-drag-region="deep">
               <div className="empty">
                 <Icon name="notes" />
                 <p className="empty-title">{props.totalNotes > 0 ? "选择一篇笔记" : "开始记录"}</p>
