@@ -43,6 +43,7 @@ export function Sprite() {
       <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
       <symbol id="i-book" viewBox="0 0 24 24"><path d="M19 3.5H7A2.5 2.5 0 0 0 4.5 6v12A2.5 2.5 0 0 0 7 20.5h12"/><path d="M19 3.5v17"/><path d="M4.5 18A2.5 2.5 0 0 1 7 15.5h12"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8 3.5v4M16 3.5v4"/></symbol>
       <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 10.4V5a1 1 0 0 1 1-1h5.4L20 13.6 13.6 20 4 10.4Z"/><circle cx="8.6" cy="8.6" r="1.4" fill="currentColor" stroke="none"/></symbol>
       <symbol id="g-today" viewBox="0 0 24 24">
       <circle cx="12" cy="12" r="4.1" fill="currentColor"/>

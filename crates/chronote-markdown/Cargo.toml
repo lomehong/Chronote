@@ -8,6 +8,7 @@ description = "时简 Chronote 受限 Markdown → 安全 HTML（纯逻辑，白
 pulldown-cmark = { workspace = true }
 pulldown-cmark-escape = { workspace = true }
 quick-xml = { workspace = true }
+serde = { workspace = true }
 
 [lints]
 workspace = true

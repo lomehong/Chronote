@@ -399,3 +399,72 @@
 }
 .tag-manager-foot { display: flex; justify-content: flex-start; padding-top: var(--sp-1); }
 .btn--plain.is-danger { color: var(--red); }
+
+/* ---------- 已保存的搜索（§33） ---------- */
+.rail-heading-row { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 4px 8px; }
+.rail-heading-row .rail-heading { padding: 0; }
+.rail-mini { width: 20px; height: 20px; border-radius: 6px; color: var(--label-2); }
+.rail-mini:hover { background: var(--fill-h); color: var(--blue); }
+.rail-saved { gap: 2px; }
+.saved-row { color: var(--label-1); }
+.rail-manage-inline { color: var(--label-2); padding-top: 4px; }
+.rail-manage-inline:hover { color: var(--label-1); background: color-mix(in srgb, var(--label) 8%, transparent); }
+
+/* ---------- 分层标签（§33） ---------- */
+.tag-node { display: flex; flex-direction: column; gap: 2px; }
+.tag-rail-row { gap: 2px; padding-right: 4px; }
+.tag-toggle { flex: none; width: 20px; height: 20px; border-radius: 6px; color: var(--label-2); }
+.tag-toggle .icon { width: 14px; height: 14px; }
+.tag-toggle-space { flex: none; width: 20px; height: 20px; }
+.tag-hit { gap: 6px; }
+.tag-group-label { cursor: default; color: var(--label-1); }
+.tag-rail-row.is-active .tag-toggle { color: var(--blue); }
+
+/* ---------- 日期筛选（§33） ---------- */
+.search-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+.search-row .search { flex: 1; min-width: 0; width: auto; }
+.date-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: var(--fill); color: var(--label-2); cursor: pointer; }
+.date-btn:hover { background: var(--fill-h); color: var(--label-1); }
+.date-btn.is-active { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); }
+.date-btn .icon { width: 16px; height: 16px; }
+.scope-row { gap: 6px; flex-wrap: wrap; }
+.scope-chip--date { padding: 0 2px 0 0; cursor: default; }
+.scope-chip-main { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: inherit; font: inherit; padding: 3px 4px 3px 10px; cursor: pointer; min-width: 0; }
+.scope-chip-clear { width: 18px; height: 18px; border-radius: 999px; color: inherit; flex: none; }
+.scope-chip-clear:hover { background: color-mix(in srgb, var(--blue) 16%, transparent); }
+
+/* 日期筛选弹出面板 */
+.note-date-pop { width: 268px; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
+.note-date-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+.note-date-title { font-size: var(--fs-control); font-weight: 600; color: var(--label-1); }
+.note-date-summary { font-size: var(--fs-tag); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-date-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.note-date-pop .chip { border: 1px solid var(--sep); background: var(--fill); color: var(--label-1); border-radius: 999px; padding: 3px 10px; font-size: var(--fs-tag); cursor: pointer; }
+.note-date-pop .chip.is-on { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); border-color: transparent; font-weight: 500; }
+.note-date-custom { display: flex; flex-direction: column; gap: 6px; }
+.note-date-input { display: flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--label-2); }
+.note-date-input input { flex: 1; min-width: 0; border: 1px solid var(--sep); border-radius: 6px; background: var(--card); color: var(--label-1); font: inherit; padding: 3px 6px; }
+.note-date-error { margin: 0; font-size: var(--fs-tag); color: var(--red); }
+.note-date-foot { display: flex; align-items: center; gap: var(--sp-2); padding-top: 2px; }
+
+/* 保存 / 管理已保存的搜索（Sheet 内） */
+.save-search-form { display: flex; flex-direction: column; gap: var(--sp-2); }
+.save-search-summary { margin: 0; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--label-2); word-break: break-word; }
+.save-search-input { width: 100%; border: 1px solid var(--sep); border-radius: 8px; background: var(--card); color: var(--label-1); font: inherit; font-size: var(--fs-control); padding: 6px 10px; outline: none; }
+.save-search-input:focus { border-color: var(--blue); }
+.save-search-error { margin: 0; font-size: var(--fs-small); color: var(--red); }
+.save-search-actions { display: flex; justify-content: flex-end; }
+.saved-manager { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; }
+.saved-manager-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.saved-manager-row { display: flex; align-items: center; gap: var(--sp-2); padding: 6px 6px; border-radius: 8px; }
+.saved-manager-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.saved-manager-name { font-size: var(--fs-control); color: var(--label-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-manager-desc { font-size: var(--fs-tag); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) {
+  .saved-manager-row:hover { background: color-mix(in srgb, var(--label) 6%, transparent); }
+}
+
+/* 标签管理：级联提示与按年份批量删除 */
+.tag-manager-cascade { flex: none; font-size: var(--fs-tag); color: var(--label-2); white-space: nowrap; }
+.tag-manager-bulk { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.tag-manager-bulk-text { font-size: var(--fs-small); color: var(--label-2); }

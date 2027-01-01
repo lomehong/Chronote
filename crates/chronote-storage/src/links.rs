@@ -187,6 +187,7 @@ impl Db {
             Ok(CreatedNote { note, link })
         })?;
         self.cache_note_excerpt(&created.note.id, &created.note.body);
+        self.clear_mentions_cache();
         Ok(created)
     }
 

@@ -105,6 +105,30 @@ pub(crate) fn insert_note_row(conn: &Connection, note: &Note) -> Result<(), Stor
             note.notebook_id.as_str(),
         ],
     )?;
+    // 正文是链接的真相：建行时同步出链索引（§33）。链接的创建时间取笔记的创建时间——
+    // 链接随笔记一起诞生；同批导入 / 恢复时目标笔记可能还没插入，不存在的目标静默跳过，
+    // 由调用方在批次结束后 backfill 一次补齐。
+    let links = crate::note_links::parse_note_links(&note.body);
+    for link in links {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1)",
+            [&link.to_note_id],
+            |row| row.get::<_, i64>(0),
+        )? != 0;
+        if !exists {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO note_links (id, from_note_id, to_note_id, anchor, created_at)              VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                new_id(),
+                note.id.as_str(),
+                link.to_note_id.as_str(),
+                link.anchor.as_str(),
+                note.created_at.as_str(),
+            ],
+        )?;
+    }
     Ok(())
 }
 
@@ -196,6 +220,7 @@ impl Db {
             Ok(())
         })?;
         self.cache_note_excerpt(&note.id, &note.body);
+        self.clear_mentions_cache();
         Ok(note)
     }
 
@@ -217,6 +242,7 @@ impl Db {
             Ok(())
         })?;
         self.cache_note_excerpt(&note.id, &note.body);
+        self.clear_mentions_cache();
         Ok(note)
     }
 
@@ -260,6 +286,8 @@ impl Db {
                         current.updated_at.as_str(),
                     ],
                 )?;
+                // 正文是链接的真相：保存后同步出链索引（§33）
+                crate::note_links::sync_note_links_tx(tx, id, &current.body, now)?;
             }
             Ok((
                 NoteSaveOutcome {
@@ -271,6 +299,7 @@ impl Db {
         })?;
         if outcome.changed {
             self.cache_note_excerpt(id, &outcome.note.body);
+            self.clear_mentions_cache();
         }
         if let Some(summary) = revision_summary {
             self.cache_revision_summary(summary);
@@ -446,6 +475,8 @@ impl Db {
                         updated.updated_at.as_str(),
                     ],
                 )?;
+                // 正文是链接的真相：恢复历史版本后同步出链索引（§33）
+                crate::note_links::sync_note_links_tx(tx, note_id, &updated.body, now)?;
             }
             Ok((
                 NoteSaveOutcome {
@@ -457,6 +488,7 @@ impl Db {
         })?;
         if outcome.changed {
             self.cache_note_excerpt(note_id, &outcome.note.body);
+            self.clear_mentions_cache();
         }
         if let Some(summary) = revision_summary {
             self.cache_revision_summary(summary);
@@ -631,6 +663,7 @@ impl Db {
             )?;
             Ok(())
         })?;
+        self.clear_mentions_cache();
         Ok(summary)
     }
 
@@ -644,6 +677,7 @@ impl Db {
             tx.execute("UPDATE notes SET deleted_at = NULL WHERE id = ?1", [id])?;
             Ok(())
         })?;
+        self.clear_mentions_cache();
         Ok(summary)
     }
 
@@ -658,6 +692,7 @@ impl Db {
         })?;
         self.remove_note_excerpt(id);
         self.remove_note_revision_summaries(id);
+        self.clear_mentions_cache();
         Ok(())
     }
 }

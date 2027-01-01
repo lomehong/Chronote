@@ -19,10 +19,47 @@ pub struct TaskLinksView {
 }
 
 /// 笔记关联条：可见任务 + 隐藏（在回收站）的关联任务数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// v0.5.0（§33）起还带笔记 ↔ 笔记链接两组——都为空时不序列化，旧夹具与校验和不变。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NoteLinksView {
     pub tasks: Vec<Task>,
     pub hidden_tasks: usize,
+    /// 链接到这篇的笔记（反向链接，来自 `note_links` 索引；目标视角）。每行带锚与是否已失效。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_links: Vec<LinkedNote>,
+    /// 提到了这篇但还没建链接的笔记（「未链接提及」——待整理清单）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<NoteMention>,
+}
+
+/// 一条笔记 ↔ 笔记链接在面板里的行（§33）。`broken` = 来源笔记在回收站（或快照里已找不到）——面板标灰、不能当活链接。
+/// 永久删除的笔记由外键级联删掉索引行；指向已删笔记的链接只在正文里留着（点击时提示已失效）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedNote {
+    /// `note_links` 行 id（解除时用）
+    pub link_id: String,
+    /// 对面那篇笔记的 id
+    pub note_id: String,
+    /// 锚（`h=…` / `t=…`；无锚为空串）
+    pub anchor: String,
+    pub broken: bool,
+}
+
+/// 一条未链接提及（§33）：另一篇笔记的正文里出现了这篇的标题，但没有建链接。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteMention {
+    pub note_id: String,
+    /// `title` = 裸标题出现；`bracketed` = 《标题》书名号引用
+    pub kind: MentionKind,
+    /// 命中处前后的一小段原文（给面板做摘要）
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionKind {
+    Title,
+    Bracketed,
 }
 
 /// 任务详情关联区投影：任务不存在或在回收站 → 空（无隐藏计数）。
@@ -69,12 +106,14 @@ pub fn view_note_links(ws: &Workspace, note_id: &str) -> NoteLinksView {
         return NoteLinksView {
             tasks: Vec::new(),
             hidden_tasks: 0,
+            ..Default::default()
         };
     };
     if note.is_trashed() {
         return NoteLinksView {
             tasks: Vec::new(),
             hidden_tasks: 0,
+            ..Default::default()
         };
     }
     // 单次索引任务，按关联扫描一次（P4）。
@@ -106,5 +145,6 @@ pub fn view_note_links(ws: &Workspace, note_id: &str) -> NoteLinksView {
     NoteLinksView {
         tasks,
         hidden_tasks,
+        ..Default::default()
     }
 }

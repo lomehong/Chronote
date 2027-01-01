@@ -119,11 +119,11 @@
 
 ---
 
-## 3. 共享工具层（34 个工具）
+## 3. 共享工具层（35 个工具）
 
 工具定义在 `src-tauri/src/tools.rs`，内置助手（经工具网关）与 MCP 的 `tools/list` 使用同一份清单（`visible_tool_defs` 按联网 / 浏览器开关过滤）；写操作复用与 IPC 命令相同的写路径（`Db` 锁 → `BEGIN IMMEDIATE` 事务 → 成功后才替换快照 → 广播 `workspace-changed` 让主窗口即时刷新；失败时快照不动）。下文 34 = 只读 12 + 直接写入 12 + 浏览器操作 6 + 高风险 4。
 
-### 只读（12）
+### 只读（13）
 
 | 工具 | 参数 | 说明 |
 | --- | --- | --- |
@@ -133,6 +133,7 @@
 | `get_task` | `task_id` | 任务详情 + 关联笔记摘要（含回收站中的关联对象） |
 | `list_notes` | `search`、`limit`（1–100，默认 20） | 未在回收站笔记摘要 / 搜索片段 |
 | `get_note` | `note_id` | 笔记全文（Markdown）+ 关联任务 |
+| `get_note_outline` | `note_id` | 笔记标题大纲 `{note_id, title, headings:[{level, text}]}`（§33）：`level` 1–6 对应原始 Markdown 的 `#` 个数（保真）；写 `#h=` 章节链接前先查它，别凭记忆写标题 |
 | `list_note_revisions` | `note_id` | 未在回收站笔记的历史版本摘要列表（时间倒序，不含正文） |
 | `get_note_revision` | `note_id`、`revision_id` | 某个历史版本的完整标题与正文 |
 | `get_plan` | `date`（默认今天）、`mode`（`day` / `week` 默认 `week`） | 计划日 / 周视图 |

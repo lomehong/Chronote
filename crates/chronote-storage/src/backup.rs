@@ -44,7 +44,7 @@ use crate::tasks::{task_from_row, TASK_COLS};
 pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
 
 const FORMAT: &str = "chronote-backup";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// 读取时仍兼容的最旧备份版本。
 const MIN_VERSION: u32 = 1;
 const APP_NAME: &str = "chronote";
@@ -69,6 +69,9 @@ pub struct BackupCounts {
     /// 笔记 ↔ 标签关系数量（版本 3 起）
     #[serde(default)]
     pub note_tags: u64,
+    /// 笔记 ↔ 笔记链接数量（版本 4 起）
+    #[serde(default)]
+    pub note_links: u64,
 }
 
 /// 备份成功的结果（文件已完整落盘，`last_backup_at` 已更新）。
@@ -145,6 +148,9 @@ pub(crate) struct BackupData {
     pub(crate) tags: Vec<Tag>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) note_tags: Vec<BackupNoteTag>,
+    /// 版本 4 起：笔记 ↔ 笔记链接（§33）。为空时不序列化，旧校验和不变。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) note_links: Vec<crate::note_links::NoteLink>,
 }
 
 /// 备份里的笔记 ↔ 标签关系（`note_tags` 表的行）。
@@ -264,6 +270,12 @@ fn canonicalize(mut data: BackupData) -> BackupData {
             .cmp(&b.note_id)
             .then_with(|| a.tag_id.cmp(&b.tag_id))
     });
+    data.note_links.sort_by(|a, b| {
+        a.from_note_id
+            .cmp(&b.from_note_id)
+            .then_with(|| a.to_note_id.cmp(&b.to_note_id))
+            .then_with(|| a.anchor.cmp(&b.anchor))
+    });
     data
 }
 
@@ -291,6 +303,7 @@ fn counts_of(data: &BackupData) -> BackupCounts {
         notebooks: data.notebooks.len() as u64,
         tags: data.tags.len() as u64,
         note_tags: data.note_tags.len() as u64,
+        note_links: data.note_links.len() as u64,
     }
 }
 
@@ -483,6 +496,31 @@ fn check_structure(data: &BackupData) -> Result<(), StorageError> {
             return Err(invalid("文件无效：有笔记指向不存在的笔记本。"));
         }
     }
+    let mut link_ids = HashSet::new();
+    let mut link_pairs = HashSet::new();
+    for link in &data.note_links {
+        if link.id.trim().is_empty() {
+            return Err(invalid("文件无效：存在没有标识的笔记链接。"));
+        }
+        if !link_ids.insert(link.id.as_str()) {
+            return Err(invalid("文件无效：笔记链接标识重复。"));
+        }
+        if !is_utc_stamp(&link.created_at) {
+            return Err(invalid("文件无效：笔记链接创建时间的格式不正确。"));
+        }
+        if !note_ids.contains(link.from_note_id.as_str())
+            || !note_ids.contains(link.to_note_id.as_str())
+        {
+            return Err(invalid("文件无效：有笔记链接指向不存在的笔记。"));
+        }
+        if !link_pairs.insert((
+            link.from_note_id.as_str(),
+            link.to_note_id.as_str(),
+            link.anchor.as_str(),
+        )) {
+            return Err(invalid("文件无效：有重复的笔记链接。"));
+        }
+    }
     Ok(())
 }
 
@@ -603,6 +641,9 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
         return Err(invalid(
             "文件无效：旧版本备份的数据里不应包含笔记本或标签。",
         ));
+    }
+    if version < 4 && !parsed.note_links.is_empty() {
+        return Err(invalid("文件无效：旧版本备份的数据里不应包含笔记链接。"));
     }
     let data = canonicalize(parsed);
     let canonical = data_bytes(&data)?;
@@ -947,6 +988,25 @@ impl Db {
                 note_tags.push(row?);
             }
         }
+        let mut note_links = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, from_note_id, to_note_id, anchor, created_at FROM note_links \
+                 ORDER BY from_note_id, to_note_id, anchor",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(crate::note_links::NoteLink {
+                    id: row.get(0)?,
+                    from_note_id: row.get(1)?,
+                    to_note_id: row.get(2)?,
+                    anchor: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })?;
+            for row in rows {
+                note_links.push(row?);
+            }
+        }
         tx.commit()?;
         Ok(canonicalize(BackupData {
             tasks,
@@ -956,6 +1016,7 @@ impl Db {
             notebooks,
             tags,
             note_tags,
+            note_links,
         }))
     }
 
@@ -1014,8 +1075,11 @@ impl Db {
         }
 
         let data = &loaded.data;
-        let from_v3 = loaded.version >= u64::from(VERSION);
+        // 页脚迁移只对 v1 / v2 备份做：这里必须是字面量 3，不能跟着 VERSION 走——
+        // 否则 VERSION 升到 4 后恢复 v3 备份会误跑页脚迁移（v3 备份的页脚在写出前就已迁过）
+        let from_v3 = loaded.version >= 3;
         in_tx(&mut self.conn, |tx| {
+            tx.execute("DELETE FROM note_links", [])?;
             tx.execute("DELETE FROM task_note_links", [])?;
             tx.execute("DELETE FROM note_tags", [])?;
             tx.execute("DELETE FROM note_revisions", [])?;
@@ -1057,11 +1121,30 @@ impl Db {
             for link in &data.links {
                 insert_link_full(tx, link)?;
             }
+            // v4 起备份自带链接索引；v1–v3 没有——按已恢复的正文重建一次
+            if data.note_links.is_empty() {
+                crate::note_links::backfill_links_tx(tx, now)?;
+            } else {
+                for link in &data.note_links {
+                    tx.execute(
+                        "INSERT INTO note_links (id, from_note_id, to_note_id, anchor, created_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            link.id.as_str(),
+                            link.from_note_id.as_str(),
+                            link.to_note_id.as_str(),
+                            link.anchor.as_str(),
+                            link.created_at.as_str(),
+                        ],
+                    )?;
+                }
+            }
             Ok(())
         })?;
 
         // 完整恢复替换了全部笔记：清空摘录缓存，下一次列表读取按新数据重建。
         self.clear_note_excerpt_cache();
+        self.clear_mentions_cache();
         self.clear_revision_summary_cache();
         self.meta_set("last_restore_at", now)?;
         Ok(RestoreOutcome {

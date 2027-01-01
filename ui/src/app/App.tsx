@@ -61,17 +61,29 @@ const EMPTY_TAGS: TagSummary[] = [];
 const EMPTY_TAG_NAMES: string[] = [];
 import { EMPTY_NOTE_SESSION, NotesPage, type NoteSessionView } from "../notes/NotesPage.tsx";
 import { NoteHistoryBody, type NoteHistorySelection } from "../notes/NoteHistory.tsx";
-import type { NoteLinkRef } from "../shared/noteLinks.ts";
+import { isNoteLinkHref, parseNoteLinkHref, type NoteLinkRef } from "../shared/noteLinks.ts";
 import type { NoteTitleCandidate } from "../agent/noteRefLinks.ts";
 import { TagManagerBody } from "../notes/TagManager.tsx";
+import { ManageSearchesBody, SaveSearchBody } from "../notes/SavedSearches.tsx";
 import { locateInPreview, type PreviewLocate } from "../notes/locateInPreview.ts";
 import {
+  NO_DATE_FILTER,
+  dateFilterLabel,
   filterNotes,
   noteInScope,
   notebookNameOf,
   scopeLabel,
+  type NoteDateFilter,
   type NoteScope,
 } from "../notes/noteFilter.ts";
+import {
+  describeSavedSearch,
+  newSavedSearchId,
+  parseSavedSearches,
+  serializeSavedSearches,
+  type SavedSearch,
+  type SavedSearchState,
+} from "../notes/savedSearches.ts";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
 import { reuseNoteRows } from "../notes/listRows.ts";
 import { NoteSearchScheduler } from "../notes/searchScheduler.ts";
@@ -144,6 +156,9 @@ export function App() {
   );
   const [activeNotebookId, setActiveNotebookId] = useState<string | null>(null);
   const [activeTagId, setActiveTagId] = useState<string | null>(null);
+  // §33：日期筛选（纯客户端）与已保存的搜索（meta.saved_searches 的 JSON 数组）
+  const [dateFilter, setDateFilter] = useState<NoteDateFilter>(NO_DATE_FILTER);
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
   const [renamingNotebookId, setRenamingNotebookId] = useState<string | null>(null);
   const structurePickRef = useRef<{ pick: "notebook" | "tag"; noteId: string } | null>(null);
   // 来源返回：从任务进入笔记时记下来源任务与笔记；搜索暂存串（S4）。
@@ -185,6 +200,7 @@ export function App() {
   // 笔记会话以 ref 为同步真相（保存状态机在 await 之间读写），同时镜像到 state 供渲染。
   const noteRef = useRef<NoteSessionView>(EMPTY_NOTE_SESSION);
   const notesQueryRef = useRef("");
+  const savedSearchesRef = useRef<SavedSearch[]>([]);
   const notesComposingRef = useRef(false);
   const runNotesSearchRef = useRef<(query: string) => Promise<void>>(async () => {});
   const notesSearchSchedulerRef = useRef<NoteSearchScheduler | null>(null);
@@ -1091,6 +1107,165 @@ export function App() {
   const selectNotebookScope = (id: string | null): void => setActiveNotebookId(id);
   const selectTagScope = (id: string | null): void => setActiveTagId(id);
 
+  // ---------- 笔记互链、未链接提及、日期筛选与已保存的搜索（§33）----------
+  /** 反向链接 / 提及里显示对面笔记的标题（id → 标题；含回收站里的） */
+  const noteTitleMap = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const n of snapshot?.notes ?? []) map[n.id] = n.title;
+    return map;
+  }, [snapshot]);
+
+  /** 点反向链接芯片：跳到来源笔记。复用回答链接的整套（离开保护 / 清范围）。
+   *  注意锚（#h= / #t=）是来源笔记指向「这篇」的章节 / 原句，在来源那篇里没有意义——只跳笔记本身。 */
+  const openBacklink = (noteId: string, _anchor: string): void => {
+    const ref = parseNoteLinkHref(`chronote-note://${noteId}`);
+    if (!ref) return;
+    const failure = openNoteLink(ref);
+    if (failure) setNotice({ kind: "error", title: "无法打开笔记链接", body: failure });
+  };
+
+  /** 解除一条笔记链接（§33）：来源笔记正文里那处 Markdown 链接还原成文字，旧内容记历史版本。 */
+  const unlinkNoteLink = (linkId: string, sourceNoteId: string): void => {
+    withNoteGuard(() => {
+      void (async () => {
+        try {
+          const changed = await ipc.noteLinkRemove(linkId);
+          if (!changed) return;
+          await reloadStructure();
+          if (noteRef.current.id === sourceNoteId) {
+            // 自链接：当前打开的正是来源笔记，正文变了要重读
+            await loadNote(sourceNoteId, null);
+          }
+          setNotice({ kind: "info", title: "已解除链接", body: "正文里的链接已还原成文字，旧版本记在历史版本里。" });
+        } catch (e) {
+          showError("解除链接失败", toIpcError(e).message);
+        }
+      })();
+    });
+  };
+
+  /** 把提及改成链接（§33）：改写来源笔记正文，旧内容记历史版本。 */
+  const convertMention = (sourceNoteId: string): void => {
+    const targetId = noteRef.current.id;
+    if (!targetId) return;
+    withNoteGuard(() => {
+      void (async () => {
+        try {
+          const changed = await ipc.noteLinkAdd(sourceNoteId, targetId);
+          await reloadStructure();
+          if (changed) {
+            setNotice({ kind: "info", title: "已转为链接", body: "来源笔记正文里的那处提及已改为链接，旧版本记在历史版本里。" });
+          } else {
+            setNotice({ kind: "info", title: "没有可转换的提及", body: "来源笔记里已经找不到那处标题文字（可能刚被改过）。" });
+          }
+        } catch (e) {
+          showError("转为链接失败", toIpcError(e).message);
+        }
+      })();
+    });
+  };
+
+  const clearDateFilter = (): void => setDateFilter(NO_DATE_FILTER);
+
+  /** 打开日期筛选弹出面板（日期芯片 / 搜索框旁的日历按钮）。 */
+  const openDateFilter = (anchor: HTMLElement): void => {
+    setFloat({
+      kind: "noteDate",
+      anchor,
+      today: todayView?.date ?? "",
+      filter: dateFilter,
+      onApply: (next) => setDateFilter(next),
+      onClose: (restore) => closeFloat(restore),
+    });
+  };
+
+  /** 当前笔记页的筛选状态（保存视图 / 高亮已保存项用）。 */
+  const currentSearchState = (): SavedSearchState => {
+    const ws = snapshotRef.current;
+    const tagName = activeTagId ? (ws?.tags ?? []).find((t) => t.id === activeTagId)?.name ?? null : null;
+    return {
+      query: notesQueryRef.current.trim(),
+      notebookId: activeNotebookId,
+      tagName,
+      date: dateFilter,
+    };
+  };
+
+  /** 写 meta.saved_searches（整个数组替换）并更新本地清单；返回错误文案（null = 成功）。 */
+  const saveSavedSearches = async (next: SavedSearch[]): Promise<string | null> => {
+    try {
+      await ipc.savedSearchesSet(serializeSavedSearches(next));
+      savedSearchesRef.current = next;
+      setSavedSearches(next);
+      return null;
+    } catch (e) {
+      return toIpcError(e).message;
+    }
+  };
+
+  /** 应用一个已保存的搜索：恢复搜索词、笔记本、标签范围与日期筛选。 */
+  const applySavedSearch = (id: string): void => {
+    const saved = savedSearchesRef.current.find((s) => s.id === id);
+    if (!saved) return;
+    const ws = snapshotRef.current;
+    const notebookOk =
+      saved.notebookId !== null && (ws?.notebooks ?? []).some((nb) => nb.id === saved.notebookId);
+    setActiveNotebookId(notebookOk ? saved.notebookId : null);
+    const tag = saved.tagName !== null ? (ws?.tags ?? []).find((t) => t.name === saved.tagName) : undefined;
+    setActiveTagId(tag?.id ?? null);
+    setDateFilter(saved.date);
+    applyNotesQuery(saved.query);
+  };
+
+  /** 打开「保存当前搜索为视图」面板（侧栏 + 按钮 / 命令面板）。 */
+  const openSaveSearchSheet = (): void => {
+    const state = currentSearchState();
+    const summary = describeSavedSearch(
+      { id: "", name: "", ...state },
+      snapshotRef.current?.notebooks ?? [],
+    );
+    const defaultName = state.query !== "" ? state.query : `视图 ${savedSearchesRef.current.length + 1}`;
+    openSheet({
+      title: "保存当前搜索为视图",
+      body: (
+        <SaveSearchBody
+          defaultName={defaultName}
+          summary={summary}
+          onSave={async (rawName) => {
+            const name = rawName.trim();
+            if (name === "") return "给这个视图起个名字。";
+            if (savedSearchesRef.current.some((s) => s.name === name)) return "已有同名视图，换个名字。";
+            const item: SavedSearch = { id: newSavedSearchId(), name, ...state };
+            return saveSavedSearches([...savedSearchesRef.current, item]);
+          }}
+          onDone={() => closeSheet()}
+        />
+      ),
+      actions: [{ label: "取消", kind: "secondary", action: "cancel" }],
+      onAction: () => true,
+    });
+  };
+
+  /** 打开已保存的搜索管理面板（可应用 / 删除）。 */
+  const openSavedSearchesManager = (): void => {
+    openSheet({
+      title: "管理已保存的搜索",
+      body: (
+        <ManageSearchesBody
+          getSaves={() => savedSearchesRef.current}
+          notebooks={snapshotRef.current?.notebooks ?? []}
+          onApply={(id) => {
+            applySavedSearch(id);
+            closeSheet();
+          }}
+          onDelete={async (id) => saveSavedSearches(savedSearchesRef.current.filter((s) => s.id !== id))}
+        />
+      ),
+      actions: [{ label: "完成", kind: "primary", action: "close" }],
+      onAction: () => true,
+    });
+  };
+
   // ---------- 回答里的笔记链接（技术方案 §32）----------
   /** 标题兜底用的活笔记清单（传给 AgentPage → AgentMarkdown）。 */
   const liveNoteTitles = useMemo<NoteTitleCandidate[]>(
@@ -1136,9 +1311,10 @@ export function App() {
     }
     withNoteGuard(() => {
       // 挪开挡路的筛选：范围里看不到这篇才清范围；有搜索词才清搜索
-      if (!noteInScope(note, notesScope)) {
+      if (!noteInScope(note, notesScope, todayView?.date ?? "")) {
         setActiveNotebookId(null);
         setActiveTagId(null);
+        setDateFilter(NO_DATE_FILTER);
       }
       if (notesQueryRef.current.trim() !== "") {
         notesQueryRef.current = "";
@@ -1933,6 +2109,14 @@ export function App() {
     e.preventDefault();
     const href = anchor.getAttribute("href") ?? "";
     if (!href) return;
+    // 正文里的笔记链接（§33）：应用内跳转（含章节 / 文字定位），不走系统浏览器
+    if (isNoteLinkHref(href)) {
+      const ref = parseNoteLinkHref(href);
+      if (!ref) return;
+      const failure = openNoteLink(ref);
+      if (failure) setNotice({ kind: "error", title: "无法打开笔记链接", body: failure });
+      return;
+    }
     void ipc.openExternalLink(href).catch((err: unknown) => showError("无法打开链接", toIpcError(err).message));
   };
 
@@ -2756,6 +2940,9 @@ export function App() {
     notesQueryRef.current = "";
     setNotesQuery("");
     setNoteHits(null);
+    setActiveNotebookId(null);
+    setActiveTagId(null);
+    setDateFilter(NO_DATE_FILTER);
     setPage("today");
     pageRef.current = "today";
     try {
@@ -2763,6 +2950,17 @@ export function App() {
       snapshotRef.current = ws;
       setSnapshot(ws);
       setTodayView(tv);
+      // 恢复替换了整个库（含 meta）：已保存的搜索跟着回到备份里的那份
+      void ipc
+        .savedSearchesGet()
+        .then((text) => {
+          const list = parseSavedSearches(text);
+          savedSearchesRef.current = list;
+          setSavedSearches(list);
+        })
+        .catch(() => {
+          // 忽略：按当前内存清单处理
+        });
       setNotice({ kind: "info", title: "已从备份恢复", body: "当前数据是备份时的内容。" });
     } catch (e) {
       showError("刷新数据失败", toIpcError(e).message);
@@ -2939,6 +3137,8 @@ export function App() {
         });
     },
     openShortcuts: () => setShortcutsOpen(true),
+    saveCurrentSearch: openSaveSearchSheet,
+    manageSavedSearches: openSavedSearchesManager,
   });
 
   // ---------- 全局键盘 ----------
@@ -3297,6 +3497,25 @@ export function App() {
     };
   }, []);
 
+  // 已保存的搜索（§33）：启动读一次 meta.saved_searches；读不到按空清单处理，不影响笔记页。
+  useEffect(() => {
+    let cancelled = false;
+    void ipc
+      .savedSearchesGet()
+      .then((text) => {
+        if (cancelled) return;
+        const list = parseSavedSearches(text);
+        savedSearchesRef.current = list;
+        setSavedSearches(list);
+      })
+      .catch(() => {
+        // 忽略：按空清单处理
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // 设置窗口里的恢复 / 永久删除会改共享数据：监听 workspace-changed 后重读快照与列表。
   useEffect(() => {
     let disposed = false;
@@ -3320,18 +3539,24 @@ export function App() {
   const noteTags = snapshot?.tags ?? EMPTY_TAGS;
   const activeTagName = activeTagId ? (noteTags.find((t) => t.id === activeTagId)?.name ?? null) : null;
   const notesScope = useMemo<NoteScope>(
-    () => ({ notebookId: activeNotebookId, tagName: activeTagName }),
-    [activeNotebookId, activeTagName],
+    () => ({ notebookId: activeNotebookId, tagName: activeTagName, date: dateFilter }),
+    [activeNotebookId, activeTagName, dateFilter],
   );
+  const todayStr = todayView?.date ?? "";
   const scopedNotesView = useMemo(
-    () => (notesView ? { rows: filterNotes(notesView.rows, notesScope) } : null),
-    [notesView, notesScope],
+    () => (notesView ? { rows: filterNotes(notesView.rows, notesScope, todayStr) } : null),
+    [notesView, notesScope, todayStr],
   );
   const scopedNoteHits = useMemo(
-    () => (noteHits ? noteHits.filter((h) => noteInScope(h.note, notesScope)) : null),
-    [noteHits, notesScope],
+    () => (noteHits ? noteHits.filter((h) => noteInScope(h.note, notesScope, todayStr)) : null),
+    [noteHits, notesScope, todayStr],
   );
-  const notesScopeText = scopeLabel(notesScope, notebooks);
+  const notesScopeText = scopeLabel(notesScope, notebooks, noteTags);
+  const notesDateLabel = dateFilterLabel(dateFilter, todayStr);
+  const savedSearchState = useMemo<SavedSearchState>(
+    () => ({ query: notesQuery.trim(), notebookId: activeNotebookId, tagName: activeTagName, date: dateFilter }),
+    [notesQuery, activeNotebookId, activeTagName, dateFilter],
+  );
   const scopedNotesCount =
     notesQueryRef.current.trim() !== ""
       ? (scopedNoteHits?.length ?? 0)
@@ -3530,6 +3755,19 @@ export function App() {
             current.filter((t) => t !== tag),
           );
         }}
+        noteTitles={noteTitleMap}
+        onOpenBacklink={openBacklink}
+        onUnlinkNoteLink={unlinkNoteLink}
+        onConvertMention={convertMention}
+        dateFilter={dateFilter}
+        dateLabel={notesDateLabel}
+        onOpenDateFilter={openDateFilter}
+        onClearDateFilter={clearDateFilter}
+        savedSearches={savedSearches}
+        savedState={savedSearchState}
+        onApplySavedSearch={applySavedSearch}
+        onSaveCurrentSearch={openSaveSearchSheet}
+        onManageSavedSearches={openSavedSearchesManager}
       />
     );
   } else if (page === "agent") {

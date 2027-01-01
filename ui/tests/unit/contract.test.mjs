@@ -122,7 +122,7 @@ test("contract.ts 的字段与 Rust 夹具一致", () => {
   assert.deepEqual(interfaceFields("NotesView"), ["rows"]);
   assert.deepEqual(interfaceFields("NoteSearchHit"), ["note", "snippet"]);
   assert.deepEqual(interfaceFields("TaskLinksView"), ["hidden_notes", "notes"]);
-  assert.deepEqual(interfaceFields("NoteLinksView"), ["hidden_tasks", "tasks"]);
+  assert.deepEqual(interfaceFields("NoteLinksView"), ["hidden_tasks", "mentions", "note_links", "tasks"]);
   assert.deepEqual(interfaceFields("TrashTaskRow"), ["deleted_at", "id", "title"]);
   assert.deepEqual(interfaceFields("TrashNoteRow"), ["deleted_at", "id", "title"]);
   assert.deepEqual(interfaceFields("TrashView"), ["notes", "tasks"]);
@@ -134,7 +134,7 @@ test("contract.ts 的字段与 Rust 夹具一致", () => {
   assert.deepEqual(interfaceFields("SettingsOpenRequest"), ["trash_kind", "view"]);
   assert.deepEqual(interfaceFields("ReviewSummary"), ["completed_tasks", "created_notes", "pending_plans"]);
   assert.deepEqual(interfaceFields("ReviewView"), ["completed_tasks", "created_notes", "from", "pending_plans", "summary", "to"]);
-  assert.deepEqual(interfaceFields("BackupCounts"), ["links", "note_revisions", "notes", "tasks", "trashed_notes", "trashed_tasks"]);
+  assert.deepEqual(interfaceFields("BackupCounts"), ["links", "note_links", "note_revisions", "note_tags", "notebooks", "notes", "tags", "tasks", "trashed_notes", "trashed_tasks"]);
   assert.deepEqual(interfaceFields("BackupCreated"), ["counts", "created_at", "path"]);
   assert.deepEqual(interfaceFields("BackupRestored"), ["counts", "pre_restore_backup_path", "restored_at"]);
   assert.deepEqual(interfaceFields("StartupStatus"), ["quarantined_files", "recovery_required"]);
@@ -293,10 +293,33 @@ function checkTaskLinksView(view, where) {
 }
 
 function checkNoteLinksView(view, where) {
-  assert.deepEqual(Object.keys(view).sort(), interfaceFields("NoteLinksView"), `${where}: 键集合与 NoteLinksView 不一致`);
+  // §33：note_links / mentions 为空时后端不序列化（skip_serializing_if），所以只要求必选字段齐全、不出现未知键
+  const allowed = interfaceFields("NoteLinksView");
+  const keys = Object.keys(view);
+  assert.ok(keys.every((k) => allowed.includes(k)), `${where}: 出现未知键 ${keys.join(",")}`);
+  assert.ok("tasks" in view && "hidden_tasks" in view, `${where}: 缺少必选字段`);
   assert.ok(Array.isArray(view.tasks));
   view.tasks.forEach((task, i) => checkTask(task, `${where}.tasks[${i}]`));
   assert.ok(Number.isInteger(view.hidden_tasks) && view.hidden_tasks >= 0);
+  if ("note_links" in view) {
+    assert.ok(Array.isArray(view.note_links), `${where}.note_links 必须是数组`);
+    view.note_links.forEach((row, i) => {
+      assert.deepEqual(Object.keys(row).sort(), ["anchor", "broken", "link_id", "note_id"], `${where}.note_links[${i}] 字段`);
+      assert.equal(typeof row.link_id, "string");
+      assert.equal(typeof row.note_id, "string");
+      assert.equal(typeof row.anchor, "string");
+      assert.equal(typeof row.broken, "boolean");
+    });
+  }
+  if ("mentions" in view) {
+    assert.ok(Array.isArray(view.mentions), `${where}.mentions 必须是数组`);
+    view.mentions.forEach((row, i) => {
+      assert.deepEqual(Object.keys(row).sort(), ["excerpt", "kind", "note_id"], `${where}.mentions[${i}] 字段`);
+      assert.equal(typeof row.note_id, "string");
+      assert.ok(row.kind === "title" || row.kind === "bracketed", `${where}.mentions[${i}].kind`);
+      assert.equal(typeof row.excerpt, "string");
+    });
+  }
 }
 
 test("task_links_view.json 符合 TaskLinksView 契约（可见关联笔记 + 隐藏计数）", () => {

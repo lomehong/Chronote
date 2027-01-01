@@ -191,9 +191,29 @@ export function viewTaskLinks(taskId: string): Promise<TaskLinksView> {
   return invoke<TaskLinksView>("view_task_links", { taskId });
 }
 
-/** 笔记关联条：可见关联任务 + 回收站隐藏计数（口径在 core）。 */
+/** 笔记关联条：可见关联任务 + 回收站隐藏计数（口径在 core）；§33 起另带反向链接与未链接提及。 */
 export function viewNoteLinks(noteId: string): Promise<NoteLinksView> {
   return invoke<NoteLinksView>("view_note_links", { noteId });
+}
+
+/** 把来源笔记正文里第一处指向目标笔记的提及（《标题》优先）改成 Markdown 链接（§33）。 */
+export function noteLinkAdd(noteId: string, targetId: string): Promise<boolean> {
+  return invoke<boolean>("note_link_add", { noteId, targetId });
+}
+
+/** 解除一条笔记链接：正文里还原成链接文字（§33）。 */
+export function noteLinkRemove(linkId: string): Promise<boolean> {
+  return invoke<boolean>("note_link_remove", { linkId });
+}
+
+/** 已保存的搜索（§33）：读 meta.saved_searches 的 JSON 文本。 */
+export function savedSearchesGet(): Promise<string> {
+  return invoke<string>("saved_searches_get");
+}
+
+/** 保存已保存的搜索：整个 JSON 数组替换写入 meta.saved_searches（§33）。 */
+export function savedSearchesSet(json: string): Promise<void> {
+  return invoke<void>("saved_searches_set", { json });
 }
 
 /** 关联已有对象（幂等：已关联返回 already_linked，不报错）。 */

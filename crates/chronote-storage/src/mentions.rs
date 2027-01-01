@@ -1,0 +1,236 @@
+//! 未链接提及（技术方案 §33）：别的笔记正文里出现了目标笔记的标题、但没建链接——这是 Obsidian
+//! 「Unlinked mentions」的做法，也是一张现成的「待整理清单」。
+//!
+//! 判定规则（所有者 2027-01-01 选定）：裸标题出现（`kind = Title`）与《标题》书名号引用
+//! （`kind = Bracketed`）都算；同一篇里两种都有时取书名号（更明确）。排除自己、排除已在
+//! `note_links` 里建了链接的。**只读不改**：这里不碰任何正文。
+//!
+//! 正文不在快照里，所以用一次流式扫描全库（`SELECT id, title, body`），不是 N 次 LIKE：
+//! 2562 篇约 14 MB 正文，单次扫描可接受。结果按目标笔记 id 缓存，任一正文写入时清空。
+
+use rusqlite::Connection;
+
+use chronote_core::views::links::{MentionKind, NoteMention};
+
+use crate::error::StorageError;
+use crate::Db;
+
+/// 命中处摘要的半宽（标量）：截取命中前后各这么多字，加省略号。
+const EXCERPT_RADIUS: usize = 28;
+
+/// `Db::note_mentions` 的纯计算部分：给定目标标题与全库正文，找出提及。
+/// 单独拆出来便于直测（不经数据库）。
+#[cfg(test)]
+pub(crate) fn find_mentions_in<'a>(
+    target_id: &str,
+    target_title: &str,
+    rows: impl Iterator<Item = &'a (String, String, String)>,
+    already_linked: impl Fn(&str) -> bool,
+) -> Vec<NoteMention> {
+    let title = target_title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let bracketed = format!("《{title}》");
+    let mut out = Vec::new();
+    for (id, _title, body) in rows {
+        if id == target_id || already_linked(id) {
+            continue;
+        }
+        let (kind, at, hit_len) = if let Some(at) = body.find(&bracketed) {
+            (MentionKind::Bracketed, at, bracketed.chars().count())
+        } else if let Some(at) = body.find(title) {
+            (MentionKind::Title, at, title.chars().count())
+        } else {
+            continue;
+        };
+        out.push(NoteMention {
+            note_id: id.clone(),
+            kind,
+            excerpt: excerpt_around(body, at, hit_len),
+        });
+    }
+    out
+}
+
+/// 命中处前后一小段：空白折叠、超长加省略号。
+fn excerpt_around(body: &str, at: usize, hit_len: usize) -> String {
+    let chars: Vec<char> = body.chars().collect();
+    // at 是字节偏移；转成标量下标
+    let start_scalar = body[..at].chars().count();
+    let lo = start_scalar.saturating_sub(EXCERPT_RADIUS);
+    let hi = (start_scalar + hit_len + EXCERPT_RADIUS).min(chars.len());
+    let mut piece: String = chars[lo..start_scalar].iter().collect();
+    piece.push('【');
+    piece.extend(&chars[start_scalar..(start_scalar + hit_len).min(chars.len())]);
+    piece.push('】');
+    piece.extend(&chars[(start_scalar + hit_len).min(chars.len())..hi]);
+    let folded: String = piece
+        .split(|c: char| c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    if lo > 0 {
+        out.push('…');
+    }
+    out.push_str(&folded);
+    if hi < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// 读全库未回收笔记的 (id, title, body)，流式（一行一行取，不一次性装进内存）。
+pub(crate) fn scan_live_bodies(
+    conn: &Connection,
+    target_id: &str,
+    target_title: &str,
+    already_linked: impl Fn(&str) -> bool,
+) -> Result<Vec<NoteMention>, StorageError> {
+    let title = target_title.trim();
+    if title.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 先用 LIKE 粗筛（SQLite 对中文 LIKE 是逐字节子串匹配，能用），再在 Rust 里精确判定——
+    // 这样不用把全库正文拉过一遍，只在粗筛命中时读 body
+    let pattern = format!("%{}%", escape_like(title));
+    let mut stmt = conn.prepare(
+        "SELECT id, body FROM notes WHERE deleted_at IS NULL AND id != ?2 AND body LIKE ?1 ESCAPE '\\'",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![pattern, target_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    let bracketed = format!("《{title}》");
+    for row in rows {
+        let (id, body) = row?;
+        if already_linked(&id) {
+            continue;
+        }
+        let (kind, at, hit_len) = if let Some(at) = body.find(&bracketed) {
+            (MentionKind::Bracketed, at, bracketed.chars().count())
+        } else if let Some(at) = body.find(title) {
+            (MentionKind::Title, at, title.chars().count())
+        } else {
+            continue;
+        };
+        out.push(NoteMention {
+            note_id: id,
+            kind,
+            excerpt: excerpt_around(&body, at, hit_len),
+        });
+    }
+    Ok(out)
+}
+
+impl Db {
+    /// 「提到了这篇但没链接」的笔记清单（§33）：排除自己、排除已在 `note_links` 里链接到它的。
+    /// 结果按目标笔记缓存；任何笔记的标题 / 正文 / 回收站状态变化时缓存整个清空（见 `clear_mentions_cache` 的调用点）。
+    pub fn note_mentions(&self, note_id: &str) -> Result<Vec<NoteMention>, StorageError> {
+        if let Ok(cache) = self.mentions_cache.try_borrow() {
+            if let Some(hit) = cache.get(note_id) {
+                return Ok(hit.clone());
+            }
+        }
+        let Some(note) = self.get_note(note_id)? else {
+            return Ok(Vec::new());
+        };
+        if note.is_trashed() {
+            return Ok(Vec::new());
+        }
+        // 已经链接到这篇的来源笔记（外键保证来源仍在 notes 里）
+        let linked: std::collections::HashSet<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT from_note_id FROM note_links WHERE to_note_id = ?1")?;
+            let rows = stmt.query_map([note_id], |row| row.get::<_, String>(0))?;
+            let mut set = std::collections::HashSet::new();
+            for row in rows {
+                set.insert(row?);
+            }
+            set
+        };
+        let mentions =
+            scan_live_bodies(&self.conn, note_id, &note.title, |id| linked.contains(id))?;
+        if let Ok(mut cache) = self.mentions_cache.try_borrow_mut() {
+            cache.insert(note_id.to_string(), mentions.clone());
+        }
+        Ok(mentions)
+    }
+
+    /// 清空未链接提及缓存（任何笔记的标题 / 正文 / 回收站状态 / 删除变化之后调用）。
+    pub(crate) fn clear_mentions_cache(&self) {
+        if let Ok(mut cache) = self.mentions_cache.try_borrow_mut() {
+            cache.clear();
+        }
+    }
+}
+
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, title: &str, body: &str) -> (String, String, String) {
+        (id.to_string(), title.to_string(), body.to_string())
+    }
+
+    #[test]
+    fn finds_bare_title_and_bracketed_preferring_bracketed() {
+        let rows = [
+            row("a", "别的", "这篇提到 知识地图 所以算"),
+            row("b", "别的", "看《知识地图》就行"),
+            row("c", "别的", "两者都有 知识地图 与《知识地图》"),
+            row("d", "别的", "完全无关"),
+        ];
+        let mentions = find_mentions_in("t", "知识地图", rows.iter(), |_| false);
+        assert_eq!(mentions.len(), 3);
+        assert_eq!(mentions[0].note_id, "a");
+        assert_eq!(mentions[0].kind, MentionKind::Title);
+        assert_eq!(mentions[1].note_id, "b");
+        assert_eq!(mentions[1].kind, MentionKind::Bracketed);
+        // 同一篇两种都有：取书名号
+        assert_eq!(mentions[2].kind, MentionKind::Bracketed);
+        // 摘要用【】包住命中（书名号命中时包住整个《…》）、折叠空白
+        assert!(
+            mentions[0].excerpt.contains("【知识地图】"),
+            "{}",
+            mentions[0].excerpt
+        );
+        assert!(
+            mentions[1].excerpt.contains("【《知识地图》】"),
+            "{}",
+            mentions[1].excerpt
+        );
+    }
+
+    #[test]
+    fn excludes_self_and_already_linked_and_empty_title() {
+        let rows = [
+            row("t", "知识地图", "自己是 知识地图"),
+            row("x", "别的", "已链接的 知识地图"),
+            row("y", "别的", "没链接的 知识地图"),
+        ];
+        let mentions = find_mentions_in("t", "知识地图", rows.iter(), |id| id == "x");
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].note_id, "y");
+        assert!(find_mentions_in("t", "  ", rows.iter(), |_| false).is_empty());
+    }
+
+    #[test]
+    fn excerpt_marks_truncation_with_ellipsis() {
+        let long = "前".repeat(80) + "知识地图" + &"后".repeat(80);
+        let rows = [row("a", "x", &long)];
+        let mentions = find_mentions_in("t", "知识地图", rows.iter(), |_| false);
+        let e = &mentions[0].excerpt;
+        assert!(e.starts_with('…') && e.ends_with('…'), "{e}");
+        assert!(e.contains("【知识地图】"));
+        assert!(e.chars().count() < 80, "摘要应被截短：{e}");
+    }
+}

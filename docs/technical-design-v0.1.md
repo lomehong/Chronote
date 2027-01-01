@@ -1755,3 +1755,71 @@ v0.2.11 及之前两条导入入口写在正文末尾的页脚格式完全确定
 ### 32.3 边界
 
 笔记正文里的互链不做；外部 Agent / MCP 不做（链接语法只约束内置助手的回答）；输入侧「@ 引用笔记」（v0.2.9 遗留）另批。助手工具数量不变（34 个）。
+
+## 33. 个人知识库：结构与链接（方向 A + B，2027-01-01，所有者批准）
+
+界面口径见 ui-design S28；验收记录 `docs/reports/knowledge-base-2027-01-01.md`。背景：所有者在 2027-01-01 提出「设计个人知识库」，并让从 GitHub 找灵感——要一个**给人用、也对个人助理型 Agent 友好**的知识库。调研（Obsidian 的反向链接 / 未链接提及 / 嵌套标签 / 保存搜索；Logseq、Anytype 的标签即类型；思源、Trilium；Basic Memory 的「Markdown 正文 + MCP」双接口；Khoj 的本地检索）后定了三层方向：**A 结构与链接**（本批全做）、**B Agent 检索层**（本批做 `get_note_outline` 与提示词联动）、**C 语义层**（向量检索，缓行）。所有者选定的取舍：未链接提及按「标题 + 《书名号》引用」判定；笔记互链**写进正文**（正文是唯一真相，不另设可编辑的链接关系）；本批做方向 A 全做。
+
+这是又一次所有者批准的边界扩展：AGENTS §6 的「不扩展成层级笔记本组 / 工具数 34 不变」与技术方案 §32.3 的「笔记正文里的互链不做」据此修订；数据库结构变更（schema v3 → v4、备份格式 v3 → v4），升级后首次打开自动迁移（先建 `note_links` 空表再整库回填），**回滚方式：恢复升级前的备份**（每日本地快照 / 手动备份都可）。
+
+### 33.1 数据模型与迁移（schema v4）
+
+- **`SCHEMA_VERSION = "4"`**。新表（`NOTE_LINKS_SQL`，同时并进全新库的 `SCHEMA_SQL`）：
+
+  ```sql
+  CREATE TABLE note_links (
+    id           TEXT PRIMARY KEY,
+    from_note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    to_note_id   TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    anchor       TEXT NOT NULL DEFAULT '',      -- `h=…` / `t=…` 原样（不含前导 #）；无锚为空串
+    created_at   TEXT NOT NULL,
+    UNIQUE (from_note_id, to_note_id, anchor)   -- 同来源同目标同锚只一行
+  );
+  CREATE INDEX note_links_from ON note_links(from_note_id);
+  CREATE INDEX note_links_to   ON note_links(to_note_id);
+  ```
+
+- **正文是真相，`note_links` 是派生索引**：正文里 `[文字](chronote-note://<id>[#h=…|#t=…])` 的 Markdown 链接是唯一可编辑的真相；保存 / 新建 / 恢复历史版本 / 导入 / 恢复备份时由 `sync_note_links_tx`（或 `backfill_links_tx`）从正文重新解析并整组替换该来源的行（`DELETE FROM note_links WHERE from_note_id = ?` 再逐条 `INSERT OR IGNORE`）。**目标笔记永久删除时索引行随外键级联消失；指向不存在 / 已删除笔记的链接不建索引行、正文原样保留**（正文里点击时由 `openNoteLink` 提示「引用了不存在的笔记」）。目标在回收站 → 行还在，面板标灰（`broken`）。
+- **迁移链重构（三陷阱）**：`migrate()` 原来的 `Some("1") | Some("2")` 臂直接写 `SCHEMA_VERSION`，升到 4 后必须变成真正的链式：`Some(version @ ("1" | "2" | "3"))` 单事务里——`version == "1"` 先建 `note_revisions`（1→2）；`version == "1" || version == "2"` 再建笔记本 / 标签三表、回填默认笔记本、跑页脚迁移（2→3）；**所有分支**最后建 `NOTE_LINKS_SQL` + `backfill_links_tx`（3→4）→ 写版本号 4。测过的坑：① 不能只把 `Some("3")` 追加为新臂而让 v1/v2 臂继续直接盖版本号 4（那样会跳过 3→4）；② 另一处同类陷阱在备份恢复：`restore_backup` 的 `from_v3` 必须写成**字面量** `version >= 3`，不能写成 `>= VERSION`——否则恢复 v3 备份会在 v4 上误跑页脚迁移（把用户正文里像页脚的字吃掉）；回归测试 `schema_v3_database_migrates_to_v4_backfilling_link_index_without_footer_migration` 与 `restoring_v3_backup_backfills_links_without_footer_migration` 守着；③ `ui/src/shared/contract.ts` 的 `BackupCounts` 镜像从 v0.3.0 起就漏了 `notebooks` / `tags` / `note_tags` 三个字段（过期镜像），本批顺手补齐并加 `note_links`。
+- 回填：`backfill_links_tx(tx, now)` 先 `DELETE FROM note_links`，再扫全库 `(id, body)` 逐篇 `sync_note_links_tx`；幂等，逐篇建的索引行 `created_at` 取迁移时刻。
+
+### 33.2 存储读写
+
+- `note_links.rs`（存储）：`parse_note_links(body) -> Vec<OutgoingLink { to_note_id, anchor }>` 用 `pulldown-cmark` 事件流（只认 `Event::Start(Tag::Link { dest_url })`，代码块 / 行内代码天然不算；与渲染白名单同一套解析器，不用正则）；scheme 大小写不敏感、id 去空白、空 id 丢弃、同目标同锚去重；锚原样保留（未解码——定位由前端做）。`sync_note_links_tx(tx, note_id, body, now)`；`links_to_tx` / `links_from_tx` / `link_by_id_tx`；`strip_links_to(body, target)` 用 `into_offset_iter` 拿到每个指向目标格的链接的字节区间（从后往前替换成链接文字 `[《甲》](…)` → `《甲》`），不动别的链接。
+- `Db` 方法：`note_links_around(note_id) -> (Vec<NoteLink>, Vec<NoteLink>)`（反向、正向）；`note_link_add(note_id, target_id, target_title, now)`（把来源正文里**第一处**该目标的提及改成链接：优先 `《标题》` 整段换成 `[《标题》](chronote-note://<target>)`，其次裸标题；正文已含指向同一目标的链接则不动、返回 `false`；走 `update_note` 路径 → 旧内容记历史版本、`updated_at` 更新、索引同步）；`note_link_remove(link_id, now)`（`strip_links_to` 后走 `update_note`，同样记历史版本）。
+- `mentions.rs`（新）：「未链接提及」——`Db::note_mentions(note_id)`：目标须存在且不在回收站（否则空）；先查 `note_links` 得到「已链接到目标」的来源集合；`scan_live_bodies` 用一条 `SELECT id, body FROM notes WHERE deleted_at IS NULL AND id != ?2 AND body LIKE ?1 ESCAPE '\'` 粗筛（`escape_like` 转义 `\ % _`），再在 Rust 里精确判定：`body.find("《标题》")` 优先 → `MentionKind::Bracketed`，否则 `body.find(title)` → `MentionKind::Title`（同一篇两种都有取书名号）；排除自己、排除已链接的来源（**已链接的来源整篇不再算未链接提及**，哪怕它里面还有没链的裸标题）。摘要 `excerpt_around`：命中前后各 28 个标量、空白折叠成一格、超长加首尾 `…`、命中用 `【】` 包住（书名号命中时包住整个 `《…》`——命中长度按实际匹配段算，不是按标题字数）。**缓存**：`Db.mentions_cache: RefCell<HashMap<target_id, Vec<NoteMention>>>`，命中直接返回克隆；任何笔记的标题 / 正文 / 回收站状态 / 删除变化之后 `clear_mentions_cache()` 整体清空（调用点：`create_note` / `create_note_in` / `update_note(changed)` / `restore_note_revision(changed)` / `trash_note` / `restore_note` / `purge_note` / `create_note_linked` / `import_notes` / `restore_backup` / `perf_seed`）。跨来源的提及天然受别的笔记写入影响，所以是整体清空而不是按 key 失效。
+- **分层标签（不改表）**：约定标签名里的 `/` 表示层级（`主题/子主题`；`validate_structure_name` 本来就允许 `/`）。`chronote-core::tag` 加纯函数 `tag_ancestors(name)`（由外向内的祖先名）与 `tag_in_scope(tag, scope_name)`（相等，或按 `/` 段是其子孙：选 `AI` 命中 `AI/硬件`，选 `AI/硬` 不命中 `AI/硬件`）。**`tag_rename` 级联**：在同一个事务里取出全部 `(id, name)`——自己改成新名，所有 `旧名/…` 的子孙改成 `新名/…`（后缀保留），新名超过 50 个标量 → validation「重命名后的子标签名超过 50 个字。」，目标名与改名集合之外的已有标签冲突 → validation「已存在同名标签。」，任一步失败整体回滚。笔记上的标签不受影响（`note_tags` 引用 `tag_id`，名字只在 `tags` 表里一份，改名全库自然生效）。`tags.rs` 的 `tag_descendant_count` 在前端版本 `tagTree.ts::tagDescendantCount` 里供界面提示。
+- `backup.rs`：`VERSION = 4`。`BackupData` / `BackupCounts` 增 `note_links`（`default + skip_serializing_if = "Vec::is_empty"` → 旧校验和不变）；规范化排序键 `(from_note_id, to_note_id, anchor)`；`check_structure` 校验链接：id 非空且唯一、`created_at` 是 UTC 时间戳、两端笔记都在备份的 `notes` 里、三元组不重复；**`version < 4` 的数据里出现 `note_links` → 拒绝**（invalid「旧版本备份的数据里不应包含笔记链接。」）。读库带出全部行（按 `from,to,anchor` 排序）；恢复时先 `DELETE FROM note_links`（在清 notes 前、外键顺序），notes 插完后：备份带链接段 → 逐行 `INSERT`（保留原 id / created_at / anchor）；备份不带链接段（v3 及更早，或 v4 但空）→ `backfill_links_tx(tx, now)` 从正文重建索引。
+
+### 33.3 应用壳与工具
+
+- **`view_note_links` 变 async**（`run_snapshot_write` 之外的只读路径）：`spawn_blocking` 里先在快照读锁下算任务关联（口径仍在 core `view_note_links`）与「快照里哪些笔记还活着」，**释放快照锁后**再拿 `db.lock()`（与写路径的加锁顺序不交叉，避免死锁）——`note_links_around` 取反向链接（来源在回收站 → `broken: true`），`note_mentions` 取未链接提及，填进 `NoteLinksView.note_links` / `mentions`；笔记不存在或在回收站 → 空视图。core 的 `NoteLinksView` 增两个字段，保持 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`——空时旧夹具与校验和不变（夹具未重生成）。
+- **新命令 4 个**（原计划的 `note_mentions` / `note_outline` 不单独开 IPC：提及已随 `view_note_links` 返回、大纲只作为工具 `get_note_outline` 的内部实现 `chronote_markdown::outline`——界面没有别的调用点，结构守卫第 8 条不允许没人调用的命令）：
+  - `note_link_add(note_id, target_id)` → 目标须存在且不在回收站（否则 NotFound；标题以库里为准，不信前端传的），走 `run_snapshot_write`，返回是否改了正文（改了才重建快照）。
+  - `note_link_remove(link_id)` → 同上，返回是否改了正文。
+  - `saved_searches_get() -> String`：读 `meta.saved_searches`（形状不合法 / 缺省 → `"[]"`）。
+  - `saved_searches_set(json)`：形状校验（不超过 64 KiB、JSON 数组、至多 100 项、每项带非空字符串 `id` 与 `name`）后整串写入 `meta.saved_searches`；不重建快照。`saved_searches` 是 meta 键（照 `agent_sessions` 先例，不加表）；**恢复备份整体替换库（含 meta）后，前端重读一次 `saved_searches_get`**。
+- **工具 +1 → 35**：`get_note_outline(note_id)`（只读）返回 `{ note_id, title, headings: [{ level, text }] }`。`chronote-markdown::outline(body) -> Vec<OutlineHeading>` 从**原始 Markdown** 解析标题（h1–h6 保真——渲染时 h4–h6 会降成 h3，不能用渲染后的 HTML 反推；代码块里的 `#` 不算；行内代码 / 强调只取文字、空白折叠、空标题跳过；软换行当一个空格）。`tools.rs` 四处同步（`tool_defs` / `execute_tool` / `is_read_only` / 计数断言 34→35）＋新测试 `get_note_outline_is_a_read_only_tool`（同时断言 `note_link_add` 不是只读工具名）。**提示词规则 10** 补一句「章节标题先用 get_note_outline 拿到，不要凭记忆写 #h= 链接」（`prompt.rs` 测试断言包含 `get_note_outline`）。
+
+### 33.4 前端
+
+- **正文互链可点**：`App.handlePreviewClick` 先认 `chronote-note://`（`isNoteLinkHref` → `parseNoteLinkHref`）→ `openNoteLink(ref)`（复用 §32 全套：离开保护 → 范围里看不到才清范围（`noteInScope` 现在把日期筛选也算进范围）并清搜索 → 切笔记页打开 → 预览就绪后定位章节 / 文字）；失败文案走笔记页自己的 `setNotice`（此时已经在笔记页）。外链仍走 `openExternalLink`；编辑态不处理。
+- **反向链接面板**（`#note-links` 区，接在关联任务胶囊之后、两个关联按钮之前）：两组各占整行（`.note-links-group`，`data-links-group="backlinks" | "mentions"`）——「链接到这篇的笔记 N」：来自 `NoteLinksView.note_links`，芯片标题取 `noteTitles`（App 从快照建的全量 id→标题表，含回收站）；来源在回收站（`broken`）→ 划线淡色；点击芯片 `onOpenBacklink(noteId, anchor)` 跳来源笔记（**锚是来源指向「这篇」的章节 / 原句，在来源那篇里没有意义——只跳笔记本身，不定位**）；× 调 `note_link_remove` 解除。 「提到了这篇但未链接 N」：每行 = 来源标题（点击跳转）+ 摘要（`【】` 高亮命中，超长省略）+「转为链接」按钮（`note_link_add(source, 当前笔记)`）。两组都空时整段不出现。
+- **解除 / 转为链接之后**：`withNoteGuard`（先落盘当前编辑）→ IPC → `reloadStructure()`（重读快照 + 刷新笔记列表；快照变了 `view_note_links` 的 effect 自然重取，两组随之更新）→ 提示条说明（「已转为链接」「已解除链接」），旧版本在历史版本里可查。解除时若来源正是当前打开的笔记（自链接）→ 重新 `loadNote` 读回改动后的正文。
+- **分层标签**：`ui/src/notes/tagTree.ts`（纯函数，node --test 直测）：`buildTagTree(tags)` 按 `/` 分段建树——只有子标签没有同名父标签时**合成 `id: null` 的分组节点**（只作分组，不可选范围）；`notes` 是直接贴着该标签的活笔记数，`total` 是含子孙的合计；`tagDescendantCount(tags, name)`。侧栏 `NotebookRail` 的标签区改为按树渲染：每行缩进 `depth * 14px`、有子节点的行前加折叠箭头（`data-action="tag-toggle"`、`aria-expanded`，折叠状态在组件内 `Set<key>`，默认全展开）；真实标签行显示末段名 + `total` 计数（父标签行显示「含子孙」合计），合成节点是纯文字行（`title="分组（没有同名标签）"`）。`data-tag-path`（完整路径）、`data-depth`、真实行上的 `data-tag-id` 保留给走查。**选父标签的范围**：`noteFilter.ts` 的 `tagInScope` 改为按 `/` 段的前缀匹配（`noteInScope` 用 `row.tags.some(tagInScope)`）；`scopeLabel` 给有子标签的父标签加「（含子标签）」（`#AI（含子标签）`）。标签管理面板（`TagManager.tsx`）也按树形顺序展开（缩进 + 含子孙计数）；重命名正在编辑父标签时显示「将同时重命名 N 个子标签」（`[data-cascade]`）；底部有「按年份批量删除（N 个）」（只挑名字恰好是 4 位数字的**顶层**标签；两段式确认「确认删除 N 个年份标签？只从笔记上摘掉标签，不删笔记。」→ 逐个 `tag_delete`；**年份标签不自动删**——那是用户的数据）。
+- **日期筛选**（纯客户端，按本地日历日期）：`noteFilter.ts` 新增 `NoteDateFilter { field: "updated" | "created", kind: "any" | "thisYear" | "lastYear" | "custom", from, to }`、`NO_DATE_FILTER`、`normalizeDateFilter`、`dateFilterActive`、`dateFilterLabel`（`本年（按更新）` / `2026-01-01 ~ 2026-02-01（按创建）` / `2026-01-01 起` / `截至 …`）、`noteInDateFilter(row, date, today)`（时间戳经 `localDateOf` 转本地日期再比年份 / 区间，两端含；没有时间戳的行不命中；与笔记本 / 标签取交集）。`NoteScope` 增 `date?`；`noteInScope(row, scope, today)` / `filterNotes(rows, scope, today)` 多一个 `today` 参数（缺省 `""`）。弹出面板 `NoteDateFloat`（`FloatLayer` 的新 kind `"noteDate"`，App 管状态）：头部摘要（`dateFilterLabel`）+「按哪个时间」（更新时间 / 创建时间两枚 chip）+「时间范围」（任意时间 / 本年 / 去年 / 自定义区间四枚 chip）+ 自定义时的两个 `<input type="date">`（`#note-date-from` / `#note-date-to`，起晚于止时本地校验报红、不应用）+ 底部「清除筛选」（立即应用 `NO_DATE_FILTER` 并关闭）/「应用」。列表头搜索框左侧加日历按钮（`#notes-date-btn`，生效时高亮），生效时范围芯片行多一枚日期芯片（`[data-date-chip]`，点文字改、点 × 清）。筛选到 0 篇且不是因为搜索词时显示「当前筛选下没有笔记」+「清除筛选」（清笔记本 / 标签 / 日期）。
+- **已保存的搜索 / 智能视图**：`ui/src/notes/savedSearches.ts`（纯逻辑，直测）：`SavedSearch { id, name, query, notebookId, tagName, date }`、`parseSavedSearches`（坏 JSON / 非数组 → `[]`；丢弃缺 id / name 的项；字段类型不对收敛为默认——容错，永不抛）、`serializeSavedSearches`、`matchesSavedSearch(saved, current)`（四项全等才算生效——侧栏用它高亮，所以不需要单独「当前选中哪个视图」的状态）、`describeSavedSearch`（`工作 · #AI · 本年（按更新） · 搜“复盘”`）、`newSavedSearchId`。App 启动读一次 `saved_searches_get`；`applySavedSearch(id)` 恢复：笔记本 id 还在才用（否则 null）、按名字找回标签 id（找不到 → 不筛该标签）、`setDateFilter(saved.date)`、`applyNotesQuery(saved.query)`（走正常搜索调度）。保存：`openSaveSearchSheet()`（Sheet：摘要一行 + 名字输入 `#save-search-name` +「保存视图」`data-action="save-search-confirm"`；空名 / 重名给文案就地报错；默认名 = 搜索词或「视图 N」）→ `saveSavedSearches(next)` 写 `saved_searches_set` 并更新 ref + state。管理：`openSavedSearchesManager()`（Sheet：每行名字 + 说明 +「应用」+「删除」；删除后重读 ref 重渲染）。侧栏「全部笔记」下新增「已保存的搜索」区（标题行带 + 按钮 `data-action="save-search"`；行 `data-saved-search` + `.is-active`；空时「没有已保存的视图」；非空时「管理已保存的搜索」）。**命令面板 21 → 23 条**（v0.2.8 后基线是 21）：`save-search`「保存当前搜索为视图…」、`manage-saved-searches`「管理已保存的搜索…」（`paletteCommands.ts` 的 `PaletteHandlers` 加两个回调；`palette.test.mjs` 断言更新到 23 并验「智能视图」能搜到两条）。
+- **恢复备份后**：`applyExternalRestore` 清空 `activeNotebookId` / `activeTagId` / `dateFilter` 并重读已保存的搜索（meta 也被备份整体替换）。
+
+### 33.5 界面（S28）
+
+见 ui-design S28：反向链接 / 提及两组在 `#note-links` 里的排布与文案、分层标签树与折叠、日期芯片与面板、已保存的搜索区与两个 sheet、标签管理的级联提示与年份批量删除。
+
+### 33.6 边界与不做
+
+- 分层标签只认名字里的 `/`：不建标签层级表、不做标签组 / 颜色 / 批量改标签；重命名级联只按名字前缀（`旧名/…`）在 `tag_rename` 里完成；不做「删父标签连带删子标签」（删一个标签只摘它自己的行，子标签与笔记不动）。
+- 笔记互链**写进正文**、正文是唯一真相；`note_links` 只是派生索引（不提供独立增删关系的 API）；不做「孤链清理器」、不做图谱视图、不做链接的拖拽 / 批量整理。
+- 未链接提及只认「裸标题」与《标题》两种精确出现（不做拼音 / 近义 / 部分匹配）；摘要是纯文本片段（不含渲染）。
+- 日期筛选纯客户端（列表里已有的 `created_at` / `updated_at`），不改后端列表口径、不加 SQL 筛选参数；已保存的搜索只存 JSON 组合（不做查询语法 / 布尔表达式）。
+- 语义层（向量 / embedding 检索）**不做**：FTS5 仍按性能文档的证据门控未启用；本批搜索仍走 §31 之前的 `LIKE` 路径。
+- 工具数 35（只新增只读的 `get_note_outline`）；不给助手加笔记链接 / 标签管理的写工具；`note_links` 的索引与反向链接只读给工具（`get_note` 的正文里自带链接语法，大纲工具给标题）。

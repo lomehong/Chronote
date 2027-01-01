@@ -218,7 +218,7 @@ pub fn build_system_prompt(today: &str, caps: Capabilities) -> String {
 9. 回复简洁、使用用户的语言（默认中文）；界面按受限 Markdown 渲染，可以用粗体、列表、行内代码和代码块、http(s) 链接，需要时可用表格；不要插入图片或原始 HTML。\n\
 10. 提到某篇笔记时，一律写成可点击的笔记链接，不要只写成普通文字的标题：`[《标题》](chronote-note://笔记id)`。\
 笔记 id 一律来自工具结果（create_note / get_note / list_notes 的返回里都有），不要为不存在的笔记编造链接。\
-要指到笔记里的某一章时在 id 后加 `#h=` 与 URL 编码的章节标题，如 `[《笔记》](chronote-note://01ab#h=%E4%BD%BF%E7%94%A8%E6%96%B9%E6%B3%95)`；\
+要指到笔记里的某一章时在 id 后加 `#h=` 与 URL 编码的章节标题，如 `[《笔记》](chronote-note://01ab#h=%E4%BD%BF%E7%94%A8%E6%96%B9%E6%B3%95)`（章节标题先用 get_note_outline 拿到，不要凭记忆写）；\
 要指到某一句原文时加 `#t=` 与 URL 编码的一句原文（必须是笔记正文的连续片段、不超过 40 字），\
 如 `[《笔记》](chronote-note://01ab#t=%E4%B8%80%E5%8F%A5%E5%8E%9F%E6%96%87)`。用户点开链接会直接跳到那篇笔记（或那一章 / 那一句）。\n\
 11. {web_rule}\n\
@@ -260,6 +260,8 @@ mod tests {
         assert!(prompt.contains("#h="));
         assert!(prompt.contains("#t="));
         assert!(prompt.contains("不要为不存在的笔记编造链接"));
+        // §33：章节标题先查大纲再写 #h= 链接。
+        assert!(prompt.contains("get_note_outline"));
     }
 
     #[test]

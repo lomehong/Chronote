@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { TaskRow } from "./contract.ts";
 import { isImeComposing, setCaretEnd } from "./dom.ts";
+import { dateFilterLabel, NO_DATE_FILTER, type NoteDateFilter, type NoteDateKind } from "../notes/noteFilter.ts";
 import { fmtMDW, isoOf, parseIsoDate, relDay } from "./format.ts";
 import { Icon } from "./icons.tsx";
 
@@ -37,6 +38,16 @@ export interface CalendarFloat {
   selected: string | null;
   today: string;
   onPick: (iso: string) => void;
+  onClose: (restoreFocus: boolean) => void;
+}
+
+/** 笔记列表的日期筛选（§33）：任意时间 / 本年 / 去年 / 自定义区间 + 按更新时间 / 创建时间（纯客户端过滤）。 */
+export interface NoteDateFloat {
+  kind: "noteDate";
+  anchor: HTMLElement;
+  today: string;
+  filter: NoteDateFilter;
+  onApply: (filter: NoteDateFilter) => void;
   onClose: (restoreFocus: boolean) => void;
 }
 
@@ -140,7 +151,7 @@ export interface StructurePickerFloat {
   onClose: (restoreFocus: boolean) => void;
 }
 
-export type FloatState = MenuFloat | CalendarFloat | NewTaskFloat | ScheduleFloat | LinkPickerFloat | LinkedTaskFloat | StructurePickerFloat;
+export type FloatState = MenuFloat | CalendarFloat | NoteDateFloat | NewTaskFloat | ScheduleFloat | LinkPickerFloat | LinkedTaskFloat | StructurePickerFloat;
 
 export function FloatLayer({ float }: { float: FloatState }) {
   const elRef = useRef<HTMLDivElement>(null);
@@ -173,6 +184,7 @@ export function FloatLayer({ float }: { float: FloatState }) {
   let body;
   if (float.kind === "menu") body = <MenuBody elRef={elRef} float={float} />;
   else if (float.kind === "calendar") body = <CalendarBody elRef={elRef} float={float} />;
+  else if (float.kind === "noteDate") body = <NoteDateBody elRef={elRef} float={float} />;
   else if (float.kind === "newTask") body = <NewTaskPopBody elRef={elRef} float={float} />;
   else if (float.kind === "schedule") body = <ScheduleBody elRef={elRef} float={float} />;
   else if (float.kind === "linkPicker") body = <LinkPickerBody elRef={elRef} float={float} />;
@@ -343,6 +355,140 @@ function CalendarBody({
   return (
     <div ref={elRef} className="float cal" role="dialog" aria-label="选择日期">
       <CalendarPanel selected={float.selected} today={float.today} onPick={float.onPick} />
+    </div>
+  );
+}
+
+const NOTE_DATE_KINDS: readonly { kind: NoteDateKind; label: string }[] = [
+  { kind: "any", label: "任意时间" },
+  { kind: "thisYear", label: "本年" },
+  { kind: "lastYear", label: "去年" },
+  { kind: "custom", label: "自定义区间" },
+];
+
+/** 笔记日期筛选面板（§33）：维度（更新 / 创建）× 范围（任意 / 本年 / 去年 / 自定义）。 */
+function NoteDateBody({
+  elRef,
+  float,
+}: {
+  elRef: RefObject<HTMLDivElement | null>;
+  float: NoteDateFloat;
+}) {
+  const [draft, setDraft] = useState<NoteDateFilter>(float.filter);
+  const [error, setError] = useState("");
+  const custom = draft.kind === "custom";
+  const invalidCustom = custom && draft.from !== "" && draft.to !== "" && draft.from > draft.to;
+  const summary = dateFilterLabel(draft, float.today);
+
+  useEffect(() => {
+    elRef.current?.querySelector<HTMLElement>(".note-date-kind .chip.is-on")?.focus();
+  }, [elRef]);
+
+  const apply = (): void => {
+    if (invalidCustom) {
+      setError("起始日期不能晚于结束日期。");
+      return;
+    }
+    setError("");
+    float.onApply(draft.kind === "custom" ? draft : { ...draft, from: "", to: "" });
+    float.onClose(true);
+  };
+
+  return (
+    <div ref={elRef} className="float note-date-pop" role="dialog" aria-label="按日期筛选笔记">
+      <div className="note-date-head">
+        <span className="note-date-title">按日期筛选</span>
+        <span className="note-date-summary" data-date-summary>{summary}</span>
+      </div>
+      <div className="note-date-row note-date-field" role="group" aria-label="按哪个时间">
+        <button
+          type="button"
+          className={draft.field === "updated" ? "chip is-on" : "chip"}
+          data-date-field="updated"
+          aria-pressed={draft.field === "updated"}
+          onClick={() => setDraft((d) => ({ ...d, field: "updated" }))}
+        >
+          更新时间
+        </button>
+        <button
+          type="button"
+          className={draft.field === "created" ? "chip is-on" : "chip"}
+          data-date-field="created"
+          aria-pressed={draft.field === "created"}
+          onClick={() => setDraft((d) => ({ ...d, field: "created" }))}
+        >
+          创建时间
+        </button>
+      </div>
+      <div className="note-date-row note-date-kind" role="group" aria-label="时间范围">
+        {NOTE_DATE_KINDS.map((entry) => (
+          <button
+            key={entry.kind}
+            type="button"
+            className={draft.kind === entry.kind ? "chip is-on" : "chip"}
+            data-date-kind={entry.kind}
+            aria-pressed={draft.kind === entry.kind}
+            onClick={() => {
+              setDraft((d) => ({ ...d, kind: entry.kind }));
+              setError("");
+            }}
+          >
+            {entry.label}
+          </button>
+        ))}
+      </div>
+      {custom ? (
+        <div className="note-date-custom">
+          <label className="note-date-input">
+            <span>从</span>
+            <input
+              id="note-date-from"
+              type="date"
+              value={draft.from}
+              max={draft.to || undefined}
+              onChange={(e) => {
+                setDraft((d) => ({ ...d, from: e.target.value }));
+                setError("");
+              }}
+            />
+          </label>
+          <label className="note-date-input">
+            <span>到</span>
+            <input
+              id="note-date-to"
+              type="date"
+              value={draft.to}
+              min={draft.from || undefined}
+              onChange={(e) => {
+                setDraft((d) => ({ ...d, to: e.target.value }));
+                setError("");
+              }}
+            />
+          </label>
+        </div>
+      ) : null}
+      {error ? (
+        <p className="note-date-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="note-date-foot">
+        <button
+          type="button"
+          className="btn btn--plain btn--sm"
+          data-action="date-reset"
+          onClick={() => {
+            float.onApply(NO_DATE_FILTER);
+            float.onClose(true);
+          }}
+        >
+          清除筛选
+        </button>
+        <span className="spacer" />
+        <button type="button" className="btn btn--primary btn--sm" data-action="date-apply" onClick={apply}>
+          应用
+        </button>
+      </div>
     </div>
   );
 }

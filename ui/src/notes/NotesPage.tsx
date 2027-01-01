@@ -9,6 +9,9 @@ import { Icon } from "../shared/icons.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { charCount, saveStatusInfo, type NoteSaveState } from "./autosave.ts";
+import { dateFilterActive, type NoteDateFilter } from "./noteFilter.ts";
+import { describeSavedSearch, matchesSavedSearch, type SavedSearch, type SavedSearchState } from "./savedSearches.ts";
+import { buildTagTree, type TagTreeNode } from "./tagTree.ts";
 
 /** WebView2（Chromium 123+）支持 CSS `field-sizing: content`：textarea 高度随内容原生变化，不再用脚本测量。 */
 const NATIVE_FIELD_SIZING = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
@@ -114,6 +117,24 @@ export interface NotesPageProps {
   onPickNotebook: (anchor: HTMLElement) => void;
   onPickTags: (anchor: HTMLElement) => void;
   onRemoveTag: (tag: string) => void;
+  // ---------- 笔记互链与提及（§33） ----------
+  /** 反向链接 / 提及里显示对面笔记的标题（id → 标题；含回收站里的） */
+  noteTitles: Record<string, string>;
+  onOpenBacklink: (noteId: string, anchor: string) => void;
+  onUnlinkNoteLink: (linkId: string, sourceNoteId: string) => void;
+  onConvertMention: (sourceNoteId: string) => void;
+  // ---------- 日期筛选与已保存的搜索（§33） ----------
+  dateFilter: NoteDateFilter;
+  /** 日期筛选的芯片文案（dateFilterLabel 算好） */
+  dateLabel: string;
+  onOpenDateFilter: (anchor: HTMLElement) => void;
+  onClearDateFilter: () => void;
+  savedSearches: SavedSearch[];
+  /** 当前筛选状态（与已保存的搜索比对高亮） */
+  savedState: SavedSearchState;
+  onApplySavedSearch: (id: string) => void;
+  onSaveCurrentSearch: () => void;
+  onManageSavedSearches: () => void;
 }
 
 const MODE_OPTIONS: { value: "edit" | "preview"; label: string }[] = [
@@ -188,6 +209,11 @@ const NotebookRail = memo(
     onRenameCommit,
     onRenameCancel,
     onManageTags,
+    savedSearches,
+    savedState,
+    onApplySavedSearch,
+    onSaveCurrentSearch,
+    onManageSavedSearches,
   }: {
     notebooks: NotebookSummary[];
     tags: TagSummary[];
@@ -202,8 +228,14 @@ const NotebookRail = memo(
     onRenameCommit: (id: string, name: string) => Promise<string | null>;
     onRenameCancel: () => void;
     onManageTags: () => void;
+    savedSearches: SavedSearch[];
+    savedState: SavedSearchState;
+    onApplySavedSearch: (id: string) => void;
+    onSaveCurrentSearch: () => void;
+    onManageSavedSearches: () => void;
   }) {
     const [creating, setCreating] = useState(false);
+    const [collapsedTags, setCollapsedTags] = useState<Set<string>>(() => new Set());
     const [draft, setDraft] = useState("");
     const [renameDraft, setRenameDraft] = useState("");
     const [error, setError] = useState("");
@@ -255,6 +287,68 @@ const NotebookRail = memo(
       }
     };
 
+    // 分层标签（§33）：按 `/` 建树、父可折叠；父标签行显示「含子孙」合计
+    const tagTree = buildTagTree(tags);
+    const renderTagNode = (node: TagTreeNode): ReactNode => {
+      const hasChildren = node.children.length > 0;
+      const isCollapsed = collapsedTags.has(node.key);
+      const selectable = node.id !== null;
+      const active = node.id !== null && activeTagId === node.id;
+      return (
+        <div key={node.key} className="tag-node">
+          <div
+            className={active ? "rail-row tag-rail-row is-active" : "rail-row tag-rail-row"}
+            style={{ paddingLeft: `${8 + node.depth * 14}px` }}
+            data-tag-path={node.key}
+            data-depth={node.depth}
+          >
+            {hasChildren ? (
+              <button
+                type="button"
+                className="ibtn tag-toggle"
+                data-action="tag-toggle"
+                data-tag-path={node.key}
+                aria-label={`${isCollapsed ? "展开" : "收起"}子标签：${node.key}`}
+                aria-expanded={!isCollapsed}
+                onClick={() =>
+                  setCollapsedTags((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(node.key)) next.delete(node.key);
+                    else next.add(node.key);
+                    return next;
+                  })
+                }
+              >
+                <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} small />
+              </button>
+            ) : (
+              <span className="tag-toggle-space" aria-hidden="true" />
+            )}
+            {selectable ? (
+              <button
+                type="button"
+                className="rail-hit tag-hit"
+                data-tag-id={node.id ?? undefined}
+                onClick={() => onSelectTag(activeTagId === node.id ? null : node.id)}
+                title={hasChildren ? `${node.key}（含子标签，共 ${node.total} 篇）` : node.key}
+              >
+                <Icon name="tag" small />
+                <span className="rail-name">{node.name}</span>
+                <span className="count num">{node.total}</span>
+              </button>
+            ) : (
+              <span className="rail-hit tag-group-label" title="分组（没有同名标签）">
+                <Icon name="tag" small />
+                <span className="rail-name">{node.name}</span>
+                <span className="count num">{node.total}</span>
+              </span>
+            )}
+          </div>
+          {hasChildren && !isCollapsed ? node.children.map((child) => renderTagNode(child)) : null}
+        </div>
+      );
+    };
+
     return (
       <nav className="notebook-rail" id="notebook-rail" aria-label="笔记本与标签">
         <button
@@ -267,6 +361,50 @@ const NotebookRail = memo(
           <span className="rail-name">全部笔记</span>
           <span className="count num">{totalNotes}</span>
         </button>
+        <div className="rail-section rail-saved" aria-label="已保存的搜索">
+          <div className="rail-heading-row">
+            <span className="rail-heading">已保存的搜索</span>
+            <button
+              type="button"
+              className="ibtn rail-mini"
+              data-action="save-search"
+              aria-label="保存当前搜索为视图"
+              title="保存当前搜索为视图"
+              onClick={onSaveCurrentSearch}
+            >
+              <Icon name="plus" small />
+            </button>
+          </div>
+          {savedSearches.map((saved) => {
+            const active = matchesSavedSearch(saved, savedState);
+            return (
+              <button
+                key={saved.id}
+                type="button"
+                className={active ? "rail-row saved-row is-active" : "rail-row saved-row"}
+                data-saved-search={saved.id}
+                title={describeSavedSearch(saved, notebooks)}
+                onClick={() => onApplySavedSearch(saved.id)}
+              >
+                <Icon name="search" small />
+                <span className="rail-name">{saved.name}</span>
+              </button>
+            );
+          })}
+          {savedSearches.length === 0 ? <span className="rail-empty">没有已保存的视图</span> : null}
+          {savedSearches.length > 0 ? (
+            <button
+              type="button"
+              className="rail-row rail-manage-inline"
+              data-action="manage-saved"
+              onClick={onManageSavedSearches}
+            >
+              <Icon name="settings" small />
+              <span className="rail-name">管理已保存的搜索</span>
+            </button>
+          ) : null}
+        </div>
+        {savedSearches.length > 0 ? <div className="rail-sep" role="presentation" /> : null}
         {notebooks.map((nb) =>
           renamingId === nb.id ? (
             <div key={nb.id} className="rail-row is-renaming">
@@ -362,21 +500,7 @@ const NotebookRail = memo(
         <div className="rail-sep" role="presentation" />
         <div className="rail-section" aria-label="标签">
           <span className="rail-heading">标签</span>
-          {tags.map((tag) => (
-            <button
-              key={tag.id}
-              type="button"
-              className={activeTagId === tag.id ? "rail-row is-active" : "rail-row"}
-              data-tag-id={tag.id}
-              onClick={() => onSelectTag(activeTagId === tag.id ? null : tag.id)}
-            >
-              <Icon name="tag" small />
-              <span className="rail-name" title={tag.name}>
-                {tag.name}
-              </span>
-              <span className="count num">{tag.notes}</span>
-            </button>
-          ))}
+          {tagTree.map((node) => renderTagNode(node))}
           {tags.length === 0 ? <span className="rail-empty">还没有标签</span> : null}
         </div>
         <button type="button" className="rail-row rail-manage" data-action="manage-tags" onClick={onManageTags}>
@@ -399,7 +523,12 @@ const NotebookRail = memo(
     prev.onCreateNotebook === next.onCreateNotebook &&
     prev.onRenameCommit === next.onRenameCommit &&
     prev.onRenameCancel === next.onRenameCancel &&
-    prev.onManageTags === next.onManageTags,
+    prev.onManageTags === next.onManageTags &&
+    prev.savedSearches === next.savedSearches &&
+    prev.savedState === next.savedState &&
+    prev.onApplySavedSearch === next.onApplySavedSearch &&
+    prev.onSaveCurrentSearch === next.onSaveCurrentSearch &&
+    prev.onManageSavedSearches === next.onManageSavedSearches,
 );
 
 export function NotesPage(props: NotesPageProps) {
@@ -559,6 +688,28 @@ export function NotesPage(props: NotesPageProps) {
           </div>
         </div>
       );
+    } else if (props.activeNotebookId !== null || props.activeTagId !== null || dateFilterActive(props.dateFilter)) {
+      listBody = (
+        <div className="empty" data-empty="filtered">
+          <Icon name="search" />
+          <p className="empty-title">当前筛选下没有笔记</p>
+          <p className="empty-text">换个筛选条件，或清除范围筛选看全部笔记。</p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="btn btn--sm"
+              data-action="clear-all-filters"
+              onClick={() => {
+                props.onSelectNotebook(null);
+                props.onSelectTag(null);
+                props.onClearDateFilter();
+              }}
+            >
+              清除筛选
+            </button>
+          </div>
+        </div>
+      );
     } else {
       listBody = (
         <div className="empty">
@@ -582,6 +733,9 @@ export function NotesPage(props: NotesPageProps) {
   );
   const linkedTasks = props.links?.tasks ?? [];
   const hiddenTasks = props.links?.hidden_tasks ?? 0;
+  const noteLinks = props.links?.note_links ?? [];
+  const mentions = props.links?.mentions ?? [];
+  const dateActive = dateFilterActive(props.dateFilter);
 
   return (
     <section className="page notes-page" id="page-notes" aria-labelledby="h-notes">
@@ -616,6 +770,11 @@ export function NotesPage(props: NotesPageProps) {
             onRenameCommit={props.onRenameNotebook}
             onRenameCancel={props.onRenameNotebookCancel}
             onManageTags={props.onManageTags}
+            savedSearches={props.savedSearches}
+            savedState={props.savedState}
+            onApplySavedSearch={props.onApplySavedSearch}
+            onSaveCurrentSearch={props.onSaveCurrentSearch}
+            onManageSavedSearches={props.onManageSavedSearches}
           />
         ) : null}
         <div className="notes-list-pane">
@@ -643,47 +802,86 @@ export function NotesPage(props: NotesPageProps) {
                 新建笔记
               </button>
             </div>
-            {props.activeNotebookId !== null || props.activeTagId !== null ? (
+            {props.activeNotebookId !== null || props.activeTagId !== null || dateActive ? (
               <div className="scope-row">
-                <button
-                  type="button"
-                  className="scope-chip"
-                  data-action="clear-scope"
-                  title={`${props.scopeText}（点击清除范围筛选）`}
-                  onClick={() => {
-                    props.onSelectNotebook(null);
-                    props.onSelectTag(null);
-                  }}
-                >
-                  <Icon name="search" small />
-                  <span className="scope-chip-name">{props.scopeText}</span>
-                  <Icon name="close" small />
-                </button>
+                {props.activeNotebookId !== null || props.activeTagId !== null ? (
+                  <button
+                    type="button"
+                    className="scope-chip"
+                    data-action="clear-scope"
+                    title={`${props.scopeText}（点击清除范围筛选）`}
+                    onClick={() => {
+                      props.onSelectNotebook(null);
+                      props.onSelectTag(null);
+                    }}
+                  >
+                    <Icon name="search" small />
+                    <span className="scope-chip-name">{props.scopeText}</span>
+                    <Icon name="close" small />
+                  </button>
+                ) : null}
+                {dateActive ? (
+                  <span className="scope-chip scope-chip--date" data-date-chip>
+                    <button
+                      type="button"
+                      className="scope-chip-main"
+                      data-action="edit-date-filter"
+                      title={`${props.dateLabel}（点击修改日期筛选）`}
+                      onClick={(e) => props.onOpenDateFilter(e.currentTarget)}
+                    >
+                      <Icon name="calendar" small />
+                      <span className="scope-chip-name">{props.dateLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ibtn scope-chip-clear"
+                      data-action="clear-date-filter"
+                      aria-label="清除日期筛选"
+                      onClick={props.onClearDateFilter}
+                    >
+                      <Icon name="close" small />
+                    </button>
+                  </span>
+                ) : null}
               </div>
             ) : null}
-            <span className="search">
-              <Icon name="search" />
-              <input
-                id="notes-q"
-                placeholder="搜索标题与正文"
-                aria-label="搜索笔记的标题与正文"
-                autoComplete="off"
-                value={props.query}
-                onChange={(e) => props.onQueryChange(e.target.value)}
-                onCompositionStart={() => props.onCompositionChange(true)}
-                onCompositionEnd={() => props.onCompositionChange(false)}
-              />
+            <div className="search-row">
               <button
                 type="button"
-                className="ibtn"
-                id="notes-clear-q"
-                aria-label="清空搜索"
-                hidden={!searching}
-                onClick={props.onClearSearch}
+                className={dateActive ? "date-btn is-active" : "date-btn"}
+                id="notes-date-btn"
+                data-action="note-date-filter"
+                aria-label={`日期筛选：${props.dateLabel}`}
+                title={`日期筛选：${props.dateLabel}`}
+                aria-haspopup="dialog"
+                onClick={(e) => props.onOpenDateFilter(e.currentTarget)}
               >
-                <Icon name="close" small />
+                <Icon name="calendar" small />
               </button>
-            </span>
+              <span className="search">
+                <Icon name="search" />
+                <input
+                  id="notes-q"
+                  placeholder="搜索标题与正文"
+                  aria-label="搜索笔记的标题与正文"
+                  autoComplete="off"
+                  value={props.query}
+                  onChange={(e) => props.onQueryChange(e.target.value)}
+                  onCompositionStart={() => props.onCompositionChange(true)}
+                  onCompositionEnd={() => props.onCompositionChange(false)}
+                />
+                <button
+                  type="button"
+                  className="ibtn"
+                  id="notes-clear-q"
+                  aria-label="清空搜索"
+                  hidden={!searching}
+                  onClick={props.onClearSearch}
+                >
+                  <Icon name="close" small />
+                </button>
+              </span>
+            </div>
           </div>
           <div
             ref={listRef}
@@ -855,6 +1053,87 @@ export function NotesPage(props: NotesPageProps) {
                       前往回收站
                     </button>
                   </span>
+                ) : null}
+                {noteLinks.length > 0 ? (
+                  <div className="note-links-group" data-links-group="backlinks">
+                    <span className="links-label">
+                      链接到这篇的笔记 <span className="count num">{noteLinks.length}</span>
+                    </span>
+                    {noteLinks.map((row) => {
+                      const title = props.noteTitles[row.note_id] ?? "（已删除的笔记）";
+                      return (
+                        <span
+                          key={row.link_id}
+                          className={row.broken ? "link-chip is-broken" : "link-chip"}
+                          data-backlink={row.note_id}
+                          data-link-id={row.link_id}
+                          data-anchor={row.anchor}
+                        >
+                          <button
+                            type="button"
+                            className="link-chip-title"
+                            data-action="open-backlink"
+                            data-note-id={row.note_id}
+                            title={row.broken ? `「${title}」在回收站里` : "打开这篇笔记"}
+                            onClick={() => props.onOpenBacklink(row.note_id, row.anchor)}
+                          >
+                            {title}
+                          </button>
+                          <button
+                            type="button"
+                            className="ibtn"
+                            data-action="unlink-note"
+                            data-link-id={row.link_id}
+                            aria-label={`解除链接：${title}`}
+                            onClick={() => props.onUnlinkNoteLink(row.link_id, row.note_id)}
+                          >
+                            <Icon name="close" small />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                {mentions.length > 0 ? (
+                  <div className="note-links-group" data-links-group="mentions">
+                    <span className="links-label">
+                      提到了这篇但未链接 <span className="count num">{mentions.length}</span>
+                    </span>
+                    <div className="mention-list">
+                      {mentions.map((m) => {
+                        const title = props.noteTitles[m.note_id] ?? "（已删除的笔记）";
+                        return (
+                          <div
+                            key={m.note_id}
+                            className="mention-row"
+                            data-mention-note={m.note_id}
+                            data-mention-kind={m.kind}
+                          >
+                            <button
+                              type="button"
+                              className="mention-source"
+                              data-action="open-mention"
+                              title="打开这篇笔记"
+                              onClick={() => props.onSelectNote(m.note_id)}
+                            >
+                              {title}
+                            </button>
+                            <span className="mention-excerpt" title={m.excerpt}>
+                              {m.excerpt}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn--plain btn--sm mention-convert"
+                              data-action="convert-mention"
+                              onClick={() => props.onConvertMention(m.note_id)}
+                            >
+                              转为链接
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 ) : null}
                 <button
                   type="button"

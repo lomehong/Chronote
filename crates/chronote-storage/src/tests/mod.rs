@@ -4,6 +4,7 @@ mod backup_test;
 mod import_test;
 mod links_test;
 mod locking_test;
+mod note_links_test;
 mod notes_test;
 mod perf_probe_test;
 mod revisions_test;

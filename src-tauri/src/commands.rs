@@ -17,8 +17,8 @@ use chronote_core::clock::{Clock, SystemClock};
 use chronote_core::note::{Note, NoteRevision, NoteRevisionSummary, NoteSummary};
 use chronote_core::task::{NewTask, Task};
 use chronote_core::views::links::{
-    view_note_links as project_note_links, view_task_links as project_task_links, NoteLinksView,
-    TaskLinksView,
+    view_note_links as project_note_links, view_task_links as project_task_links, LinkedNote,
+    NoteLinksView, TaskLinksView,
 };
 use chronote_core::views::notes::{
     live_notes as ordered_live_notes, NoteListRow, NoteSearchHit, NotesView,
@@ -497,16 +497,146 @@ pub fn view_task_links(
 }
 
 /// 笔记关联条（4.8）：可见关联任务（未完成在前、已完成在后）+ 回收站隐藏计数。
+/// §33 起另带两组笔记 ↔ 笔记信息：链接到这篇的笔记（反向链接，来自 `note_links` 索引）与
+/// 提到这篇但还没链接的笔记（未链接提及，`mentions`）。笔记不存在或已在回收站时返回空视图。
 #[tauri::command]
-pub fn view_note_links(
-    state: State<'_, AppState>,
+pub async fn view_note_links(app: AppHandle, note_id: String) -> Result<NoteLinksView, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // 快照锁只用来算任务关联与「哪些笔记还活着」；先释放再拿数据库锁（与写路径的加锁顺序不交叉）
+        let (mut view, live_notes, has_note) = {
+            let state = app.state::<AppState>();
+            let snapshot = state
+                .snapshot
+                .read()
+                .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
+            let has_note = snapshot
+                .notes
+                .iter()
+                .any(|n| n.id == note_id && !n.is_trashed());
+            let live: std::collections::HashSet<String> = snapshot
+                .notes
+                .iter()
+                .filter(|n| !n.is_trashed())
+                .map(|n| n.id.clone())
+                .collect();
+            (project_note_links(&snapshot, &note_id), live, has_note)
+        };
+        if !has_note {
+            return Ok(NoteLinksView::default());
+        }
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+        let (incoming, _outgoing) = db.note_links_around(&note_id).map_err(IpcError::from)?;
+        for link in incoming {
+            view.note_links.push(LinkedNote {
+                link_id: link.id,
+                // 来源笔记在回收站（或快照里已找不到）→ 面板标灰，不能当成可跳转的活链接
+                broken: !live_notes.contains(&link.from_note_id),
+                note_id: link.from_note_id,
+                anchor: link.anchor,
+            });
+        }
+        view.mentions = db.note_mentions(&note_id).map_err(IpcError::from)?;
+        Ok(view)
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台读取任务失败：{e}")))?
+}
+
+/// 把来源笔记正文里第一处指向目标笔记的提及（`《标题》` 优先、其次裸标题）改写成 Markdown 笔记链接（§33）。
+/// 走 `update_note` 路径：旧内容记入历史版本、更新 `updated_at`、同步链接索引。目标标题以库里为准。
+#[tauri::command]
+pub async fn note_link_add(
+    app: AppHandle,
     note_id: String,
-) -> Result<NoteLinksView, IpcError> {
-    let snapshot = state
-        .snapshot
-        .read()
-        .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
-    Ok(project_note_links(&snapshot, &note_id))
+    target_id: String,
+) -> Result<bool, IpcError> {
+    run_snapshot_write(app, move |db, now| {
+        let target = db.get_note(&target_id)?.ok_or(StorageError::NotFound)?;
+        if target.is_trashed() {
+            return Err(StorageError::NotFound);
+        }
+        let changed = db.note_link_add(&note_id, &target_id, &target.title, now)?;
+        Ok((changed, changed))
+    })
+    .await
+}
+
+/// 解除一条笔记链接（§33）：把来源笔记正文里指向目标的那处 Markdown 链接还原成链接文字，同样记历史版本。
+#[tauri::command]
+pub async fn note_link_remove(app: AppHandle, link_id: String) -> Result<bool, IpcError> {
+    run_snapshot_write(app, move |db, now| {
+        let removed = db.note_link_remove(&link_id, now)?;
+        Ok((removed, removed))
+    })
+    .await
+}
+
+/// 已保存的搜索（§33）：读取 `meta.saved_searches` 的 JSON 数组文本（缺省 / 损坏时返回 `[]`）。
+#[tauri::command]
+pub async fn saved_searches_get(app: AppHandle) -> Result<String, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+        let raw = db.meta_get("saved_searches").map_err(IpcError::from)?;
+        Ok::<String, IpcError>(match raw {
+            Some(text) if saved_searches_json_valid(&text) => text,
+            _ => "[]".to_string(),
+        })
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台读取任务失败：{e}")))?
+}
+
+/// 保存已保存的搜索（§33）：整个 JSON 数组替换写入 `meta.saved_searches`（只校验形状，不重建快照）。
+#[tauri::command]
+pub async fn saved_searches_set(app: AppHandle, json: String) -> Result<(), IpcError> {
+    if !saved_searches_json_valid(&json) {
+        return Err(IpcError {
+            code: "validation",
+            message: "已保存的搜索必须是有效的 JSON 数组（每项带非空 id 与 name，最多 100 条）。"
+                .to_string(),
+            field: None,
+            rule: None,
+        });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+        db.meta_set("saved_searches", &json).map_err(IpcError::from)
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))?
+}
+
+/// 已保存的搜索的 JSON 形状校验：数组、至多 100 条、每项是带非空字符串 id 与 name 的对象、文本不超过 64 KiB。
+fn saved_searches_json_valid(text: &str) -> bool {
+    if text.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return false;
+    };
+    if items.len() > 100 {
+        return false;
+    }
+    items.iter().all(|item| {
+        let Some(obj) = item.as_object() else {
+            return false;
+        };
+        matches!(obj.get("id").and_then(|v| v.as_str()), Some(id) if !id.trim().is_empty())
+            && matches!(obj.get("name").and_then(|v| v.as_str()), Some(name) if !name.trim().is_empty())
+    })
 }
 
 /// 关联任务与笔记（7.4、5.3-4）：已关联返回 `already_linked`，不报错、仍只有一条；两端须存在且在回收站外。

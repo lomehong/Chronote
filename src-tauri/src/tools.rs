@@ -118,6 +118,14 @@ pub fn tool_defs() -> Vec<ToolDef> {
             ),
         },
         ToolDef {
+            name: "get_note_outline",
+            description: "读取一篇笔记的标题大纲（只读，§33）：按原文顺序返回各章节的 level（1-6，对应 Markdown 的 # 个数）与标题文字。要写 #h= 章节链接前先用它拿到准确的章节标题。",
+            input_schema: schema(
+                json!({ "note_id": { "type": "string", "description": "笔记 ID" } }),
+                &["note_id"],
+            ),
+        },
+        ToolDef {
             name: "get_plan",
             description: "查看计划日视图或周视图（只读）。date 缺省为今天。",
             input_schema: schema(
@@ -842,6 +850,30 @@ fn get_note(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     }))
 }
 
+fn get_note_outline(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
+    let id = arg_str(args, "note_id")?;
+    let note = {
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| ToolError::new("数据库连接暂不可用"))?;
+        match db
+            .get_note(&id)
+            .map_err(|e| ToolError::from(IpcError::from(e)))?
+        {
+            Some(n) if !n.is_trashed() => n,
+            _ => return Err(ToolError::new(format!("笔记不存在或已移入回收站：{id}"))),
+        }
+    };
+    let headings = chronote_markdown::outline(&note.body);
+    Ok(json!({
+        "note_id": id,
+        "title": note.title,
+        "headings": to_value(&headings)?,
+    }))
+}
+
 fn get_plan(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
     let date = arg_opt_date(args, "date")?.unwrap_or_else(|| SystemClock.today_local());
     let mode = arg_opt_str(args, "mode")?.unwrap_or_else(|| "week".to_string());
@@ -1282,6 +1314,7 @@ pub fn is_read_only(name: &str) -> bool {
             | "get_task"
             | "list_notes"
             | "get_note"
+            | "get_note_outline"
             | "list_note_revisions"
             | "get_note_revision"
             | "get_plan"
@@ -1324,6 +1357,7 @@ pub fn execute_tool(
         "get_task" => get_task(app, args),
         "list_notes" => list_notes(app, args),
         "get_note" => get_note(app, args),
+        "get_note_outline" => get_note_outline(app, args),
         "get_plan" => get_plan(app, args),
         "get_review" => get_review(app, args),
         "create_task" => create_task(app, args),
@@ -1362,11 +1396,18 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn get_note_outline_is_a_read_only_tool() {
+        assert!(is_read_only("get_note_outline"));
+        assert!(!is_read_only("create_note"));
+        assert!(!is_read_only("note_link_add"));
+    }
+
+    #[test]
     fn tool_defs_are_unique_with_object_schemas() {
         let defs = tool_defs();
         let names: HashSet<&str> = defs.iter().map(|d| d.name).collect();
         assert_eq!(names.len(), defs.len(), "工具名不得重复");
-        assert_eq!(defs.len(), 34);
+        assert_eq!(defs.len(), 35);
         for def in &defs {
             assert!(!def.description.is_empty(), "{} 缺少说明", def.name);
             assert_eq!(
@@ -1386,6 +1427,7 @@ mod tests {
             "get_task",
             "list_notes",
             "get_note",
+            "get_note_outline",
             "create_task",
             "update_task",
             "set_task_status",

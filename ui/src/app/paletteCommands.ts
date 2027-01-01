@@ -18,6 +18,10 @@ export interface PaletteHandlers {
   /** 立即创建一份本地快照 */
   createSnapshotNow: () => void;
   openShortcuts: () => void;
+  /** 打开「保存当前搜索为视图」面板（§33） */
+  saveCurrentSearch: () => void;
+  /** 打开已保存的搜索管理面板（§33） */
+  manageSavedSearches: () => void;
 }
 
 /** 设置窗口的分区 id（与 SettingsApp 的 SettingsView、Rust `open_settings` 的校验一致）。 */
@@ -85,6 +89,18 @@ export function buildPaletteCommands(handlers: PaletteHandlers): PaletteCommand[
         run: () => handlers.openSettings(entry.view),
       }),
     ),
+    {
+      id: "save-search",
+      label: "保存当前搜索为视图…",
+      keywords: ["智能视图", "筛选", "保存搜索"],
+      run: handlers.saveCurrentSearch,
+    },
+    {
+      id: "manage-saved-searches",
+      label: "管理已保存的搜索…",
+      keywords: ["智能视图", "删除", "视图"],
+      run: handlers.manageSavedSearches,
+    },
     { id: "snapshot-now", label: "立即创建本地快照", keywords: ["备份"], run: handlers.createSnapshotNow },
     { id: "shortcuts", label: "打开快捷键速查", keywords: ["快捷键", "帮助", "?"], run: handlers.openShortcuts },
   ];

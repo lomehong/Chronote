@@ -112,7 +112,7 @@ test("movePaletteSelection：首尾循环，没有可选项时停在 0", () => {
   assert.equal(movePaletteSelection(2, 0, "ArrowDown"), 0);
 });
 
-test("buildPaletteCommands：二十一条命令，id 不重复，每条都调到对应的处理函数", () => {
+test("buildPaletteCommands：二十三条命令，id 不重复，每条都调到对应的处理函数", () => {
   const calls = [];
   const list = buildPaletteCommands({
     gotoPage: (page) => calls.push(`goto:${page}`),
@@ -124,8 +124,10 @@ test("buildPaletteCommands：二十一条命令，id 不重复，每条都调到
     openSettings: (view) => calls.push(`settings:${view}`),
     createSnapshotNow: () => calls.push("snapshot"),
     openShortcuts: () => calls.push("shortcuts"),
+    saveCurrentSearch: () => calls.push("save-search"),
+    manageSavedSearches: () => calls.push("manage-saved-searches"),
   });
-  assert.equal(list.length, 21);
+  assert.equal(list.length, 23);
   assert.equal(new Set(list.map((command) => command.id)).size, list.length, "id 不重复");
   for (const command of list) command.run();
   assert.deepEqual(calls, [
@@ -133,7 +135,7 @@ test("buildPaletteCommands：二十一条命令，id 不重复，每条都调到
     "new-task", "new-note", "capture", "focus-search",
     "theme:light", "theme:dark", "theme:system",
     "settings:general", "settings:data", "settings:trash", "settings:appearance", "settings:agent", "settings:about",
-    "snapshot", "shortcuts",
+    "save-search", "manage-saved-searches", "snapshot", "shortcuts",
   ]);
   // 几个常见的说法都能搜到对应的那一条
   assert.deepEqual(ids(rankCommands("备份", list)), ["settings:data", "snapshot-now"]);
@@ -142,4 +144,6 @@ test("buildPaletteCommands：二十一条命令，id 不重复，每条都调到
   // 「更新 / 升级」并进关于（2026-12-26）：只有关于这一条
   assert.deepEqual(ids(rankCommands("更新", list)), ["settings:about"]);
   assert.deepEqual(ids(rankCommands("升级", list)), ["settings:about"]);
+  // §33：已保存的搜索两条命令
+  assert.deepEqual(ids(rankCommands("智能视图", list)), ["save-search", "manage-saved-searches"]);
 });

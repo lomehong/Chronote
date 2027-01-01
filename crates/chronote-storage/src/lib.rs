@@ -9,6 +9,8 @@ mod error;
 mod footers;
 mod import;
 mod links;
+mod mentions;
+mod note_links;
 mod notebooks;
 mod notes;
 #[cfg(any(debug_assertions, test))]

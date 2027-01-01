@@ -125,3 +125,30 @@
 @container (max-width: 879px) {
   .note-links { padding: var(--sp-2) var(--sp-4); }
 }
+
+/* ---------- 笔记互链与未链接提及（§33） ---------- */
+.note-links-group { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.link-chip.is-broken .link-chip-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.mention-list { flex: 0 0 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mention-row { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; padding: 3px 6px; border-radius: var(--r-xs); background: var(--fill); }
+.mention-source {
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+  color: var(--blue);
+  cursor: pointer;
+  text-align: left;
+}
+.mention-excerpt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--label-2); }
+.mention-convert { flex: none; height: 22px; padding: 0 var(--sp-1); font-size: var(--fs-small); color: var(--blue); }
+@media (hover: hover) and (pointer: fine) {
+  .mention-source:hover { text-decoration: underline; }
+  .mention-convert:hover { background: color-mix(in srgb, var(--blue) 10%, transparent); }
+}

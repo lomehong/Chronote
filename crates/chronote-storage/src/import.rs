@@ -136,6 +136,9 @@ impl Db {
                 }
                 ids.push(note.id);
             }
+            // 批次内顺序插入：先插入的笔记若链接到同批后面的笔记，建行时目标还不存在——
+            // 批次结束后按正文重建一次出链索引补齐（§33）
+            crate::note_links::backfill_links_tx(tx, &now)?;
             Ok(NotesImported {
                 ids,
                 skipped_duplicates,
@@ -143,6 +146,7 @@ impl Db {
         })?;
         if !outcome.ids.is_empty() {
             self.clear_note_excerpt_cache();
+            self.clear_mentions_cache();
         }
         Ok(outcome)
     }

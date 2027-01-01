@@ -72,26 +72,63 @@ impl Db {
     }
 
     /// 重命名标签：所有贴着它的笔记自动跟着变（标签按名字引用）；同名冲突返回 validation 错误。
+    /// 分层标签（§33）：`名/子名` 用 `/` 表示层级——重命名父标签会级联改写所有 `旧名/…` 的子孙
+    /// （`AI` → `人工智能` 时 `AI/硬件` 变 `人工智能/硬件`），在同一事务里完成。
     pub fn tag_rename(&mut self, id: &str, name: &str) -> Result<(), StorageError> {
         let name = validate_name(name)?;
         in_tx(&mut self.conn, |tx| {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tags WHERE id = ?1)",
-                [id],
-                |row| row.get::<_, i64>(0),
-            )? != 0;
-            if !exists {
+            let old: Option<String> = tx
+                .query_row("SELECT name FROM tags WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let Some(old) = old else {
                 return Err(StorageError::NotFound);
+            };
+            if old == name {
+                return Ok(());
             }
-            let duplicate: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tags WHERE name = ?1 AND id != ?2)",
-                params![name.as_str(), id],
-                |row| row.get::<_, i64>(0),
-            )? != 0;
-            if duplicate {
-                return Err(StorageError::validation_message("已存在同名标签。"));
+            // 收集改名集合：自己 + 所有 `${old}/…` 的子孙
+            let all: Vec<(String, String)> = {
+                let mut stmt = tx.prepare("SELECT id, name FROM tags")?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                out
+            };
+            let prefix = format!("{old}/");
+            let mut renamed: Vec<(String, String)> = Vec::new(); // (tag_id, new_name)
+            renamed.push((id.to_string(), name.clone()));
+            for (other_id, other_name) in &all {
+                if let Some(rest) = other_name.strip_prefix(&prefix) {
+                    let next = format!("{name}/{rest}");
+                    if next.chars().count() > 50 {
+                        return Err(StorageError::validation_message(
+                            "重命名后的子标签名超过 50 个字。",
+                        ));
+                    }
+                    renamed.push((other_id.clone(), next));
+                }
             }
-            tx.execute("UPDATE tags SET name = ?2 WHERE id = ?1", params![id, name])?;
+            let renamed_ids: std::collections::HashSet<&str> =
+                renamed.iter().map(|(tag_id, _)| tag_id.as_str()).collect();
+            // 目标名字不得与集合之外的已有标签冲突
+            for (_, next) in &renamed {
+                let conflict = all.iter().any(|(other_id, other_name)| {
+                    !renamed_ids.contains(other_id.as_str()) && other_name == next
+                });
+                if conflict {
+                    return Err(StorageError::validation_message("已存在同名标签。"));
+                }
+            }
+            for (tag_id, next) in &renamed {
+                tx.execute(
+                    "UPDATE tags SET name = ?2 WHERE id = ?1",
+                    params![tag_id, next],
+                )?;
+            }
             Ok(())
         })
     }

@@ -1,4 +1,4 @@
-//! 表结构与迁移（技术方案 2.2、§31）。`meta.schema_version` 记录版本；未知版本拒绝打开而不是猜测。
+//! 表结构与迁移（技术方案 2.2、§31、§33）。`meta.schema_version` 记录版本；未知版本拒绝打开而不是猜测。
 //!
 //! 版本历史：
 //! - 1：任务、笔记、关联、meta；
@@ -6,12 +6,14 @@
 //! - 3：新增 `notebooks` / `tags` / `note_tags`（笔记本与标签，§31），`notes` 加 `notebook_id` 列；
 //!   迁移时把全部笔记回填进默认笔记本「笔记」，并把 v0.2.11 及之前导入时写在正文末尾的
 //!   「笔记本 / 标签」页脚还原成真实结构（[`crate::footers`]）。
+//! - 4：新增 `note_links`（笔记 ↔ 笔记链接索引，§33）——正文的 `chronote-note://` Markdown 链接
+//!   是真相，这张表是派生索引；迁移时扫全库正文回填。
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::error::StorageError;
 
-pub const SCHEMA_VERSION: &str = "3";
+pub const SCHEMA_VERSION: &str = "4";
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE tasks (
@@ -68,6 +70,15 @@ CREATE TABLE meta (
   value TEXT NOT NULL
 );
 
+CREATE TABLE note_links (
+  id           TEXT PRIMARY KEY,
+  from_note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  to_note_id   TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  anchor       TEXT NOT NULL DEFAULT '',
+  created_at   TEXT NOT NULL,
+  UNIQUE (from_note_id, to_note_id, anchor)
+);
+
 CREATE INDEX tasks_planned     ON tasks(planned_date) WHERE deleted_at IS NULL;
 CREATE INDEX tasks_status      ON tasks(status, completed_at) WHERE deleted_at IS NULL;
 CREATE INDEX tasks_trash       ON tasks(deleted_at) WHERE deleted_at IS NOT NULL;
@@ -79,6 +90,8 @@ CREATE INDEX links_by_note     ON task_note_links(note_id);
 CREATE INDEX tasks_snapshot    ON tasks(created_at, id);
 CREATE INDEX notes_snapshot    ON notes(created_at, id, title, updated_at, deleted_at);
 CREATE INDEX note_tags_by_tag  ON note_tags(tag_id);
+CREATE INDEX note_links_from   ON note_links(from_note_id);
+CREATE INDEX note_links_to     ON note_links(to_note_id);
 "#;
 
 /// 版本 2 新增：笔记历史版本表（`ON DELETE CASCADE`：永久删除笔记时一并清掉历史）。
@@ -127,8 +140,24 @@ CREATE INDEX IF NOT EXISTS tasks_snapshot ON tasks(created_at, id);
 CREATE INDEX IF NOT EXISTS notes_snapshot ON notes(created_at, id, title, updated_at, deleted_at);
 "#;
 
-/// 建表或校验版本。全新库（没有 meta 表）在一个事务里建表并写入版本号；版本 2 的旧库在单个事务里
-/// 升到版本 3（新表 + 回填 + 页脚迁移）；其他版本返回错误且不改写任何内容。
+/// 版本 4 新增：笔记 ↔ 笔记链接索引（§33）。正文的 `chronote-note://` Markdown 链接是真相，
+/// 这张表由 [`crate::note_links::sync_all_tx`] 在保存笔记时同步、迁移时回填；两端都随笔记级联删除。
+const NOTE_LINKS_SQL: &str = r#"
+CREATE TABLE note_links (
+  id           TEXT PRIMARY KEY,
+  from_note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  to_note_id   TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  anchor       TEXT NOT NULL DEFAULT '',
+  created_at   TEXT NOT NULL,
+  UNIQUE (from_note_id, to_note_id, anchor)
+);
+
+CREATE INDEX note_links_from ON note_links(from_note_id);
+CREATE INDEX note_links_to   ON note_links(to_note_id);
+"#;
+
+/// 建表或校验版本。全新库（没有 meta 表）在一个事务里建表并写入版本号；旧库在单个事务里
+/// 按链式步骤逐版升级（1→2→3→4），任何一步出错整体回滚、不改写任何内容；其他版本返回错误。
 pub fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
     let has_meta: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
@@ -152,26 +181,31 @@ pub fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
             conn.execute_batch(ENSURE_INDEXES_SQL)?;
             Ok(())
         }
-        Some("1") | Some("2") => {
-            let from_v1 = current.as_deref() == Some("1");
+        Some(version @ ("1" | "2" | "3")) => {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if from_v1 {
-                // 版本 1 → 2 的历史步骤：先补 note_revisions（再走下面的 2 → 3）
-                tx.execute_batch(NOTE_REVISIONS_SQL)?;
-            }
-            tx.execute_batch(NOTEBOOKS_TAGS_SQL)?;
             let now = tx.query_row(
                 "SELECT strftime('%Y-%m-%dT%H:%M:%S', 'now') || '.000Z'",
                 [],
                 |row| row.get::<_, String>(0),
             )?;
-            let default_id = crate::notebooks::ensure_default_notebook_tx(&tx, &now)?;
-            // 全部存量笔记（含回收站）回填进默认笔记本，再把旧导入的页脚还原成真实结构
-            tx.execute(
-                "UPDATE notes SET notebook_id = ?1 WHERE notebook_id IS NULL",
-                [&default_id],
-            )?;
-            crate::footers::migrate_note_footers(&tx, &default_id, &now)?;
+            // 链式升级：从当前版本起逐版执行，每一步只负责「从上一版到这一版」
+            if version == "1" {
+                // 1 → 2：笔记历史版本表
+                tx.execute_batch(NOTE_REVISIONS_SQL)?;
+            }
+            if version == "1" || version == "2" {
+                // 2 → 3：笔记本与标签 + 回填默认笔记本 + 页脚迁移
+                tx.execute_batch(NOTEBOOKS_TAGS_SQL)?;
+                let default_id = crate::notebooks::ensure_default_notebook_tx(&tx, &now)?;
+                tx.execute(
+                    "UPDATE notes SET notebook_id = ?1 WHERE notebook_id IS NULL",
+                    [&default_id],
+                )?;
+                crate::footers::migrate_note_footers(&tx, &default_id, &now)?;
+            }
+            // 3 → 4：笔记链接索引表 + 回填（v1 / v2 库走到这里时表还没建，所以放在链尾）
+            tx.execute_batch(NOTE_LINKS_SQL)?;
+            crate::note_links::backfill_links_tx(&tx, &now)?;
             tx.execute(
                 "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
                 [SCHEMA_VERSION],

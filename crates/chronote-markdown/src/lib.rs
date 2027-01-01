@@ -355,3 +355,54 @@ fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
         None
     }
 }
+
+/// 标题大纲的一条（技术方案 §33）：`level` 是原始 Markdown 的 `#` 个数（1–6，保真——
+/// 渲染时 h4–h6 会降成 h3，这里不降）；`text` 是标题文字（行内代码与强调只取文字、空白折叠）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutlineHeading {
+    pub level: u8,
+    pub text: String,
+}
+
+/// 从原始 Markdown 解析标题大纲（`get_note_outline` 工具与 `note_outline` 命令共用，§33）。
+/// 代码块与行内代码里的 `#` 由解析器排除在标题事件外；空标题跳过；按原文顺序返回。
+/// 标题文字已折叠空白（与前端 `locateInPreview` 的标题匹配对得上）。
+pub fn outline(markdown: &str) -> Vec<OutlineHeading> {
+    let mut out = Vec::new();
+    let mut current: Option<(u8, String)> = None;
+    for event in Parser::new_ext(markdown, parser_options()) {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let level = match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                };
+                current = Some((level, String::new()));
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((level, text)) = current.take() {
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !text.is_empty() {
+                        out.push(OutlineHeading { level, text });
+                    }
+                }
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, buf)) = current.as_mut() {
+                    buf.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, buf)) = current.as_mut() {
+                    buf.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}

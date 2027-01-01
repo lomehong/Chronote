@@ -106,6 +106,7 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
             notebooks: 1,
             tags: 0,
             note_tags: 0,
+            note_links: 0,
         },
         "备份数量：含回收站任务 / 笔记与全部关联；默认笔记本也计入"
     );
@@ -122,7 +123,7 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
     assert!(!raw.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 无 BOM");
     let value: serde_json::Value = serde_json::from_slice(&raw).expect("解析备份 JSON");
     assert_eq!(value["format"], "chronote-backup");
-    assert_eq!(value["version"], 3);
+    assert_eq!(value["version"], 4);
     assert_eq!(value["counts"]["note_revisions"], 0);
     assert_eq!(value["counts"]["notebooks"], 1, "默认笔记本计入 counts");
     assert_eq!(value["counts"]["tags"], 0);
@@ -255,6 +256,7 @@ fn backup_roundtrip_restores_exact_data_and_pre_restore_is_restorable() {
             notebooks: 1,
             tags: 0,
             note_tags: 0,
+            note_links: 0,
         }
     );
     let back =
@@ -290,6 +292,7 @@ fn backup_empty_dataset_and_restore_empty_overwrites() {
             notebooks: 1,
             tags: 0,
             note_tags: 0,
+            note_links: 0,
         }
     );
     assert_eq!(inspect_backup(&backup).expect("检查空备份"), created.counts);
@@ -353,16 +356,16 @@ fn inspect_checks_format_version_checksum_fields_and_links() {
 
     // 3) version 不支持
     let mut value: serde_json::Value = serde_json::from_slice(&good_bytes).expect("解析");
-    value["version"] = serde_json::Value::from(4);
+    value["version"] = serde_json::Value::from(5);
     let version4 = case("version4.json");
     fs::write(&version4, serde_json::to_vec(&value).expect("序列化")).expect("写");
-    let err = inspect_backup(&version4).expect_err("版本 4 被拒");
+    let err = inspect_backup(&version4).expect_err("版本 5 被拒");
     assert!(
         matches!(err, StorageError::UnsupportedVersion(_)),
         "version 错误 → unsupported_version"
     );
     assert_eq!(err.code(), "unsupported_version");
-    assert!(err.to_string().contains("版本是 4"), "消息含版本号：{err}");
+    assert!(err.to_string().contains("版本是 5"), "消息含版本号：{err}");
 
     // 4) 校验和不匹配（篡改数据但不改 checksum）
     let corrupt = case("corrupt.json");
@@ -743,7 +746,7 @@ fn backup_includes_note_revisions_and_restores_them() {
     let created = t.db.create_backup(&backup, BACKUP_NOW, VERSION).unwrap();
     assert_eq!(created.counts.note_revisions, 2);
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
-    assert_eq!(value["version"], 3);
+    assert_eq!(value["version"], 4);
     assert_eq!(value["data"]["note_revisions"].as_array().unwrap().len(), 2);
     assert_eq!(
         value["data"]["note_revisions"][0]["created_at"], NOW,
@@ -1173,4 +1176,138 @@ fn backup_roundtrip_keeps_notebooks_and_tags_exact() {
         created.counts,
         "笔记本 / 标签顺序不影响校验和"
     );
+}
+
+#[test]
+fn backup_roundtrip_keeps_note_links_exact() {
+    let mut t = TestDb::new();
+    let a = t.db.create_note("甲", "甲的正文", NOW).unwrap();
+    let b =
+        t.db.create_note(
+            "乙",
+            &format!("看 [《甲》](chronote-note://{}#h=第一章)", a.id),
+            NOW,
+        )
+        .unwrap();
+    let backup = t.tmp.dir().join("links.json");
+    let created = t.db.create_backup(&backup, BACKUP_NOW, VERSION).unwrap();
+    assert_eq!(created.counts.note_links, 1);
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+    assert_eq!(value["version"], 4);
+    assert_eq!(value["data"]["note_links"].as_array().unwrap().len(), 1);
+    assert_eq!(value["data"]["note_links"][0]["anchor"], "h=第一章");
+
+    // 改动索引（解除链接）后恢复 → 精确回到备份时的索引
+    let (incoming, _) = t.db.note_links_around(&a.id).unwrap();
+    t.db.note_link_remove(&incoming[0].id, LATER).unwrap();
+    assert!(t.db.note_links_around(&a.id).unwrap().0.is_empty());
+    let outcome =
+        t.db.restore_backup(&backup, None, RESTORE_NOW, VERSION)
+            .unwrap();
+    assert_eq!(outcome.counts.note_links, 1);
+    let (incoming, _) = t.db.note_links_around(&a.id).unwrap();
+    assert_eq!(incoming.len(), 1);
+    assert_eq!(incoming[0].from_note_id, b.id);
+    assert_eq!(incoming[0].anchor, "h=第一章");
+}
+
+#[test]
+fn restoring_v3_backup_backfills_links_without_footer_migration() {
+    // v3 备份没有 note_links 段：恢复后按正文回填索引；
+    // 而且 v3 备份恢复**不重跑**页脚迁移（from_v3 必须是字面量 >= 3，不能跟着 VERSION 走）
+    let mut t = TestDb::new();
+    let a = t.db.create_note("甲", "甲的正文", NOW).unwrap();
+    let footer_like = "正文
+
+---
+*来自印象笔记 · 笔记本：工作 · 标签：甲*";
+    t.db.create_note(
+        "乙",
+        &format!(
+            "[甲](chronote-note://{})
+
+{footer_like}",
+            a.id
+        ),
+        NOW,
+    )
+    .unwrap();
+    let good = t.tmp.dir().join("good.json");
+    t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
+    let v3 = t.tmp.dir().join("v3.json");
+    write_variant_for_test(&good, &v3, |d| d.note_links.clear()).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&v3).unwrap()).unwrap();
+    value["version"] = serde_json::Value::from(3);
+    fs::write(&v3, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    assert_eq!(
+        inspect_backup(&v3).expect("版本 3 备份可检查").note_links,
+        0
+    );
+
+    let outcome =
+        t.db.restore_backup(&v3, None, RESTORE_NOW, VERSION)
+            .unwrap();
+    assert_eq!(outcome.counts.note_links, 0, "v3 备份本身没有链接段");
+    let (incoming, _) = t.db.note_links_around(&a.id).unwrap();
+    assert_eq!(incoming.len(), 1, "恢复后按正文回填索引");
+    let notes = t.db.list_notes().unwrap();
+    let src = notes.iter().find(|n| n.title == "乙").unwrap();
+    let full = t.db.get_note(&src.id).unwrap().unwrap();
+    assert!(
+        full.body.contains("来自印象笔记"),
+        "v3 备份恢复不重跑页脚迁移"
+    );
+    assert!(full.body.contains("chronote-note://"), "链接保留在正文里");
+    // 也没有被当成页脚建出「工作」笔记本
+    let ws = t.db.load_workspace().unwrap();
+    assert_eq!(
+        ws.notebooks.len(),
+        1,
+        "只有备份里的默认笔记本：{:?}",
+        ws.notebooks
+    );
+}
+
+#[test]
+fn backup_rejects_bad_note_links_and_version3_with_links() {
+    let mut t = TestDb::new();
+    let a = t.db.create_note("甲", "正文", NOW).unwrap();
+    let _b =
+        t.db.create_note("乙", &format!("[甲](chronote-note://{})", a.id), NOW)
+            .unwrap();
+    let good = t.tmp.dir().join("good.json");
+    t.db.create_backup(&good, BACKUP_NOW, VERSION).unwrap();
+
+    // 1) 悬空目标
+    let dangling = t.tmp.dir().join("dangling.json");
+    write_variant_for_test(&good, &dangling, |d| {
+        d.note_links[0].to_note_id = "nope".to_string();
+    })
+    .unwrap();
+    let err = inspect_backup(&dangling).unwrap_err();
+    assert_eq!(err.code(), "invalid_backup");
+    assert!(err.to_string().contains("指向不存在的笔记"), "{err}");
+
+    // 2) 重复的链接对（同来源同目标同锚）
+    let dup = t.tmp.dir().join("dup.json");
+    write_variant_for_test(&good, &dup, |d| {
+        let clone = d.note_links[0].clone();
+        let mut dup = clone;
+        dup.id = "dup-link".to_string();
+        d.note_links.push(dup);
+    })
+    .unwrap();
+    let err = inspect_backup(&dup).unwrap_err();
+    assert_eq!(err.code(), "invalid_backup");
+    assert!(err.to_string().contains("重复的笔记链接"), "{err}");
+
+    // 3) 版本 3 的备份带着链接段 → 拒绝（版本闸）
+    let wrong = t.tmp.dir().join("v3-with-links.json");
+    write_variant_for_test(&good, &wrong, |_| {}).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&wrong).unwrap()).unwrap();
+    value["version"] = serde_json::Value::from(3);
+    fs::write(&wrong, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let err = inspect_backup(&wrong).unwrap_err();
+    assert_eq!(err.code(), "invalid_backup");
+    assert!(err.to_string().contains("不应包含笔记链接"), "{err}");
 }

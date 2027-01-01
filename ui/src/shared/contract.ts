@@ -146,10 +146,37 @@ export interface TaskLinksView {
   hidden_notes: number;
 }
 
-/** 笔记关联条（4.8）：可见关联任务（未完成在前、已完成在后）+ 回收站隐藏计数 */
+/** 反向链接面板里的一行（§33）：链到这篇的另一篇笔记；broken = 来源笔记在回收站（或已找不到） */
+export interface LinkedNote {
+  /** note_links 行 id（解除链接时用） */
+  link_id: string;
+  /** 来源笔记 id（链到这篇的那篇） */
+  note_id: string;
+  /** 锚（`h=…` / `t=…`；无锚为空串） */
+  anchor: string;
+  broken: boolean;
+}
+
+/** 未链接提及的种类（§33）：裸标题出现 / 《标题》书名号引用 */
+export type MentionKind = "title" | "bracketed";
+
+/** 未链接提及（§33）：另一篇笔记正文里出现了这篇的标题、但没建链接 */
+export interface NoteMention {
+  note_id: string;
+  kind: MentionKind;
+  /** 命中处前后一小段原文（【】包住命中） */
+  excerpt: string;
+}
+
+/** 笔记关联条（4.8 + §33）：可见关联任务（未完成在前、已完成在后）+ 回收站隐藏计数；
+ *  笔记互链两组（反向链接 / 未链接提及）为空时后端不序列化这两个字段 */
 export interface NoteLinksView {
   tasks: Task[];
   hidden_tasks: number;
+  /** 链接到这篇的笔记（来自 note_links 索引，§33） */
+  note_links?: LinkedNote[];
+  /** 提到了这篇但还没链接的笔记（待整理清单，§33） */
+  mentions?: NoteMention[];
 }
 
 /** 内存快照（全部任务全列、笔记摘要、全部关联，含回收站对象；笔记本 / 标签含活笔记计数） */
@@ -296,6 +323,14 @@ export interface BackupCounts {
   trashed_notes: number;
   /** 笔记历史版本数量（v0.2.2 起；读取旧备份时后端补 0） */
   note_revisions: number;
+  /** 笔记本数量（备份 v3 起；读取旧备份时后端补 0） */
+  notebooks: number;
+  /** 标签数量（备份 v3 起） */
+  tags: number;
+  /** 笔记 ↔ 标签关系数量（备份 v3 起） */
+  note_tags: number;
+  /** 笔记 ↔ 笔记链接数量（备份 v4 起，§33） */
+  note_links: number;
 }
 
 /** 完整备份成功的结果 */

@@ -8,6 +8,7 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use chronote_core::note::NoteRevisionSummary;
+use chronote_core::views::links::NoteMention;
 
 use crate::error::StorageError;
 use crate::schema;
@@ -22,6 +23,8 @@ pub struct Db {
     /// 历史版本摘要缓存（`revision_id → 摘要`，最多 1000 条 LRU）；不缓存历史正文。
     pub(crate) revision_summaries: RefCell<HashMap<String, NoteRevisionSummary>>,
     pub(crate) revision_summary_order: RefCell<VecDeque<String>>,
+    /// 未链接提及缓存（目标笔记 id → 结果；任一笔记正文 / 标题 / 回收站状态变化时清空）。
+    pub(crate) mentions_cache: RefCell<HashMap<String, Vec<NoteMention>>>,
 }
 
 impl Db {
@@ -57,6 +60,7 @@ impl Db {
             note_excerpts: RefCell::new(HashMap::new()),
             revision_summaries: RefCell::new(HashMap::new()),
             revision_summary_order: RefCell::new(VecDeque::new()),
+            mentions_cache: RefCell::new(HashMap::new()),
         })
     }
 
@@ -70,6 +74,7 @@ impl Db {
             note_excerpts: RefCell::new(HashMap::new()),
             revision_summaries: RefCell::new(HashMap::new()),
             revision_summary_order: RefCell::new(VecDeque::new()),
+            mentions_cache: RefCell::new(HashMap::new()),
         })
     }
 
