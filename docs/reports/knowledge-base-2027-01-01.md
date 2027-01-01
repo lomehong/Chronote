@@ -89,3 +89,15 @@
 - 第 3 节真人确认项本批未新增壳层交互（新的交互都在笔记页内部，全部 CDP 可驱动并已走查）；沿此前所有者确认过的项。
 - **真实库副本上的 v3 → v4 迁移预览未做**：发布时所有者已安装的 Chronote 没有在运行（未能确认其真实数据的迁移观感）；迁移逻辑由合成 v3 库 / v3 备份的测试覆盖（§1）。若迁移后发现异常，回滚方式：在 设置 → 数据管理 用升级前的每日本地快照或手动备份恢复。
 - 真实模型端点联调门沿 v0.2.9 未过；本批新增的 `get_note_outline` 经 MCP 走查（tools/list 35 个、tools/call 返回保真大纲），不经真实模型。
+
+## 9. 后续修正（v0.5.1，2027-01-01）
+
+所有者装上 v0.5.0 后反馈两处界面问题（附截图）：① 笔记本栏顶部、右侧阅读区标题上方那条留白都拖不动窗口；② 窗口拉大后，最右栏的阅读 / 编辑正文被限制在居中的 760px 版心里，左右各留一大块空白。修正（`35d6428`，界面设计 S28.8）：
+
+- **拖动区**：`NotebookRail` 最顶上加 `.rail-drag`（高 14 + 列间距 2 = 原 16px 顶部留白；负外边距铺满整列，栏 `overflow-x: hidden`；React 把布尔属性渲染成 `"true"`，Tauri drag.js 把 `''` / `"true"` 当 bare = 只直接点它自身触发拖动、双击最大化）。`<div className="note-head">` 与空状态 `.note-empty` 加 `data-tauri-drag-region="deep"`：deep 沿事件路径向上找，非交互子元素（顶部 18px 留白、`#note-origin` 空容器）都算拖动区；`#note-title` 输入框（INPUT）、来源返回按钮（BUTTON）仍按可点击元素拦下拖动，窗口按钮 `.winbtns` 是绝对定位独立层不受影响。中间列表栏 `.notes-list-head` 原有 bare 拖动区不动。
+- **宽屏铺满**：`.note-editor, .note-preview` 去掉 `max-width: 760px; margin: 0 auto`，改 `width: 100%`（内边距仍 `var(--sp-5) 32px 80px`，窄窗口覆盖不变）；`.note-preview-err` / `.note-preview-empty` / `.note-preview-note` 同步去居中。助手回答栏的 760px 居中（S23 对话列口径）未动。
+- **走查**（`notes-layout-e2e.mjs`，隔离标识符 + 临时目录）：**14 / 14**——拖动条尺寸 / 属性 / 命中测试、`「全部笔记」行位置基本不变`；`.note-head` deep 属性、占满整栏宽、顶部三点 `elementFromPoint` 都落在 `.note-head` 内且不是 INPUT/BUTTON；标题输入框与窗口按钮仍命中自身；视口 1900px 宽时预览区宽度≈栏宽、贴左、`max-width: none`、段落只留 32px 内边距，编辑态 `#note-editor` 同样铺满；宽屏截图人工复核左右无大块空白。**真实鼠标拖动**是自动化驱动不了的壳层交互，已请所有者在更新后用真鼠标确认。
+- **门**：`npm --prefix ui run check` 151 项 + tsc / eslint 通过、build 成功；`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2`（308 通过）、`bash scripts/structure-guards.sh`、release 配置 clippy 全部通过（版本号 0.5.0 → 0.5.1，三处一致）。
+- **性能冒烟**（隔离标识符双构建，`CHRONOTE_DEBUG_EXE` / `CHRONOTE_RELEASE_EXE`）：共 5 遍——第 1 遍 `input_to_paint_100k` p95 62ms（median 50）超预算、第 2 遍 `notes_search_including_debounce` p95 321ms（median 284）超预算、第 3 遍 `notes_search` p95 358ms（median 246）超预算，**第 4、5 遍全部预算达标**（input 49 / 47ms，search 281 / 273ms，其余各项均达标）。超预算的三遍都只差在单个指标的 p95 离群值（`n=10` 时 p95 就是最大样本），各遍 median 与 v0.5.0 持平（search 246–284ms、input 41–50ms）；本批 diff 只有 CSS 宽度 / 顶部拖动条，不触及搜索或输入路径（加宽编辑区只会减少折行），判定为同机环境抖动，如实记录。
+- **发布**：提交 `35d6428`；CI run 53123765773 成功；tag `v0.5.1`；Release run 53124122868 成功；资产校验 **7 / 7**——`Chronote_0.5.1_x64-setup.exe` 15,667,837 字节、SHA-256 `d4d2dc8781c8c6bd38298a9188d6e655a0a9f7e7e333c5e6dccb7f0ded846c0b`，minisign 与 trusted comment（`version:0.5.1`）通过，`latest.json` 版本 0.5.1、含 `windows-x86_64`、签名一致、下载地址指向 v0.5.1；发布说明已用 `gh release edit` 写成中文（数据库结构变更：否，schema v4 / 备份 v4 不变；回滚方式：直接覆盖安装 v0.5.0）。
+- **未验**：本机解包冒烟**被正在运行的所有者已安装 Chronote（同标识符单实例）挡掉**——`unpacked-smoke.mjs` SUMMARY 3/4（解包 / 双 exe / 非零字节通过，启动后被单实例弹回；与 v0.5.0 的 9 / 9 同一安装包布局，本批只改前端资源与版本号）；CI 上该步仍 3/4（runner 缺 WebView2 运行时，`continue-on-error`）。真实鼠标拖动窗口的亲手确认待所有者更新后做。
