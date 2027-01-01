@@ -2,7 +2,7 @@
 // 列表、搜索、保存状态机、离开保护与关联操作由 App 编排；这里只负责呈现与输入。
 
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { NoteLinksView, NoteSearchHit, NotesView, NotebookSummary, TagSummary, Task } from "../shared/contract.ts";
+import type { NoteLinksView, NoteListRow, NoteSearchHit, NotesView, NotebookSummary, TagSummary, Task } from "../shared/contract.ts";
 import { autoGrow } from "../shared/dom.ts";
 import { localDateOf, relDay } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
@@ -10,6 +10,7 @@ import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { charCount, saveStatusInfo, type NoteSaveState } from "./autosave.ts";
 import { dateFilterActive, type NoteDateFilter } from "./noteFilter.ts";
+import { projectListRows, type NoteListDisplayRow as ListRow } from "./listRows.ts";
 import { describeSavedSearch, matchesSavedSearch, type SavedSearch, type SavedSearchState } from "./savedSearches.ts";
 import { buildTagTree, type TagTreeNode } from "./tagTree.ts";
 
@@ -145,13 +146,6 @@ const MODE_OPTIONS: { value: "edit" | "preview"; label: string }[] = [
   { value: "edit", label: "编辑" },
   { value: "preview", label: "预览" },
 ];
-
-interface ListRow {
-  id: string;
-  title: string;
-  meta: string;
-  updatedAt: string;
-}
 
 /** ↑ / ↓ 在同一列表的笔记行之间移动焦点（不选中；Enter 才打开）。 */
 /** 笔记列表的一行：memo 化，选中 / 输入 / 自动保存时不重渲染上千行无关笔记。 */
@@ -575,6 +569,9 @@ export function NotesPage(props: NotesPageProps) {
     return () => cancelAnimationFrame(raf);
   }, [session.mode, session.body]);
 
+  // 默认列表的展示行按后端行对象缓存（§35）：列表刷新时未变的行保持同一个对象，
+  // React.memo 的列表项才真的跳得过（以前每次刷新都是 2500 个新对象，可见行全部重渲染）。
+  const displayRowCache = useRef(new WeakMap<NoteListRow, ListRow>()).current;
   const rows: ListRow[] | null = useMemo(
     () =>
       searching
@@ -587,14 +584,9 @@ export function NotesPage(props: NotesPageProps) {
             }))
           : null
         : props.view
-          ? props.view.rows.map((r) => ({
-              id: r.id,
-              title: r.title,
-              meta: r.excerpt || "空笔记",
-              updatedAt: r.updated_at,
-            }))
+          ? projectListRows(props.view.rows, displayRowCache)
           : null,
-    [searching, props.hits, props.view],
+    [searching, props.hits, props.view, displayRowCache],
   );
 
   const listRef = useRef<HTMLDivElement>(null);

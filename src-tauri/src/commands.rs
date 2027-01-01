@@ -21,7 +21,7 @@ use chronote_core::views::links::{
     NoteLinksView, TaskLinksView,
 };
 use chronote_core::views::notes::{
-    live_notes as ordered_live_notes, NoteListRow, NoteSearchHit, NotesView,
+    live_notes_refs as ordered_live_notes, NoteListRow, NoteSearchHit, NotesView,
 };
 use chronote_core::views::plan::{
     view_plan_day as project_plan_day, view_plan_week as project_plan_week, PlanDay, PlanWeek,
@@ -226,21 +226,22 @@ pub fn view_notes(state: State<'_, AppState>) -> Result<NotesView, IpcError> {
         .map_err(IpcError::from)?
         .into_iter()
         .collect();
-    let ordered = {
+    // 行在快照读锁内组装完：ordered_live_notes 借着快照给引用、不克隆摘要（§35）；
+    // DB 锁照旧持到快照读取结束，摘录缓存与快照不会读到不同代数据（P1）。
+    let rows: Vec<NoteListRow> = {
         let snapshot = state
             .snapshot
             .read()
             .map_err(|_| IpcError::storage("数据快照暂不可用"))?;
         ordered_live_notes(&snapshot)
+            .iter()
+            .map(|note| {
+                let excerpt = excerpts.get(&note.id).cloned().unwrap_or_default();
+                NoteListRow::from_parts(note, excerpt)
+            })
+            .collect()
     };
     drop(db);
-    let rows = ordered
-        .iter()
-        .map(|note| {
-            let excerpt = excerpts.get(&note.id).cloned().unwrap_or_default();
-            NoteListRow::from_parts(note, excerpt)
-        })
-        .collect();
     Ok(NotesView { rows })
 }
 

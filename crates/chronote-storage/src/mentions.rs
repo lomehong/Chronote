@@ -8,7 +8,7 @@
 //! 正文不在快照里，所以用一次流式扫描全库（`SELECT id, title, body`），不是 N 次 LIKE：
 //! 2562 篇约 14 MB 正文，单次扫描可接受。结果按目标笔记 id 缓存，任一正文写入时清空。
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use chronote_core::views::links::{MentionKind, NoteMention};
 
@@ -164,6 +164,65 @@ impl Db {
         if let Ok(mut cache) = self.mentions_cache.try_borrow_mut() {
             cache.clear();
         }
+    }
+
+    /// 正文保存后的缓存维护（§35）。标题没变时，这篇笔记**自己**的缓存（别的笔记提到它）只取决于
+    /// 它的标题和别的笔记的正文，照旧有效；其它缓存目标 `T` 的清单里只可能有这一篇的条目变了——
+    /// 原来就有 `note_id` 是它的条目，或新正文里出现了 `T` 的标题（书名号引用也含标题）。这两种情况
+    /// 把 `T` 从缓存里拿掉（下次读时重扫），其余目标原样保留。
+    /// 以前每次保存都整表清空，紧接着的 `view_note_links` 就是一次全库 LIKE 扫描（2500 篇约 50 ms）。
+    pub(crate) fn invalidate_mentions_after_body_change(
+        &self,
+        note_id: &str,
+        new_body: &str,
+    ) -> Result<(), StorageError> {
+        // 先在短借用里挑出候选，再去查标题，最后另起短借用删除：不跨查询持有缓存借用
+        let candidates: Vec<(String, bool)> = {
+            let Ok(cache) = self.mentions_cache.try_borrow() else {
+                return Ok(());
+            };
+            cache
+                .iter()
+                .filter(|(target, _)| target.as_str() != note_id)
+                .map(|(target, hits)| (target.clone(), hits.iter().any(|m| m.note_id == note_id)))
+                .collect()
+        };
+        let mut stale: Vec<String> = Vec::new();
+        for (target, listed) in candidates {
+            if listed {
+                stale.push(target);
+                continue;
+            }
+            let title: Option<String> = self
+                .conn
+                .query_row("SELECT title FROM notes WHERE id = ?1", [&target], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if let Some(title) = title {
+                let title = title.trim();
+                if !title.is_empty() && new_body.contains(title) {
+                    stale.push(target);
+                }
+            }
+        }
+        if stale.is_empty() {
+            return Ok(());
+        }
+        if let Ok(mut cache) = self.mentions_cache.try_borrow_mut() {
+            for target in &stale {
+                cache.remove(target);
+            }
+        }
+        Ok(())
+    }
+
+    /// 测试用：缓存里的目标数（验证「普通保存不整表清空」）。
+    #[cfg(test)]
+    pub(crate) fn mentions_cache_len(&self) -> usize {
+        self.mentions_cache
+            .try_borrow()
+            .map_or(0, |cache| cache.len())
     }
 }
 

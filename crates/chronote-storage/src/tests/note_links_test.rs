@@ -156,6 +156,47 @@ fn mentions_exclude_self_and_linked_sources_and_refresh_after_edits() {
 }
 
 #[test]
+fn mentions_cache_survives_unrelated_or_own_body_saves() {
+    let mut t = TestDb::new();
+    let target = t.db.create_note("复盘方法", "正文", NOW).unwrap();
+    let b = t.db.create_note("乙", "提到复盘方法的一篇", NOW).unwrap();
+    let other = t.db.create_note("另一篇", "完全无关", NOW).unwrap();
+    assert_eq!(t.db.note_mentions(&target.id).unwrap().len(), 1);
+    assert_eq!(t.db.mentions_cache_len(), 1);
+
+    // 改一篇正文里没有「复盘方法」的笔记：目标缓存保留（§35，以前每次保存都整表清空再全库重扫）
+    t.db.update_note(&other.id, "另一篇", "改过的无关正文", LATER)
+        .unwrap();
+    assert_eq!(t.db.mentions_cache_len(), 1, "无关笔记的保存不整表清空");
+    // 改目标自己（标题不变）：「别人提到它」没变，自己的缓存照旧有效
+    t.db.update_note(&target.id, "复盘方法", "正文改了", LATER)
+        .unwrap();
+    assert_eq!(t.db.mentions_cache_len(), 1, "标题不变的保存保留自己的缓存");
+    assert_eq!(t.db.note_mentions(&target.id).unwrap().len(), 1);
+
+    // 乙 原来就在清单里：它一保存，目标缓存失效，重扫后摘要跟着新正文走
+    t.db.update_note(&b.id, "乙", "前面加了字，再提到复盘方法的一篇", LATER2)
+        .unwrap();
+    assert_eq!(t.db.mentions_cache_len(), 0);
+    let m = t.db.note_mentions(&target.id).unwrap();
+    assert_eq!(m.len(), 1);
+    assert!(m[0].excerpt.contains("前面加了字"), "{}", m[0].excerpt);
+
+    // 另一篇的新正文里出现了目标标题：目标缓存失效，重扫后多出它
+    t.db.update_note(&other.id, "另一篇", "现在也提到复盘方法了", LATER2)
+        .unwrap();
+    assert_eq!(t.db.mentions_cache_len(), 0);
+    let m2 = t.db.note_mentions(&target.id).unwrap();
+    assert_eq!(m2.len(), 2);
+
+    // 乙 去掉提及 → 重扫后消失；清单里只剩另一篇
+    t.db.update_note(&b.id, "乙", "不再提", LATER2).unwrap();
+    let m3 = t.db.note_mentions(&target.id).unwrap();
+    assert_eq!(m3.len(), 1);
+    assert_eq!(m3[0].note_id, other.id);
+}
+
+#[test]
 fn tag_rename_cascades_to_descendant_tags() {
     let mut t = TestDb::new();
     let ai = t.db.tag_create("AI", NOW).unwrap();

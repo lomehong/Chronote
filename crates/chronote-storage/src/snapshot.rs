@@ -59,9 +59,11 @@ impl Db {
                 note_tags.entry(note_id).or_default().push(name);
             }
         }
+        // 标签名清单按 note_id 分组后直接搬进对应笔记（`remove` 拿走所有权，不再逐条 clone）；
+        // 没有标签的笔记保持空 Vec。
         for note in &mut notes {
-            if let Some(tags) = note_tags.get(&note.id) {
-                note.tags = tags.clone();
+            if let Some(tags) = note_tags.remove(&note.id) {
+                note.tags = tags;
             }
         }
 

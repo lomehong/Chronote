@@ -1,5 +1,7 @@
 //! 任务 ↔ 笔记关联的存储操作：关联 / 解除、两个方向的“新建并关联”，以及笔记正文搜索。
 
+use std::collections::HashMap;
+
 use chrono::NaiveDate;
 use chronote_core::ids::new_id;
 use chronote_core::link::Link;
@@ -268,11 +270,12 @@ impl Db {
         })?;
         let mut hits = Vec::new();
         for row in mapped {
-            let (mut note, body) = row?;
-            note.tags = Db::tags_of_note(&self.conn, &note.id)?;
+            let (note, body) = row?;
             let snippet = make_snippet(&body, q);
             hits.push(NoteSearchHit { note, snippet });
         }
+        // 标签一次批量补齐（§35）：以前每条命中各发一次 `tags_of_note`，100 条命中就是 100 次查询。
+        attach_tags_batch(&self.conn, &mut hits)?;
         Ok(hits)
     }
 
@@ -316,12 +319,12 @@ impl Db {
         })?;
         let mut hits = Vec::new();
         for row in mapped {
-            let (mut note, body) = row?;
-            note.tags = Db::tags_of_note(&tx, &note.id)?;
+            let (note, body) = row?;
             let snippet = make_snippet(&body, q);
             hits.push(NoteSearchHit { note, snippet });
         }
         drop(stmt);
+        attach_tags_batch(&tx, &mut hits)?;
         tx.commit()?;
         Ok((total.max(0) as usize, hits))
     }
@@ -330,6 +333,40 @@ impl Db {
     pub fn get_note_summary(&self, id: &str) -> Result<Option<NoteSummary>, StorageError> {
         find_note_summary(&self.conn, id)
     }
+}
+
+/// 给一组搜索命中批量补标签名（按名字排序）：一条 `IN (…)` 查询代替逐条 `tags_of_note`。
+/// 分块 400 个 id（SQLite 变量上限 999，留余量）；`Connection` 参数让读事务（`&Transaction` 解引用）也能用。
+fn attach_tags_batch(conn: &Connection, hits: &mut [NoteSearchHit]) -> Result<(), StorageError> {
+    if hits.is_empty() {
+        return Ok(());
+    }
+    let mut by_note: HashMap<String, Vec<String>> = HashMap::new();
+    for chunk in hits.chunks(400) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT nt.note_id, t.name FROM note_tags nt \
+             JOIN tags t ON t.id = nt.tag_id WHERE nt.note_id IN ({placeholders}) \
+             ORDER BY t.name, nt.note_id"
+        );
+        let ids: Vec<&str> = chunk.iter().map(|h| h.note.id.as_str()).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (note_id, name) = row?;
+            by_note.entry(note_id).or_default().push(name);
+        }
+    }
+    for hit in hits {
+        if let Some(tags) = by_note.remove(&hit.note.id) {
+            hit.note.tags = tags;
+        }
+    }
+    Ok(())
 }
 
 /// LIKE 字面量转义：`\`、`%`、`_` 前加反斜杠（配合 `ESCAPE '\'\'`）。
@@ -344,35 +381,184 @@ fn escape_like(q: &str) -> String {
     out
 }
 
-/// 正文片段：把换行压成空格，围绕首个匹配位置取约 72 个字符，两端截断时加省略号。
+/// 片段里命中前预留的字符数与总长度（标量）。
+const SNIPPET_BEFORE: usize = 24;
+const SNIPPET_LEN: usize = 72;
+/// 取窗口时命中前 / 命中后各留多少个**原文**标量：压平会折叠空白，留得比成品多才凑得够。
+const WINDOW_BEFORE: usize = SNIPPET_BEFORE + 8;
+const WINDOW_AFTER: usize = SNIPPET_LEN + 64;
+
+/// 正文片段：把换行 / 制表压成空格、连续空白折叠成一个，围绕首个匹配位置取约 72 个字符，
+/// 两端截断时加省略号。
+///
+/// §35 起不再整篇 flatten + `Vec<char>`（10 万字的笔记每条命中都要为此分配两份全文）：
+/// 先在原文上找命中（ASCII 不区分大小写），再只把**命中前后一小段**拿去压平、截取。
+/// 找不到命中（比如只匹配在标题里）就从正文开头取。
 fn make_snippet(body: &str, query: &str) -> String {
-    let flat: String = body
-        .chars()
-        .map(|c| {
-            if matches!(c, '\n' | '\r' | '\t') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = flat.chars().collect();
-    let lowered = flat.to_ascii_lowercase();
     let needle = query.to_ascii_lowercase();
-    // to_ascii_lowercase 不改变字节长度，字节位置可直接换算成字符下标。
-    let match_char = lowered
-        .find(&needle)
-        .map(|byte_pos| lowered[..byte_pos].chars().count())
-        .unwrap_or(0);
-    let start = match_char.saturating_sub(24).min(chars.len());
-    let end = (start + 72).min(chars.len());
-    let mut out: String = chars[start..end].iter().collect();
-    if start > 0 {
+    let hit = find_ascii_ci(body, &needle);
+    let (window_start, window_end) = snippet_window(body, hit);
+    let window = &body[window_start..window_end];
+    let flat = flatten_whitespace(window);
+    let flat_len = flat.chars().count();
+    let match_char = find_ascii_ci(&flat, &needle).map_or(0, |at| flat[..at].chars().count());
+    let start = match_char.saturating_sub(SNIPPET_BEFORE).min(flat_len);
+    let end = (start + SNIPPET_LEN).min(flat_len);
+    let mut out: String = flat.chars().skip(start).take(end - start).collect();
+    if window_start > 0 || start > 0 {
         out.insert(0, '…');
     }
-    if end < chars.len() {
+    if end < flat_len || window_end < body.len() {
         out.push('…');
     }
     out
+}
+
+/// 在 `hay` 里找 `needle` 首次出现的字节位置：ASCII 字母不区分大小写，其余字节精确比较。
+/// 等价于 `hay.to_ascii_lowercase().find(needle)`（调用方传的 `needle` 已小写），但不分配整篇小写副本。
+fn find_ascii_ci(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let (hay, needle) = (text.as_bytes(), needle.as_bytes());
+    let mut from = 0;
+    while let Some(offset) = hay[from..]
+        .iter()
+        .position(|b| b.eq_ignore_ascii_case(&needle[0]))
+    {
+        let at = from + offset;
+        let candidate = hay.get(at..at + needle.len())?;
+        let hit = text.is_char_boundary(at)
+            && candidate
+                .iter()
+                .zip(needle)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b));
+        if hit {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// 压平一段正文：空白（换行 / 制表 / 连续空格）折叠成单个空格，首尾空白去掉。
+fn flatten_whitespace(text: &str) -> String {
+    let mut flat = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space {
+            if !flat.is_empty() {
+                flat.push(' ');
+            }
+            pending_space = false;
+        }
+        flat.push(ch);
+    }
+    flat
+}
+
+/// 命中周围的原文窗口（字节区间，char 边界安全）：命中前最多 `WINDOW_BEFORE` 个标量，
+/// 命中起最多 `WINDOW_AFTER` 个标量；没命中就从正文开头取 `WINDOW_AFTER` 个标量。
+fn snippet_window(body: &str, hit: Option<usize>) -> (usize, usize) {
+    let Some(hit) = hit else {
+        let end = body
+            .char_indices()
+            .nth(WINDOW_AFTER)
+            .map_or(body.len(), |(i, _)| i);
+        return (0, end);
+    };
+    let start = body[..hit]
+        .char_indices()
+        .rev()
+        .nth(WINDOW_BEFORE - 1)
+        .map_or(0, |(i, _)| i);
+    let end = body[hit..]
+        .char_indices()
+        .nth(WINDOW_AFTER)
+        .map_or(body.len(), |(i, _)| hit + i);
+    (start, end)
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::*;
+
+    #[test]
+    fn snippet_folds_whitespace_and_marks_truncation() {
+        // 命中前有 40 个字（超过 SNIPPET_BEFORE），命中后正文还很长：两端都该有省略号
+        let body = "开头".repeat(20)
+            + "\n\n第二行里有\t检索词 在这里，后面还有很长的正文。"
+            + &"尾巴".repeat(60);
+        let got = make_snippet(&body, "检索词");
+        assert!(got.contains("检索词"), "{got}");
+        assert!(
+            !got.contains('\n') && !got.contains('\t'),
+            "换行 / 制表压成空格：{got}"
+        );
+        assert!(got.starts_with('…'), "前面被截断加省略号：{got}");
+        assert!(got.ends_with('…'), "后面被截断加省略号：{got}");
+        assert!(
+            got.chars().count() <= SNIPPET_LEN + 2,
+            "长度约 72：{}",
+            got.chars().count()
+        );
+        // 空白折叠：不会出现连续两个空格
+        assert!(!got.contains("  "), "{got}");
+        // 命中在片段中段：前面正好 SNIPPET_BEFORE 个字符（按标量数，不是字节数）
+        let head = got.trim_start_matches('…');
+        let before = head
+            .find("检索词")
+            .map_or(0, |at| head[..at].chars().count());
+        assert_eq!(before, SNIPPET_BEFORE, "{got}");
+    }
+
+    #[test]
+    fn snippet_is_ascii_case_insensitive_and_starts_at_head_when_no_hit() {
+        let body = format!(
+            "开头。{}Rust 在这里。{}",
+            "前".repeat(100),
+            "后".repeat(100)
+        );
+        let got = make_snippet(&body, "rust");
+        assert!(got.contains("Rust"), "ASCII 不区分大小写命中：{got}");
+        assert!(got.starts_with('…') && got.ends_with('…'), "{got}");
+        let head = make_snippet("只有正文没有命中词。", "不存在");
+        assert_eq!(head, "只有正文没有命中词。", "没命中从头取：{head}");
+        let long_head = make_snippet(&"字".repeat(300), "不存在");
+        assert!(
+            long_head.starts_with("字") && long_head.ends_with('…') && !long_head.starts_with('…'),
+            "没命中的长正文：从头取 72 个再加尾部省略号：{long_head}"
+        );
+    }
+
+    #[test]
+    fn snippet_handles_multibyte_and_no_panic_on_edges() {
+        // 多字节字符不会被首字节误配（「检」的 UTF-8 首字节 0xE6 只会落在 char 边界上）
+        let body = "中文中文Rust中文中文";
+        let got = make_snippet(body, "Rust");
+        assert_eq!(got, body, "短正文原样：{got}");
+        assert_eq!(make_snippet("", "x"), "");
+        assert_eq!(make_snippet("短", ""), "短");
+        assert_eq!(make_snippet("  \n\t ", "x"), "");
+        // 首字节相同但整体不同：不能误判命中
+        assert_eq!(make_snippet("甲乙丙", "甲乙丁"), "甲乙丙");
+    }
+
+    #[test]
+    fn find_ascii_ci_matches_lowercase_find() {
+        let hay = "AbC 中文 deF 中文 abc";
+        assert_eq!(find_ascii_ci(hay, "abc"), Some(0));
+        assert_eq!(find_ascii_ci(hay, "def"), Some("AbC 中文 ".len()));
+        assert_eq!(find_ascii_ci(hay, "中文 de"), Some("AbC ".len()));
+        assert_eq!(find_ascii_ci(hay, "zzz"), None);
+        assert_eq!(find_ascii_ci(hay, ""), Some(0));
+        assert_eq!(find_ascii_ci("", "a"), None);
+        assert_eq!(find_ascii_ci("", ""), Some(0));
+        // 结尾只剩部分候选时不能越界
+        assert_eq!(find_ascii_ci("ab", "abc"), None);
+    }
 }

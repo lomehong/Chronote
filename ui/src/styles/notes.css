@@ -417,7 +417,9 @@
 
 /* ---------- 分层标签（§33） ---------- */
 .tag-node { display: flex; flex-direction: column; gap: 2px; }
-.tag-rail-row { gap: 2px; padding-right: 4px; }
+/* 标签行按视口裁掉屏幕外的布局与绘制（§35）：几百个标签全展开时切到笔记页要少掉一半多的布局时间。
+   占位尺寸按内容盒算：行高 33 = 上下内边距 12 + 内容 21，滚动高度与不用时完全一致（改字号要同步改 21）。 */
+.tag-rail-row { gap: 2px; padding-right: 4px; content-visibility: auto; contain-intrinsic-size: auto 21px; }
 .tag-toggle { flex: none; width: 20px; height: 20px; border-radius: 6px; color: var(--label-2); }
 .tag-toggle .icon { width: 14px; height: 14px; }
 .tag-toggle-space { flex: none; width: 20px; height: 20px; }

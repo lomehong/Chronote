@@ -88,7 +88,7 @@ CREATE INDEX notes_notebook    ON notes(notebook_id);
 CREATE INDEX links_by_task     ON task_note_links(task_id);
 CREATE INDEX links_by_note     ON task_note_links(note_id);
 CREATE INDEX tasks_snapshot    ON tasks(created_at, id);
-CREATE INDEX notes_snapshot    ON notes(created_at, id, title, updated_at, deleted_at);
+CREATE INDEX notes_snapshot_v2 ON notes(created_at, id, title, updated_at, deleted_at, notebook_id);
 CREATE INDEX note_tags_by_tag  ON note_tags(tag_id);
 CREATE INDEX note_links_from   ON note_links(from_note_id);
 CREATE INDEX note_links_to     ON note_links(to_note_id);
@@ -135,9 +135,13 @@ CREATE INDEX note_tags_by_tag ON note_tags(tag_id);
 "#;
 
 /// 快照 / 列表查询用的覆盖索引（旧库升级时幂等补建，不改逻辑表结构）。
+/// 2027-01-01（§35）起笔记摘要的覆盖索引换成 `notes_snapshot_v2`（多覆盖一列 `notebook_id`）：
+/// `load_workspace` 的笔记摘要查询（SELECT … ORDER BY created_at, id）不用再回表取归属。
+/// 旧的窄索引 `notes_snapshot` 先 DROP（`CREATE INDEX IF NOT EXISTS` 不会改已有定义，所以换名重建）。
 const ENSURE_INDEXES_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS tasks_snapshot ON tasks(created_at, id);
-CREATE INDEX IF NOT EXISTS notes_snapshot ON notes(created_at, id, title, updated_at, deleted_at);
+DROP INDEX IF EXISTS notes_snapshot;
+CREATE INDEX IF NOT EXISTS notes_snapshot_v2 ON notes(created_at, id, title, updated_at, deleted_at, notebook_id);
 "#;
 
 /// 版本 4 新增：笔记 ↔ 笔记链接索引（§33）。正文的 `chronote-note://` Markdown 链接是真相，

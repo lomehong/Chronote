@@ -14,7 +14,7 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use chronote_core::clock::{Clock, SystemClock};
 use chronote_core::task::NewTask;
-use chronote_core::views::notes::{live_notes, NoteListRow};
+use chronote_core::views::notes::{live_notes_refs as live_notes, NoteListRow};
 use chronote_core::views::overview::workspace_overview;
 use chronote_core::views::plan::{view_plan_day, view_plan_week};
 use chronote_core::views::review::view_review;
@@ -786,22 +786,24 @@ fn list_notes(app: &AppHandle, args: &Value) -> Result<Value, ToolError> {
         .map_err(|e| ToolError::from(IpcError::from(e)))?
         .into_iter()
         .collect();
-    let ordered = {
+    // 行在快照读锁内组装完：live_notes 借着快照给引用、不克隆摘要（§35）；DB 锁持到快照读取结束
+    let (total, rows): (usize, Vec<NoteListRow>) = {
         let snapshot = state
             .snapshot
             .read()
             .map_err(|_| ToolError::new("数据快照暂不可用"))?;
-        live_notes(&snapshot)
+        let ordered = live_notes(&snapshot);
+        let total = ordered.len();
+        let rows = ordered
+            .iter()
+            .take(limit)
+            .map(|note| {
+                NoteListRow::from_parts(note, excerpts.get(&note.id).cloned().unwrap_or_default())
+            })
+            .collect();
+        (total, rows)
     };
     drop(db);
-    let total = ordered.len();
-    let rows: Vec<NoteListRow> = ordered
-        .iter()
-        .take(limit)
-        .map(|note| {
-            NoteListRow::from_parts(note, excerpts.get(&note.id).cloned().unwrap_or_default())
-        })
-        .collect();
     Ok(json!({
         "total": total,
         "returned": rows.len(),

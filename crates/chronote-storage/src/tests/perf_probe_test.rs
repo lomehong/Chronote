@@ -266,3 +266,130 @@ fn perf_probe_note_search_scaling() {
         }
     }
 }
+
+/// §35 系统性优化的证据探针（手动运行）：笔记列表读取链路上的几个固定开销。
+/// 运行：cargo test --release -p chronote-storage --jobs 2 perf_probe_notes_list -- --ignored --nocapture
+#[test]
+#[ignore = "§35 证据探针：需 --ignored 手动运行（release）"]
+fn perf_probe_notes_list() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 20).expect("日期");
+    let mut t = TestDb::new();
+    t.db.seed_perf_data(1_000, 5_000, NOW, today).expect("种子");
+    // 给一半笔记贴上 2 个标签（真实库常见：几百个标签、平均每篇 1–3 个）
+    // 只要未在回收站的（note_tags_set 要求笔记不在回收站；种子里每 40 篇有 1 篇在回收站）
+    let note_ids: Vec<String> = {
+        let mut stmt =
+            t.db.conn
+                .prepare("SELECT id FROM notes WHERE deleted_at IS NULL")
+                .expect("prepare");
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("rows");
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.expect("row"));
+        }
+        out
+    };
+    for (i, id) in note_ids.iter().enumerate() {
+        if i % 2 != 0 {
+            continue;
+        }
+        t.db.note_tags_set(
+            id,
+            &[format!("主题/{}", i % 40), format!("来源/{}", i % 12)],
+            NOW,
+        )
+        .expect("打标签");
+    }
+    let live = note_ids.len();
+    let all: usize =
+        t.db.conn
+            .query_row("SELECT count(*) FROM notes", [], |row| row.get::<_, i64>(0))
+            .expect("count") as usize;
+    println!("notes_list_overheads（notes={all}（活 {live}），活笔记一半带 2 个标签；毫秒）");
+
+    let mut load = Vec::new();
+    for _ in 0..30 {
+        let start = std::time::Instant::now();
+        let ws = t.db.load_workspace().expect("快照");
+        load.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(ws.notes.len(), all);
+    }
+    println!("load_workspace: {}", stats(&load));
+
+    let mut excerpts = Vec::new();
+    for _ in 0..30 {
+        let start = std::time::Instant::now();
+        let n = t.db.list_note_excerpts().expect("摘录").len();
+        excerpts.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(n, all);
+    }
+    println!("list_note_excerpts（缓存已热）: {}", stats(&excerpts));
+
+    for (label, query, expect_at_least) in [
+        ("hit-1", "编号04999", 1usize),
+        ("hit-many", "性能测试笔记正文", 4_000),
+    ] {
+        let mut search = Vec::new();
+        for _ in 0..20 {
+            let start = std::time::Instant::now();
+            let hits = t.db.search_notes(query).expect("搜索");
+            search.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(hits.len() >= expect_at_least, "{label}: {}", hits.len());
+            assert!(hits.iter().all(|h| h.note.id.starts_with("perf-note-")));
+        }
+        println!(
+            "search_notes（{label}，命中 ≥ {expect_at_least}）: {}",
+            stats(&search)
+        );
+    }
+
+    // 未链接提及（§33）：笔记面板每次保存后都会重读 view_note_links。§35 前每次保存整表清空缓存，
+    // 紧接着就是一次全库 LIKE 扫描；现在改自己（标题不变）时缓存保留。
+    let target = &note_ids[0];
+    let target_note = t.db.get_note(target).expect("目标").expect("目标存在");
+    for id in note_ids.iter().take(201).skip(1) {
+        let n = t.db.get_note(id).expect("来源").expect("来源存在");
+        t.db.update_note(
+            id,
+            &n.title,
+            &format!("提到「{}」：{}", target_note.title, n.body),
+            NOW,
+        )
+        .expect("改成提及目标");
+    }
+    let start = std::time::Instant::now();
+    let mentions = t.db.note_mentions(target).expect("提及");
+    let cold = start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(mentions.len(), 200, "200 篇提到目标");
+    let mut own_saves = Vec::new();
+    for i in 0..20 {
+        let body = format!("{} 改第 {i} 次", target_note.body);
+        t.db.update_note(target, &target_note.title, &body, NOW)
+            .expect("保存目标自己");
+        let start = std::time::Instant::now();
+        let again = t.db.note_mentions(target).expect("提及");
+        own_saves.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(again.len(), 200);
+    }
+    // 对照：改一篇**提到目标**的笔记（它在目标清单里）→ 目标缓存失效 → 下一次读重扫
+    let source =
+        t.db.get_note(&note_ids[1])
+            .expect("来源")
+            .expect("来源存在");
+    t.db.update_note(
+        &source.id,
+        &source.title,
+        &format!("{} 再改", source.body),
+        NOW,
+    )
+    .expect("改来源");
+    let start = std::time::Instant::now();
+    assert_eq!(t.db.note_mentions(target).expect("提及").len(), 200);
+    let rescan = start.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "note_mentions（200 篇提到目标）: 首次扫描 {cold:.2} ms；改目标自己后再读（缓存保留）: {}；改来源后重扫: {rescan:.2} ms",
+        stats(&own_saves)
+    );
+}

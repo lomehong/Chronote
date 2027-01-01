@@ -299,7 +299,13 @@ impl Db {
         })?;
         if outcome.changed {
             self.cache_note_excerpt(id, &outcome.note.body);
-            self.clear_mentions_cache();
+            // §35：正文保存不再整表清空提及缓存——标题没变时这篇自己的缓存（别人提到它）照旧有效，
+            // 其它缓存目标只在可能受影响时失效；改了标题才整表清空（别人提的是旧标题）。
+            if note.title == outcome.note.title {
+                self.invalidate_mentions_after_body_change(id, &outcome.note.body)?;
+            } else {
+                self.clear_mentions_cache();
+            }
         }
         if let Some(summary) = revision_summary {
             self.cache_revision_summary(summary);
@@ -521,8 +527,8 @@ impl Db {
             by_note.entry(note_id).or_default().push(name);
         }
         for note in &mut out {
-            if let Some(tags) = by_note.get(&note.id) {
-                note.tags = tags.clone();
+            if let Some(tags) = by_note.remove(&note.id) {
+                note.tags = tags;
             }
         }
         Ok(out)

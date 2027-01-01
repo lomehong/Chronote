@@ -86,7 +86,9 @@ import {
 } from "../notes/savedSearches.ts";
 import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosave.ts";
 import { reuseNoteRows } from "../notes/listRows.ts";
+import { patchStructureCounts, recountStructure } from "../notes/noteSummaryPatch.ts";
 import { NoteSearchScheduler } from "../notes/searchScheduler.ts";
+import { useStableCallback } from "../shared/useStableCallback.ts";
 import { PlanPage, type PlanViewMode } from "../plan/PlanPage.tsx";
 import { TaskDetail } from "../tasks/TaskDetail.tsx";
 import { TasksPage } from "../tasks/TasksPage.tsx";
@@ -960,18 +962,20 @@ export function App() {
   const applyNoteSummary = (note: NoteSummary): void => {
     const prev = snapshotRef.current;
     if (!prev) return;
-    const exists = prev.notes.some((n) => n.id === note.id);
-    const notes = exists ? prev.notes.map((n) => (n.id === note.id ? note : n)) : [...prev.notes, note];
-    // 本地补丁也要带上笔记本 / 标签的活笔记计数（§31），否则侧栏计数要等下次整读快照才对
-    const notebooks = (prev.notebooks ?? EMPTY_NOTEBOOKS).map((nb) => ({
-      ...nb,
-      notes: notes.filter((n) => n.notebook_id === nb.id && n.deleted_at === null).length,
-    }));
-    const tags = (prev.tags ?? EMPTY_TAGS).map((t) => ({
-      ...t,
-      notes: notes.filter((n) => n.deleted_at === null && (n.tags ?? []).includes(t.name)).length,
-    }));
-    const next = { ...prev, notes, notebooks, tags };
+    const oldIndex = prev.notes.findIndex((n) => n.id === note.id);
+    const old = oldIndex >= 0 ? prev.notes[oldIndex] : null;
+    const notes = oldIndex >= 0
+      ? prev.notes.map((n, i) => (i === oldIndex ? note : n))
+      : [...prev.notes, note];
+    // 本地补丁也要带上笔记本 / 标签的活笔记计数（§31），否则侧栏计数要等下次整读快照才对。
+    // §35：先按这一篇的差值增量改计数——归属 / 标签 / 回收状态没变（普通保存）时数组引用不变，
+    // 侧栏与标签树的 memo 才跳得过；遇到本地没有的笔记本 / 标签才退回全量重算。
+    const prevNotebooks = prev.notebooks ?? EMPTY_NOTEBOOKS;
+    const prevTags = prev.tags ?? EMPTY_TAGS;
+    const structure =
+      patchStructureCounts({ notebooks: prevNotebooks, tags: prevTags }, old, note) ??
+      recountStructure(prevNotebooks, prevTags, notes);
+    const next = { ...prev, notes, notebooks: structure.notebooks, tags: structure.tags };
     snapshotRef.current = next;
     setSnapshot(next);
   };
@@ -1110,8 +1114,8 @@ export function App() {
     setRailOpen(next);
     void ipc.notesLayoutSet(next, null).catch(() => {});
   };
-  const selectNotebookScope = (id: string | null): void => setActiveNotebookId(id);
-  const selectTagScope = (id: string | null): void => setActiveTagId(id);
+  const selectNotebookScope = useStableCallback((id: string | null): void => setActiveNotebookId(id));
+  const selectTagScope = useStableCallback((id: string | null): void => setActiveTagId(id));
 
   // ---------- 笔记互链、未链接提及、日期筛选与已保存的搜索（§33）----------
   /** 反向链接 / 提及里显示对面笔记的标题（id → 标题；含回收站里的） */
@@ -1210,7 +1214,7 @@ export function App() {
   };
 
   /** 应用一个已保存的搜索：恢复搜索词、笔记本、标签范围与日期筛选。 */
-  const applySavedSearch = (id: string): void => {
+  const applySavedSearch = useStableCallback((id: string): void => {
     const saved = savedSearchesRef.current.find((s) => s.id === id);
     if (!saved) return;
     const ws = snapshotRef.current;
@@ -1221,10 +1225,10 @@ export function App() {
     setActiveTagId(tag?.id ?? null);
     setDateFilter(saved.date);
     applyNotesQuery(saved.query);
-  };
+  });
 
   /** 打开「保存当前搜索为视图」面板（侧栏 + 按钮 / 命令面板）。 */
-  const openSaveSearchSheet = (): void => {
+  const openSaveSearchSheet = useStableCallback((): void => {
     const state = currentSearchState();
     const summary = describeSavedSearch(
       { id: "", name: "", ...state },
@@ -1250,10 +1254,10 @@ export function App() {
       actions: [{ label: "取消", kind: "secondary", action: "cancel" }],
       onAction: () => true,
     });
-  };
+  });
 
   /** 打开已保存的搜索管理面板（可应用 / 删除）。 */
-  const openSavedSearchesManager = (): void => {
+  const openSavedSearchesManager = useStableCallback((): void => {
     openSheet({
       title: "管理已保存的搜索",
       body: (
@@ -1270,7 +1274,7 @@ export function App() {
       actions: [{ label: "完成", kind: "primary", action: "close" }],
       onAction: () => true,
     });
-  };
+  });
 
   // ---------- 回答里的笔记链接（技术方案 §32）----------
   /** 标题兜底用的活笔记清单（传给 AgentPage → AgentMarkdown）。 */
@@ -1459,7 +1463,7 @@ export function App() {
   };
 
   /** 侧栏笔记本行的 more 菜单：重命名（侧栏就地输入）与删除（确认面板）。 */
-  const openNotebookMenu = (id: string, anchor: HTMLElement): void => {
+  const openNotebookMenu = useStableCallback((id: string, anchor: HTMLElement): void => {
     const nb = snapshotRef.current?.notebooks?.find((x) => x.id === id);
     if (!nb) return;
     setFloat({
@@ -1480,7 +1484,7 @@ export function App() {
       },
       onClose: (restore) => closeFloat(restore),
     });
-  };
+  });
 
   /** 删除笔记本：里面的笔记（含回收站）移入默认笔记本；确认面板说清去向。 */
   const confirmNotebookDelete = (id: string): void => {
@@ -1514,7 +1518,7 @@ export function App() {
   };
 
   /** 侧栏的创建 / 重命名提交：返回错误文案（null = 成功），输入框留在原地显示错误。 */
-  const createNotebook = async (name: string): Promise<string | null> => {
+  const createNotebook = useStableCallback(async (name: string): Promise<string | null> => {
     try {
       await ipc.notebookCreate(name);
       await reloadStructure();
@@ -1522,9 +1526,9 @@ export function App() {
     } catch (e) {
       return toIpcError(e).message;
     }
-  };
+  });
 
-  const renameNotebook = async (id: string, name: string): Promise<string | null> => {
+  const renameNotebook = useStableCallback(async (id: string, name: string): Promise<string | null> => {
     try {
       await ipc.notebookRename(id, name);
       setRenamingNotebookId(null);
@@ -1533,12 +1537,12 @@ export function App() {
     } catch (e) {
       return toIpcError(e).message;
     }
-  };
+  });
 
-  const cancelRenameNotebook = (): void => setRenamingNotebookId(null);
+  const cancelRenameNotebook = useStableCallback((): void => setRenamingNotebookId(null));
 
   /** 标签管理面板（在 sheet 里）：改名 / 删除走 ipc，成功后刷新快照。 */
-  const openTagManager = (): void => {
+  const openTagManager = useStableCallback((): void => {
     openSheet({
       title: "管理标签",
       body: (
@@ -1567,7 +1571,7 @@ export function App() {
       actions: [{ label: "完成", kind: "primary", action: "close" }],
       onAction: () => true,
     });
-  };
+  });
 
   const applyNotesQuery = (value: string): void => {
     notesQueryRef.current = value;
@@ -1941,13 +1945,13 @@ export function App() {
     });
   };
 
-  const selectNote = (id: string): void => {
+  const selectNote = useStableCallback((id: string): void => {
     if (noteRef.current.id === id) return;
     withNoteGuard(() => {
       clearNoteOrigin();
       void loadNote(id, null);
     });
-  };
+  });
 
   const createNote = (): void => {
     withNoteGuard(() => {

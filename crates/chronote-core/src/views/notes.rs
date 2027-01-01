@@ -41,13 +41,15 @@ pub struct NoteSearchHit {
 
 /// 未在回收站的笔记摘要，按更新时间倒序（同时间 id 倒序）——笔记列表的成员与顺序口径。
 pub fn live_notes(ws: &Workspace) -> Vec<NoteSummary> {
-    let mut notes: Vec<NoteSummary> = ws
-        .notes
-        .iter()
-        .filter(|n| !n.is_trashed())
-        .cloned()
-        .collect();
-    notes.sort_by(sort::cmp_note_summary);
+    live_notes_refs(ws).into_iter().cloned().collect()
+}
+
+/// 同 [`live_notes`] 的成员与顺序，但不克隆：返回快照里的引用（§35）。
+/// 列表 / 搜索只读字段，用这个省掉每篇一次的摘要克隆（连带每条标签字符串）；
+/// 引用借着快照，调用方要在快照读锁内把行组装完。
+pub fn live_notes_refs(ws: &Workspace) -> Vec<&NoteSummary> {
+    let mut notes: Vec<&NoteSummary> = ws.notes.iter().filter(|n| !n.is_trashed()).collect();
+    notes.sort_by(|a, b| sort::cmp_note_summary(a, b));
     notes
 }
 
