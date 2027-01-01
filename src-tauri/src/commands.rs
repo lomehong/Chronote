@@ -818,8 +818,9 @@ pub fn view_trash(state: State<'_, AppState>) -> Result<TrashView, IpcError> {
     Ok(project_trash(&snapshot))
 }
 
-/// 数据目录、库结构版本、主题偏好（`meta.theme`，缺省 system）、最近一次备份成功时间（`meta.last_backup_at`）
-/// 与「关闭主窗口时收进托盘」（`meta.tray_close_to_tray`，缺省开；技术方案 §23）。
+/// 数据目录、库结构版本、主题偏好（`meta.theme`，缺省 system）、最近一次备份成功时间（`meta.last_backup_at`）、
+/// 「关闭主窗口时收进托盘」（`meta.tray_close_to_tray`，缺省开；技术方案 §23）与笔记页布局记忆
+/// （`meta.notes_rail_open` / `meta.notes_rail_w`；技术方案 §34，`None` = 从未设置，前端按默认处理）。
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsInfo {
     pub theme: String,
@@ -828,6 +829,8 @@ pub struct SettingsInfo {
     pub last_backup_at: Option<String>,
     pub app_version: String,
     pub close_to_tray: bool,
+    pub notes_rail_open: Option<bool>,
+    pub notes_rail_width: Option<u32>,
 }
 
 /// 主题字面量归一：未知值按默认「跟随系统」处理（不回写库）。
@@ -865,6 +868,15 @@ pub fn settings_get(state: State<'_, AppState>) -> Result<SettingsInfo, IpcError
         .schema_version()
         .map_err(IpcError::from)?
         .unwrap_or_default();
+    // 笔记页布局记忆（§34）：没存过的键返回 None，前端用窗口宽度 / 190 的默认。
+    let notes_rail_open = db
+        .meta_get("notes_rail_open")
+        .map_err(IpcError::from)?
+        .map(|v| v != "0");
+    let notes_rail_width = db
+        .meta_get("notes_rail_w")
+        .map_err(IpcError::from)?
+        .and_then(|v| v.parse::<u32>().ok());
     Ok(SettingsInfo {
         theme,
         data_dir: state.data_dir.display().to_string(),
@@ -872,7 +884,60 @@ pub fn settings_get(state: State<'_, AppState>) -> Result<SettingsInfo, IpcError
         last_backup_at,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         close_to_tray,
+        notes_rail_open,
+        notes_rail_width,
     })
+}
+
+/// 保存笔记页布局（技术方案 §34）：侧栏（笔记本 / 标签栏）开合与笔记本栏宽度（150–420）。
+/// 只写传入的那一项；都是 `None` 时不写库、直接返回成功。
+#[tauri::command]
+pub async fn notes_layout_set(
+    app: AppHandle,
+    rail_open: Option<bool>,
+    rail_width: Option<u32>,
+) -> Result<(), IpcError> {
+    if let Some(width) = rail_width {
+        if !(150..=420).contains(&width) {
+            return Err(IpcError {
+                code: "validation",
+                message: "笔记本栏宽度超出范围（150–420）。".to_string(),
+                field: None,
+                rule: None,
+            });
+        }
+    }
+    if rail_open.is_none() && rail_width.is_none() {
+        return Ok(());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| IpcError::storage("数据库连接暂不可用"))?;
+        if let Some(open) = rail_open {
+            db.meta_set("notes_rail_open", if open { "1" } else { "0" })
+                .map_err(IpcError::from)?;
+        }
+        if let Some(width) = rail_width {
+            db.meta_set("notes_rail_w", &width.to_string())
+                .map_err(IpcError::from)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| IpcError::storage(format!("后台写入任务失败：{e}")))?
+}
+
+/// 保存主窗口当前位置 / 大小 / 最大化状态到 `meta.win_geometry`（技术方案 §34）。
+/// 前端在隐藏 / 销毁窗口前调用：托盘「退出」走销毁路径，窗口没了以后事件侧的保存读不到窗口。
+/// 读几何失败（如最小化）静默成功——防抖保存已经留有上一次的位置。
+#[tauri::command]
+pub fn window_geometry_save(window: tauri::WebviewWindow) -> Result<(), IpcError> {
+    crate::window_state::save_window(&window);
+    Ok(())
 }
 
 /// 保存「关闭主窗口时收进托盘」到 `meta.tray_close_to_tray`（单事务），并广播 `tray-close-changed`

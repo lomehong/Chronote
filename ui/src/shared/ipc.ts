@@ -278,6 +278,16 @@ export function trayCloseSet(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("tray_close_set", { enabled });
 }
 
+/** 保存主窗口位置 / 大小 / 最大化状态到 meta（技术方案 §34）：隐藏或销毁窗口前调用。 */
+export function windowGeometrySave(): Promise<void> {
+  return invoke<void>("window_geometry_save");
+}
+
+/** 保存笔记页布局（技术方案 §34）：侧栏开合与笔记本栏宽度；只传要改的那一项（另一项传 null）。 */
+export function notesLayoutSet(railOpen: boolean | null, railWidth: number | null): Promise<void> {
+  return invoke<void>("notes_layout_set", { railOpen, railWidth });
+}
+
 // 托盘右键菜单窗口（TrayMenuApp）与应用壳的往来：就绪、选中、关闭、按内容报告高度（逻辑像素）。
 export function trayMenuReady(): Promise<void> {
   return invoke<void>("tray_menu_ready");

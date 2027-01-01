@@ -159,6 +159,8 @@ export function App() {
   // §33：日期筛选（纯客户端）与已保存的搜索（meta.saved_searches 的 JSON 数组）
   const [dateFilter, setDateFilter] = useState<NoteDateFilter>(NO_DATE_FILTER);
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
+  // 笔记本栏宽度记忆（§34）：启动从 settings 读，拖宽结束时由 NotesPage 提交回来一起写 meta。
+  const [railWidthSaved, setRailWidthSaved] = useState(190);
   const [renamingNotebookId, setRenamingNotebookId] = useState<string | null>(null);
   const structurePickRef = useRef<{ pick: "notebook" | "tag"; noteId: string } | null>(null);
   // 来源返回：从任务进入笔记时记下来源任务与笔记；搜索暂存串（S4）。
@@ -1103,7 +1105,11 @@ export function App() {
     void refreshNotes();
   };
 
-  const toggleNotesRail = (): void => setRailOpen((v) => !v);
+  const toggleNotesRail = (): void => {
+    const next = !railOpen;
+    setRailOpen(next);
+    void ipc.notesLayoutSet(next, null).catch(() => {});
+  };
   const selectNotebookScope = (id: string | null): void => setActiveNotebookId(id);
   const selectTagScope = (id: string | null): void => setActiveTagId(id);
 
@@ -3168,16 +3174,32 @@ export function App() {
   // 关闭去向由设置「关闭主窗口时收进托盘」决定（技术方案 §23）：开 → 处理完未保存内容后隐藏窗口
   // （应用留在托盘）；关 → 销毁窗口，应用随之退出。托盘菜单「退出」固定走销毁。
   const destroyWindow = (): void => {
-    void getCurrentWindow().destroy();
+    // 销毁前把窗口位置 / 大小写进 meta（技术方案 §34）：托盘「退出」走销毁路径，
+    // 窗口没了以后事件侧的保存读不到窗口。保存失败不拦退出（防抖保存通常已留有最近位置）。
+    void (async () => {
+      try {
+        await ipc.windowGeometrySave();
+      } catch {
+        // 同下
+      }
+      getCurrentWindow().destroy();
+    })();
   };
   const hideToTray = (): void => {
-    void getCurrentWindow()
-      .hide()
-      .catch((e: unknown) => {
+    void (async () => {
+      try {
+        await ipc.windowGeometrySave();
+      } catch {
+        // 保存失败不拦收进托盘
+      }
+      try {
+        await getCurrentWindow().hide();
+      } catch (e: unknown) {
         // 收进托盘失败（不应发生）：未保存内容已经处理完，退回到与「开关关闭」相同的销毁，不让关闭按钮失效。
         console.warn("收进托盘失败，改为退出", e);
-        destroyWindow();
-      });
+        getCurrentWindow().destroy();
+      }
+    })();
   };
   /** 详情未提交 → 三选；笔记未保存 → 先保存，失败再三选；都处理完再执行 finish。可能弹出面板等待用户选择。 */
   const settleBeforeClose = (finish: () => void): void => {
@@ -3389,6 +3411,24 @@ export function App() {
     return () => {
       disposed = true;
       unlisten?.();
+    };
+  }, []);
+
+  // 笔记页布局记忆（技术方案 §34）：侧栏开合与笔记本栏宽度，启动读一次；读不到按默认。
+  useEffect(() => {
+    let disposed = false;
+    void ipc
+      .settingsGet()
+      .then((info) => {
+        if (disposed) return;
+        if (info.notes_rail_open !== null) setRailOpen(info.notes_rail_open);
+        if (info.notes_rail_width !== null) setRailWidthSaved(info.notes_rail_width);
+      })
+      .catch(() => {
+        // 读取失败保持默认（matchMedia / 190）
+      });
+    return () => {
+      disposed = true;
     };
   }, []);
 
@@ -3737,6 +3777,11 @@ export function App() {
         }}
         onGotoTrash={() => openSettingsWindow("trash", "task")}
         onToggleRail={toggleNotesRail}
+        initialRailWidth={railWidthSaved}
+        onRailWidthCommit={(width) => {
+          setRailWidthSaved(width);
+          void ipc.notesLayoutSet(null, width).catch(() => {});
+        }}
         onSelectNotebook={selectNotebookScope}
         onSelectTag={selectTagScope}
         onNotebookMenu={openNotebookMenu}

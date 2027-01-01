@@ -1823,3 +1823,39 @@ v0.2.11 及之前两条导入入口写在正文末尾的页脚格式完全确定
 - 日期筛选纯客户端（列表里已有的 `created_at` / `updated_at`），不改后端列表口径、不加 SQL 筛选参数；已保存的搜索只存 JSON 组合（不做查询语法 / 布尔表达式）。
 - 语义层（向量 / embedding 检索）**不做**：FTS5 仍按性能文档的证据门控未启用；本批搜索仍走 §31 之前的 `LIKE` 路径。
 - 工具数 35（只新增只读的 `get_note_outline`）；不给助手加笔记链接 / 标签管理的写工具；`note_links` 的索引与反向链接只读给工具（`get_note` 的正文里自带链接语法，大纲工具给标题）。
+
+## 34. 窗口与布局记忆（2027-01-01，所有者要求）
+
+所有者指出「关闭程序重新打开没有记住程序关闭前的状态，比如位置、大小，各个列的大小布局」。实现（`src-tauri/src/window_state.rs`，v0.5.2）：主窗口的位置 / 大小 / 最大化与笔记页的侧栏开合 / 笔记本栏宽度在关闭后记住，重启恢复。数据库结构变更：否（schema v4 / 备份 v4 不变）。
+
+### 34.1 存什么、存哪
+
+- `meta.win_geometry`：`{"x, y, width, height, maximized}`，**物理像素**（与显示器 / `outer_position` 同一口径，恢复时原样 `set_position` / `set_size`；DPI 变了也只差在原显示器上的尺寸，不会跑出屏幕）。meta 不进备份，恢复备份 / 换数据目录后回默认位置。
+- `meta.notes_rail_open`（`"1"` / `"0"`）与 `meta.notes_rail_w`（150–420）：笔记页侧栏开合与笔记本栏宽度（§31 引入的 `--notebooks-w`）。
+- 全是 best-effort 的体验数据：写失败静默放弃，读不到用默认。
+
+### 34.2 什么时候写
+
+四个触发点，全部落在同一个 `save`（`geometry_of` → JSON → `try_lock` 写 meta）：
+
+1. **移动 / 缩放事件**（`WindowEvent::Moved / Resized`）：防抖 800ms——`OnceLock<Mutex<bool>>` 的 in-flight 标记保证同一时刻最多一个后台线程，任务执行时读**当时的**几何，所以拖动结束后的最终位置一定写入；最小化时 Windows 给屏幕外占位坐标，`geometry_of` 直接返回 `None` 跳过。
+2. **关闭请求**（`CloseRequested`）：立即保存一次（此时前端还没来得及隐藏 / 销毁）；数据库锁被笔记自动保存占着时 `try_lock` 失败 → 转投防抖任务。
+3. **前端隐藏 / 销毁窗口前**显式调用 `window_geometry_save` 命令——托盘「退出」走销毁路径，`Destroyed` 事件（→ `tray::exit_app`）里窗口已经没了，事件侧保存读不到窗口，必须在销毁前写（前端 `destroyWindow` / `hideToTray` 先 `await ipc.windowGeometrySave()` 再 destroy / hide，保存失败不拦退出）。
+4. **在线升级的 `before_exit`**（插件启动安装器 → `std::process::exit`，普通析构走不到）：钩子开头 `save_best_effort`——窗口还在（可能已收进托盘），读得到几何。
+
+### 34.3 什么时候读、怎么防「找不到窗口」
+
+- 主窗口配置改 `visible: false`：setup 里数据库就绪后 `window_state::restore`——读 meta → `parse_geometry`（坏 JSON / 尺寸 <400×300 或 >20000 丢弃）→ **显示器相交校验**（与任一 `available_monitors` 的矩形相交部分横竖都 ≥160 物理像素才算可见；贴边只露一条缝的恢复位置没有意义）→ 原样恢复位置与大小 → 保存过最大化则 `maximize()` → 最后 `show()`。位置无效 / 没存过：不动窗口，配置默认（1200×760 居中）生效；**只影响位置**，其它布局记忆保留。校验逻辑是纯函数（`MonitorRect` 纯数据），单测覆盖主屏 / 负坐标副屏 / 大部分屏幕外 / 完全屏幕外 / 纵向一条缝。
+- 恢复时 `available_monitors()` 的 Monitor 只取 `position()` / `size()`（公开访问器），不碰 `PhysicalRect` 内部。
+
+### 34.4 笔记页布局（前端）
+
+- `settings_get` 增 `notes_rail_open: Option<bool>` / `notes_rail_width: Option<u32>`（`None` = 从未设置）；前端启动读一次：开了就开、宽度用上次值，没存过按窗口宽度 / 190 的默认。
+- 写入两个入口：侧栏开关（`toggleNotesRail` → `notes_layout_set(rail_open, null)`）；笔记本栏分隔线拖宽松手（`onRailResizeEnd` → `onRailWidthCommit(width)` → `notes_layout_set(null, width)`，NotesPage 本地状态照旧驱动拖动，松手才提交，拖动过程不写库）。
+- 新命令 2 个：`notes_layout_set(rail_open?, rail_width?)`（宽度 150–420 校验，只写传入项）、`window_geometry_save()`（§34.2 的触发点 3）。`contract.ts` 的 `SettingsInfo` 补两个字段。
+
+### 34.5 边界
+
+- 设置窗口 / 快速捕获 / 托盘菜单窗口不记忆位置（转瞬窗口）；多显示器改布局后保存的位置失效 → 回默认（§34.3 的校验兜住）。
+- 「上次打开的页面 / 选中的笔记」不记忆——所有者点名的是位置、大小、列宽布局；记忆粒度以可见布局为限。
+- CDP 的 `Browser.setWindowBounds` 在 WebView2 上只改 WebView 子窗口的布局尺寸、外层 HWND（tao）收不到 Resized 事件——走查里这一相位如实 SKIP；防抖保存的正确性由「销毁路径的保存端到端走查 + 纯函数单测」覆盖，真实鼠标拖动由所有者更新后确认。

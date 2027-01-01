@@ -101,3 +101,15 @@
 - **性能冒烟**（隔离标识符双构建，`CHRONOTE_DEBUG_EXE` / `CHRONOTE_RELEASE_EXE`）：共 5 遍——第 1 遍 `input_to_paint_100k` p95 62ms（median 50）超预算、第 2 遍 `notes_search_including_debounce` p95 321ms（median 284）超预算、第 3 遍 `notes_search` p95 358ms（median 246）超预算，**第 4、5 遍全部预算达标**（input 49 / 47ms，search 281 / 273ms，其余各项均达标）。超预算的三遍都只差在单个指标的 p95 离群值（`n=10` 时 p95 就是最大样本），各遍 median 与 v0.5.0 持平（search 246–284ms、input 41–50ms）；本批 diff 只有 CSS 宽度 / 顶部拖动条，不触及搜索或输入路径（加宽编辑区只会减少折行），判定为同机环境抖动，如实记录。
 - **发布**：提交 `35d6428`；CI run 53123765773 成功；tag `v0.5.1`；Release run 53124122868 成功；资产校验 **7 / 7**——`Chronote_0.5.1_x64-setup.exe` 15,667,837 字节、SHA-256 `d4d2dc8781c8c6bd38298a9188d6e655a0a9f7e7e333c5e6dccb7f0ded846c0b`，minisign 与 trusted comment（`version:0.5.1`）通过，`latest.json` 版本 0.5.1、含 `windows-x86_64`、签名一致、下载地址指向 v0.5.1；发布说明已用 `gh release edit` 写成中文（数据库结构变更：否，schema v4 / 备份 v4 不变；回滚方式：直接覆盖安装 v0.5.0）。
 - **未验**：本机解包冒烟**被正在运行的所有者已安装 Chronote（同标识符单实例）挡掉**——`unpacked-smoke.mjs` SUMMARY 3/4（解包 / 双 exe / 非零字节通过，启动后被单实例弹回；与 v0.5.0 的 9 / 9 同一安装包布局，本批只改前端资源与版本号）；CI 上该步仍 3/4（runner 缺 WebView2 运行时，`continue-on-error`）。真实鼠标拖动窗口的亲手确认待所有者更新后做。
+
+## 10. 窗口与布局记忆（v0.5.2，2027-01-01）
+
+所有者反馈「关闭程序重新打开没有记住程序关闭前的状态，比如位置、大小，各个列的大小布局等等」。实现（`src-tauri/src/window_state.rs`，技术方案 §34、界面设计 S29）：
+
+- **主窗口**：`meta.win_geometry`（物理像素 + maximized）。写：Moved / Resized 防抖 800ms（in-flight 标记单任务）、CloseRequested 立即、前端 `destroyWindow` / `hideToTray` 销毁 / 隐藏前 `window_geometry_save`（托盘「退出」销毁路径必须在销毁前写）、升级 `before_exit`。读：setup 里恢复（主窗口 `visible: false` → 恢复后 `show()`，不闪跳）；`parse_geometry` 丢坏数据；**显示器相交校验**（相交部分横竖 ≥160 物理像素，`MonitorRect` 纯函数）失败回默认 1200×760 居中；保存过最大化重启即最大化；最小化时坐标不可信、跳过不写。
+- **笔记页**：`meta.notes_rail_open` / `meta.notes_rail_w`。读：`settings_get` 增 `notes_rail_open` / `notes_rail_width`（`Option`，null = 未设置），App 启动应用；写：侧栏开关 `toggleNotesRail` → `notes_layout_set(rail_open, null)`，分隔线拖宽松手 `onRailResizeEnd` → `onRailWidthCommit` → `notes_layout_set(null, width)`（NotesPage 本地状态照旧驱动拖动，松手才落库）。宽度 150–420 后端校验。
+- **门**：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2`（**315 通过**，+7：`window_state` 纯函数单测——合法解析 / 坏数据 / 主屏 / 负坐标副屏 / 露边 100px 拒 / 露边 200px 过 / 完全屏幕外拒 / 纵向缝拒）、`bash scripts/structure-guards.sh`、`npm --prefix ui run check`（151）+ build、release 配置 clippy 全部通过。
+- **走查**（`window-state-e2e.mjs`，隔离标识符 + 临时目录 + node:sqlite 直改 meta，**12 / 12**）：① 首启退出 meta 留默认几何；② 写入几何 + rail 300 + rail_open 开 → 重启恢复大小（物理 / dpr → 逻辑）、位置（screenX/Y）、`settings_get` 带回记忆、侧栏宽 300；③ 点开关收起即时生效；④ 再退出 meta 落 `notes_rail_open=0` 且几何保持；⑤ 写屏幕外几何 → 重启回默认居中，**其它记忆保留**（侧栏仍收起、再展开宽 300）；⑥ 存过最大化 → 重启即最大化；⑦ CDP 缩放传导不到外层 HWND（tao 收不到 Resized），如实 SKIP——事件侧防抖保存的正确性由纯函数单测 + 销毁路径端到端（①④）覆盖，真实鼠标拖动由所有者更新后确认。
+- **回归**：`notes-layout-e2e.mjs` 14 / 14（v0.5.1 的拖动区与宽屏正文不受影响）、`kb-regression.mjs` 10 / 10。
+- **未验**：真实鼠标拖动 / 缩放后的防抖保存与双击最大化记忆（自动化驱动不了，待所有者更新后亲手确认）；本机解包冒烟（同 v0.5.1：所有者应用运行中会被单实例挡掉，视发布时状态代跑或如实记录）。
+- **发布**：（发布后回填：提交 / CI / tag / Release / 资产校验 / 解包冒烟 / 检查单行。）数据库结构变更：否；回滚方式：直接覆盖安装 v0.5.1。

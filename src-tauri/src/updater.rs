@@ -157,6 +157,8 @@ fn describe_install_error(error: &tauri_plugin_updater::Error) -> String {
 /// 钩子在后台线程上运行，而托盘与它的隐藏窗口属于主线程，所以收尾派回主线程并等待（最多 3 秒）；
 /// 主线程没接手就在当前线程做：进程马上结束，最坏只是那个隐藏窗口来不及销毁。
 pub fn before_exit(app: &AppHandle) {
+    // 窗口还在（可能已收进托盘）：先把当前位置 / 大小写进 meta，再走托盘等清理（技术方案 §34）。
+    crate::window_state::save_best_effort(app);
     let handle = app.clone();
     if crate::tray::run_on_main(app, move || crate::tray::cleanup(&handle)).is_some() {
         crate::logging::info(

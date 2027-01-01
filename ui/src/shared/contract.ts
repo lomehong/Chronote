@@ -247,6 +247,10 @@ export interface SettingsInfo {
   app_version: string;
   /** 关闭主窗口时收进系统托盘（默认开；技术方案 §23）。关掉后点关闭即退出应用 */
   close_to_tray: boolean;
+  /** 笔记页侧栏（笔记本 / 标签栏）开合记忆（技术方案 §34）；null = 从未设置，按窗口宽度默认 */
+  notes_rail_open: boolean | null;
+  /** 笔记本栏宽度记忆（技术方案 §34）；null = 从未设置，用默认 190 */
+  notes_rail_width: number | null;
 }
 
 /**

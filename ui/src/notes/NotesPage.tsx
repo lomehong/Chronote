@@ -106,6 +106,10 @@ export interface NotesPageProps {
   onGotoTrash: () => void;
   // ---------- 笔记本 / 标签（§31） ----------
   onToggleRail: () => void;
+  /** 笔记本栏宽度记忆（§34）：上次退出时的宽度；null = 未设置，用默认 190 */
+  initialRailWidth: number | null;
+  /** 拖宽结束（松开分隔线）后提交一次，App 写 meta 记忆 */
+  onRailWidthCommit: (width: number) => void;
   onSelectNotebook: (id: string | null) => void;
   onSelectTag: (id: string | null) => void;
   onNotebookMenu: (id: string, anchor: HTMLElement) => void;
@@ -536,7 +540,11 @@ const NotebookRail = memo(
 export function NotesPage(props: NotesPageProps) {
   const { session } = props;
   // 笔记本 / 标签栏宽度（§31）：拖右缘分隔线调整（150–420px），会话内记忆，默认 190
-  const [railWidth, setRailWidth] = useState(190);
+  const [railWidth, setRailWidth] = useState(props.initialRailWidth ?? 190);
+  // 启动异步读到上次宽度后同步一次（此后本地拖动直接改本地状态，松手提交给 App 写 meta）
+  useEffect(() => {
+    if (props.initialRailWidth !== null) setRailWidth(props.initialRailWidth);
+  }, [props.initialRailWidth]);
   const [railDragging, setRailDragging] = useState(false);
   const railDragRef = useRef<{ startX: number; startW: number } | null>(null);
   const onRailResizeDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
@@ -553,6 +561,7 @@ export function NotesPage(props: NotesPageProps) {
   const onRailResizeEnd = (): void => {
     railDragRef.current = null;
     setRailDragging(false);
+    props.onRailWidthCommit(railWidth);
   };
   const searching = props.query.trim() !== "";
   const note = session.id && session.loaded ? session : null;

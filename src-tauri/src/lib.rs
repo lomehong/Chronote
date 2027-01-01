@@ -20,6 +20,7 @@ mod tray;
 mod tray_menu;
 mod updater;
 mod web;
+mod window_state;
 
 use chronote_storage::Db;
 use tauri::Manager;
@@ -98,6 +99,14 @@ pub fn run() {
                 .load_workspace()
                 .map_err(|e| format!("无法读取数据：{e}"))?;
             app.manage(AppState::new(data_dir, db, snapshot, recovery));
+            // 主窗口位置 / 大小 / 最大化记忆（技术方案 §34）：主窗口配置 visible: false，
+            // 这里恢复（无效位置回默认）后再 show，避免先按默认位置显示再跳一下。
+            window_state::restore(app.handle());
+            if let Some(window) = app.get_webview_window("main") {
+                let hook_window = window.clone();
+                window
+                    .on_window_event(move |event| window_state::handle_event(&hook_window, event));
+            }
             // 助手工具网关（本机回环；助手进程按需再拉起，未配置模型时不启动进程）。
             agent_process::init(app.handle());
             // 在线升级插件：配置来自 tauri.conf.json 的 plugins.updater（GitHub Releases + 内置公钥）。
@@ -180,6 +189,8 @@ pub fn run() {
         commands::note_restore,
         commands::note_purge,
         commands::settings_get,
+        commands::window_geometry_save,
+        commands::notes_layout_set,
         commands::theme_set,
         commands::open_settings,
         commands::settings_take_open,
@@ -297,6 +308,8 @@ pub fn run() {
         commands::note_restore,
         commands::note_purge,
         commands::settings_get,
+        commands::window_geometry_save,
+        commands::notes_layout_set,
         commands::theme_set,
         commands::open_settings,
         commands::settings_take_open,
