@@ -127,11 +127,13 @@ test("scopeLabel：父标签加「（含子标签）」，叶子不加", () => {
 });
 
 // ---------- §33 日期筛选（纯客户端，按本地日历日期） ----------
+// 用「本地正午」构造时间戳，让 localDateOf 在任何时区都落回同一天
+// （CI 的 runner 是 UTC，开发机是东八区——测试不能写死某个时区）
+const localStamp = (y, m, d) => new Date(y, m - 1, d, 12, 0, 0).toISOString();
 const dated = [
-  // 2026-12-31T16:30Z 在东八区是 2027-01-01 00:30（跨年按本地日期算）
-  { id: "n_now", title: "今年", created_at: "2026-06-01T02:00:00.000Z", updated_at: "2026-12-31T16:30:00.000Z" },
-  { id: "n_2026", title: "去年", created_at: "2025-03-01T02:00:00.000Z", updated_at: "2026-06-01T02:00:00.000Z" },
-  { id: "n_2025", title: "前年", created_at: "2024-12-01T02:00:00.000Z", updated_at: "2025-12-31T15:00:00.000Z" },
+  { id: "n_now", title: "今年", created_at: localStamp(2026, 6, 1), updated_at: localStamp(2027, 1, 1) },
+  { id: "n_2026", title: "去年", created_at: localStamp(2025, 3, 1), updated_at: localStamp(2026, 6, 1) },
+  { id: "n_2025", title: "前年", created_at: localStamp(2024, 12, 1), updated_at: localStamp(2025, 12, 31) },
 ];
 
 test("noteInDateFilter：本年 / 去年按本地年份；updated 与 created 各查各的", () => {
@@ -162,7 +164,7 @@ test("noteInDateFilter：本年 / 去年按本地年份；updated 与 created �
 test("noteInDateFilter：自定义区间两端含；空端不限；缺日期不算命中", () => {
   const custom = { field: "updated", kind: "custom", from: "2025-01-01", to: "2026-06-01" };
   const got = filterNotes(dated, { notebookId: null, tagName: null, date: custom }, "2027-01-01").map((r) => r.id);
-  assert.deepEqual(got, ["n_2026", "n_2025"], "n_2025 的本地更新时间是 2025-12-31 23:00（东八区）");
+  assert.deepEqual(got, ["n_2026", "n_2025"], "n_2025 的本地更新时间是 2025-12-31；n_2026 的本地更新时间是 2026-06-01（两端都含）");
   const onlyFrom = { field: "updated", kind: "custom", from: "2026-12-01", to: "" };
   assert.deepEqual(
     filterNotes(dated, { notebookId: null, tagName: null, date: onlyFrom }, "2027-01-01").map((r) => r.id),
@@ -176,8 +178,8 @@ test("noteInDateFilter：自定义区间两端含；空端不限；缺日期不�
   assert.equal(noteInDateFilter({}, custom, "2027-01-01"), false, "没有时间戳的行不命中日期筛选");
   // 日期筛选与笔记本 / 标签取交集
   const scoped = [
-    { id: "a", title: "甲", notebook_id: "nb-work", tags: ["核心"], updated_at: "2027-01-01T02:00:00.000Z" },
-    { id: "b", title: "乙", notebook_id: "nb-life", tags: ["核心"], updated_at: "2027-01-01T02:00:00.000Z" },
+    { id: "a", title: "甲", notebook_id: "nb-work", tags: ["核心"], updated_at: localStamp(2027, 1, 1) },
+    { id: "b", title: "乙", notebook_id: "nb-life", tags: ["核心"], updated_at: localStamp(2027, 1, 1) },
   ];
   assert.deepEqual(
     filterNotes(scoped, { notebookId: "nb-work", tagName: "核心", date: { field: "updated", kind: "thisYear", from: "", to: "" } }, "2027-01-01").map((r) => r.id),
