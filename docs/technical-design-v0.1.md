@@ -1859,3 +1859,36 @@ v0.2.11 及之前两条导入入口写在正文末尾的页脚格式完全确定
 - 设置窗口 / 快速捕获 / 托盘菜单窗口不记忆位置（转瞬窗口）；多显示器改布局后保存的位置失效 → 回默认（§34.3 的校验兜住）。
 - 「上次打开的页面 / 选中的笔记」不记忆——所有者点名的是位置、大小、列宽布局；记忆粒度以可见布局为限。
 - CDP 的 `Browser.setWindowBounds` 在 WebView2 上只改 WebView 子窗口的布局尺寸、外层 HWND（tao）收不到 Resized 事件——走查里这一相位如实 SKIP；防抖保存的正确性由「销毁路径的保存端到端走查 + 纯函数单测」覆盖，真实鼠标拖动由所有者更新后确认。
+
+## 35. 系统性优化（2027-01-01，所有者要求）
+
+所有者要求「在不改变现有功能的情况下对程序进行系统性优化」。做法是**先量后改、改完再量**：不改口径、不改界面、不改 schema / 备份版本（仍是 v4）、不加命令与工具；只去掉量出来的重复开销。验收记录（含全部实测数字）见 `docs/reports/systematic-optimization-2027-01-01.md`。
+
+### 35.1 怎么量
+
+- **存储层**：`chronote-storage` 的 `perf_probe_notes_list`（release，`--ignored`）种 5000 篇、一半带 2 个标签，量 `load_workspace`、摘录、搜索与提及缓存。
+- **界面侧**：仓库外的探针 `F:\cargo-target\walkthroughs\perf-opt.mjs`——debug 构建（e2e 标识符）经真实 IPC 写入 1000 任务 / 2500 篇 / 22 笔记本 / 425 个分层标签（接近所有者的真实规模），release 构建经 WebView2 CDP 量：编辑一篇笔记时**每键的主线程脚本 / 布局耗时**（`Performance.getMetrics` 差分，减去同长度的空闲窗口）、停止输入后**自动保存那一窗**的脚本耗时（含 `view_notes` / `view_note_links` 回包引起的渲染）、今日页 ↔ 笔记页**切换**（wall-clock 与脚本 / 布局拆分）、任务页快速录入逐字输入。`perf-ab.mjs` 让改前 / 改后两个构建在**同一份数据**上交替各跑两轮、取中位数。
+- 两个教训：双 rAF 的「输入到绘制」被 60 Hz 帧量化，对 React 开销不敏感（改前改后几乎一样），指标差分才看得出；测量期间跑编译会让数字翻倍。
+
+### 35.2 存储层
+
+- **覆盖索引补一列**：`notes_snapshot_v2 (created_at, id, title, updated_at, deleted_at, notebook_id)`——`load_workspace` 的笔记摘要查询（`ORDER BY created_at, id`）不再回表取归属。`CREATE INDEX IF NOT EXISTS` 不会改已有定义，所以 `ENSURE_INDEXES_SQL`（每次打开都跑）先 `DROP INDEX IF EXISTS notes_snapshot` 再建新名；索引不是逻辑结构，schema 版本不动。
+- **标签清单搬所有权**：`load_workspace` / `list_notes` 里按 note_id 分组后的标签 Vec 用 `HashMap::remove` 直接搬进摘要，不再逐条 `clone`。
+- **搜索命中批量补标签**：`search_notes` / `search_notes_limited` 以前每条命中各发一次 `tags_of_note`（4000 条命中 = 4000 次查询），现在 `attach_tags_batch` 按 400 个 id 一批 `IN (…)`，再按 note_id 发回去。
+- **片段只压平命中附近**：`make_snippet` 以前对每条命中把整篇正文 flatten 一遍再 `Vec<char>`（10 万字的笔记一条命中就分配两份全文）。现在 `find_ascii_ci` 在原文上直接找（ASCII 不区分大小写、非 ASCII 字节精确比较，不建小写副本），`snippet_window` 切出命中前 32 / 后 136 个标量，只压平这一小段；截断标记由窗口边界推出，成品与以前一致（命中前 24 个字符、总长约 72、两端省略号）。
+- **`live_notes_refs`**：`view_notes` 与工具 `list_notes` 以前 `live_notes` 克隆全部摘要再排序；现在借快照的引用排序，行在快照读锁内组装完，DB 锁照旧持到快照读取结束（P1「摘录缓存与快照同一代」）。
+- **提及缓存按保存方式失效**（`mentions.rs`）：`view_note_links` 随每次快照变化重取，以前每次自动保存都整表清空缓存，紧接着就是一次全库 LIKE 扫描。现在 `update_note` 标题不变时调 `invalidate_mentions_after_body_change`：这篇**自己**的缓存保留（「别人提到它」只取决于它的标题和别人的正文），别的缓存目标只有「清单里原来就有这篇」或「新正文里出现了那个目标的标题」才丢掉（下次读时重扫）；改标题才整表清空。其余写路径不变。
+
+### 35.3 前端
+
+- **稳定回调**（`ui/src/shared/useStableCallback.ts`）：`NotebookRail` 与 `NoteListItem` 都是 memo 组件，比较器连回调一起比；App 在组件体内定义的回调每次渲染都是新函数，memo 等于没有——笔记页 500 多行的侧栏以前每次按键都整体重渲染。`useStableCallback` 让引用永远不变、调用时执行最新闭包，行为与直接定义完全一致。App 里传给这两个组件的 11 个回调（选笔记本 / 选标签 / 笔记本菜单 / 新建 / 重命名 / 标签管理 / 保存的搜索三个入口 / 选笔记）都包了一层。
+- **展示行缓存**（`listRows.ts::projectListRows`）：`reuseNoteRows` 让未变的后端行保持引用，但 `NotesPage` 以前每次刷新都把 2500 行 `map` 成新对象，列表项的 memo 还是跳不过。现在以后端行对象为键（WeakMap）缓存展示行，列表刷新后只有真正变化的行换对象。
+- **计数增量补丁**（`ui/src/notes/noteSummaryPatch.ts`）：`applyNoteSummary` 以前每次保存都按 标签数 × 笔记数 全量重算笔记本 / 标签的活笔记计数（425 × 2500）并换掉所有行对象，标签树跟着重建。`patchStructureCounts` 只看这一篇「旧摘要 → 新摘要」的差值：归属 / 标签 / 回收状态都没变时返回**同一个数组**；有变化只换受影响的行；本地没有的笔记本 / 标签才退回 `recountStructure`（与后端 `load_workspace` 同口径）。随机 400 步操作与全量重算逐项一致的单测守着。
+- **标签行按视口裁剪**（`notes.css` `.tag-rail-row`）：`content-visibility: auto` 让屏幕外的行跳过布局与绘制；占位 `contain-intrinsic-size: auto 21px` 是内容盒高度（行高 33 = 上下内边距 12 + 21），滚动高度与不用时完全一致（走查断言 17993 px 不变、所有行 33 px）。只加在标签行上。
+
+### 35.4 量过但没动的
+
+- **LIKE 搜索的扫描**：`search_notes` 只命中 1 条时改前改后一样（5000 篇约 120 ms），全在 SQLite 对正文的逐字节 LIKE 上；FTS5 仍按 §21 的证据门控未启用。
+- **笔记页切换的剩余成本**：切到笔记页的脚本部分（约 15 ms）是侧栏 500 行的 React 挂载与 DOM 创建；把它虚拟化或让页面常驻都会改行为（键盘焦点顺序 / 切页后的状态），不做。
+- **任务页快速录入**：每键约 1 ms 主线程脚本，不动。
+- **`view_notes` 的载荷**：每次保存后重取 2500 行（约 0.5 MB JSON）仍保留——列表成员与顺序的口径在后端，改成就地补丁会让前端重复口径。
