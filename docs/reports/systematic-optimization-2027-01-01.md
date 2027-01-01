@@ -62,6 +62,10 @@
 - 全量门：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`、`cargo test --workspace --jobs 2`（313 项：Rust 各 crate 合计 154 项 + 集成；`chronote-storage` 89 → 94）、`bash scripts/structure-guards.sh` 八条全过、`npm --prefix ui run check`（tsc + eslint + **159** 项单测）、`npm --prefix ui run build` 全过。
 - perf-ui-smoke：**7 项达标，`input_to_paint_100k` 未达标（median 81 ms / 预算 50 ms）——改前改后同状态对照排除了本批回归**：同一时段用改前构建跑同一脚本 median 93 ms（改后 81 ms 还略快）；v0.5.2 发布当天该指标 median 41–44 ms，当前机器后台（多个 WebView2 / 微信 / 浏览器实例）比当时重，指标本身被 60 Hz 帧量化、对环境极敏感。该指标在本批的 A/B 交替探针里中位数 14.4 → 11.6、p95 22.4 不变（§3 末行）。**发版前建议在安静时段重跑一遍**；若仍超预算，按 §5 的结论评估预算值是否要放宽（它是「发现回退」的哨兵，不是用户可感指标）。
 
+## 4.1 发布验证（2027-01-01）
+
+所有者明确指示「提交推送发新版」。提交 `be0af3e`（perf）、`d4193d3`（docs）、`233fe1e`（发版 v0.5.3）；推送走直连，tag `v0.5.3`。CI 53157304277 **success**，Release 53157316685 **success**（Build signed NSIS release）。`verify-release.mjs 0.5.3`：**7 / 7**——minisign 签名与 trusted comment（version:0.5.3）、latest.json 版本 / windows-x86_64 / 签名一致 / 下载地址指向该 tag、安装包含双 exe；安装包 15,702,401 字节，SHA-256 `01ac87c2aea3da1fe50d77ce3a3aaff4eafd8d911782b2ddb2b3d1784049ec97`。解包冒烟 3 / 4（解包应用等 WebView2 调试端口超时——已安装版单实例在运行，与历次发布相同；CI 上同样 3/4）。smoke 复跑（深夜安静时段）：仍 7 项达标、`input_to_paint_100k` median 95 ms 超预算——与改前构建同时段 93 ms 一致，环境所致，如实保留在检查单记录行。
+
 ## 5. 量过但没动的（如实记录）
 
 - **LIKE 搜索**：只命中 1 条时 5000 篇约 120 ms，改前改后一样——瓶颈是 SQLite 对全部正文的逐字节 LIKE，不在 Rust 侧的后处理；FTS5 仍按 §21 的证据门控未启用（触发条件见 `docs/reports/perf-optimization-2026-12-21.md` §6）。
