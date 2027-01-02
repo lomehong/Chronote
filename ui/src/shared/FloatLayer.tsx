@@ -9,6 +9,7 @@ import { isImeComposing, setCaretEnd } from "./dom.ts";
 import { dateFilterLabel, NO_DATE_FILTER, type NoteDateFilter, type NoteDateKind } from "../notes/noteFilter.ts";
 import { fmtMDW, isoOf, parseIsoDate, relDay } from "./format.ts";
 import { Icon } from "./icons.tsx";
+import { computeMenuPlacement } from "./menuPlacement.ts";
 
 export interface MenuItem {
   label: string;
@@ -22,9 +23,16 @@ export interface MenuItem {
   meta?: string;
 }
 
+export interface MenuPoint {
+  x: number;
+  y: number;
+}
+
 export interface MenuFloat {
   kind: "menu";
   anchor: HTMLElement;
+  /** 鼠标右键时按指针位置展开；键盘 / more 按钮仍按触发元素展开。 */
+  point?: MenuPoint;
   /** 无障碍名称；缺省「任务操作」 */
   label?: string;
   items: MenuItem[];
@@ -162,19 +170,21 @@ export function FloatLayer({ float }: { float: FloatState }) {
     const place = () => {
       const anchor = float.anchor;
       if (!anchor.isConnected) return;
-      const r = anchor.getBoundingClientRect();
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
-      let top = r.bottom + 4;
-      let below = true;
-      if (top + h > window.innerHeight - 8) {
-        top = Math.max(8, r.top - h - 4);
-        below = false;
-      }
-      el.style.left = `${left}px`;
-      el.style.top = `${top}px`;
-      el.style.transformOrigin = `${Math.min(Math.max(r.left + r.width / 2 - left, 0), w)}px ${below ? "top" : "bottom"}`;
+      const point = float.kind === "menu" ? float.point : undefined;
+      const r = point
+        ? { left: point.x, right: point.x, top: point.y, bottom: point.y, width: 0, height: 0 }
+        : anchor.getBoundingClientRect();
+      const placement = computeMenuPlacement(
+        r,
+        point,
+        el.offsetWidth,
+        el.offsetHeight,
+        window.innerWidth,
+        window.innerHeight,
+      );
+      el.style.left = `${placement.left}px`;
+      el.style.top = `${placement.top}px`;
+      el.style.transformOrigin = `${placement.originX}px ${placement.originY}`;
     };
     place();
     window.addEventListener("resize", place);
@@ -193,7 +203,14 @@ export function FloatLayer({ float }: { float: FloatState }) {
 
   return (
     <>
-      <div className="catch" onClick={() => float.onClose(true)} />
+      <div
+        className="catch"
+        onClick={() => float.onClose(true)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          float.onClose(true);
+        }}
+      />
       {body}
     </>
   );
@@ -214,7 +231,13 @@ function MenuBody({
 
   const hasIcons = float.items.some((item) => item.icon !== undefined);
   return (
-    <div ref={elRef} className="float menu" role="menu" aria-label={float.label ?? "任务操作"}>
+    <div
+      ref={elRef}
+      className="float menu"
+      role="menu"
+      aria-label={float.label ?? "任务操作"}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       {float.items.map((item) => (
         <MenuRow key={item.action} item={item} hasIcons={hasIcons} onSelect={float.onSelect} />
       ))}

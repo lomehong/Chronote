@@ -14,6 +14,8 @@ import { dateFilterActive, type NoteDateFilter } from "./noteFilter.ts";
 import { projectListRows, type NoteListDisplayRow as ListRow } from "./listRows.ts";
 import { describeSavedSearch, matchesSavedSearch, type SavedSearch, type SavedSearchState } from "./savedSearches.ts";
 import { buildTagTree, type TagTreeNode } from "./tagTree.ts";
+import type { MenuPoint } from "../shared/FloatLayer.tsx";
+import { isContextMenuKey, menuPointFromMouse } from "./contextMenu.ts";
 
 /** WebView2（Chromium 123+）支持 CSS `field-sizing: content`：textarea 高度随内容原生变化，不再用脚本测量。 */
 const NATIVE_FIELD_SIZING = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
@@ -57,6 +59,9 @@ export const EMPTY_NOTE_SESSION: NoteSessionView = {
   previewNotices: [],
 };
 
+type ContextMenuHandler = (anchor: HTMLElement, point?: MenuPoint) => void;
+type ObjectContextMenuHandler = (id: string, anchor: HTMLElement, point?: MenuPoint) => void;
+
 export interface NotesPageProps {
   today: string;
   query: string;
@@ -97,6 +102,8 @@ export interface NotesPageProps {
   onModeChange: (mode: "edit" | "preview") => void;
   onRetry: () => void;
   onNoteMenu: (anchor: HTMLElement) => void;
+  onNoteContextMenu: ObjectContextMenuHandler;
+  onNoteListContextMenu: ContextMenuHandler;
   onOpenHistory: () => void;
   onPreviewClick: (e: MouseEvent<HTMLDivElement>) => void;
   onOriginBack: () => void;
@@ -114,7 +121,10 @@ export interface NotesPageProps {
   onRailWidthCommit: (width: number) => void;
   onSelectNotebook: (id: string | null) => void;
   onSelectTag: (id: string | null) => void;
-  onNotebookMenu: (id: string, anchor: HTMLElement) => void;
+  onNotebookMenu: ObjectContextMenuHandler;
+  onRailContextMenu: ContextMenuHandler;
+  onTagContextMenu: ObjectContextMenuHandler;
+  onSavedSearchContextMenu: ObjectContextMenuHandler;
   /** 返回错误文案（null = 成功；成功后 App 刷新快照） */
   onCreateNotebook: (name: string) => Promise<string | null>;
   onRenameNotebook: (id: string, name: string) => Promise<string | null>;
@@ -162,6 +172,7 @@ const NoteListItem = memo(
     index,
     total,
     onSelect,
+    onMenu,
   }: {
     row: ListRow;
     selected: boolean;
@@ -169,6 +180,7 @@ const NoteListItem = memo(
     index: number;
     total: number;
     onSelect: (id: string) => void;
+    onMenu: ObjectContextMenuHandler;
   }) {
     const untitled = row.title.trim() === "";
     return (
@@ -177,10 +189,22 @@ const NoteListItem = memo(
         className={untitled ? "note-item is-untitled" : "note-item"}
         data-note-id={row.id}
         data-note-index={index}
+        aria-haspopup="menu"
         aria-current={selected ? "true" : undefined}
         aria-posinset={index + 1}
         aria-setsize={total}
         onClick={() => onSelect(row.id)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onMenu(row.id, event.currentTarget, menuPointFromMouse(event));
+        }}
+        onKeyDown={(event) => {
+          if (!isContextMenuKey(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onMenu(row.id, event.currentTarget);
+        }}
       >
         <span className="note-item-title">{untitled ? "未命名笔记" : row.title}</span>
         <span className="note-item-meta">{row.meta}</span>
@@ -208,6 +232,9 @@ const NotebookRail = memo(
     onSelectNotebook,
     onSelectTag,
     onNotebookMenu,
+    onRailContextMenu,
+    onTagContextMenu,
+    onSavedSearchContextMenu,
     onCreateNotebook,
     onRenameCommit,
     onRenameCancel,
@@ -226,7 +253,10 @@ const NotebookRail = memo(
     renamingId: string | null;
     onSelectNotebook: (id: string | null) => void;
     onSelectTag: (id: string | null) => void;
-    onNotebookMenu: (id: string, anchor: HTMLElement) => void;
+    onNotebookMenu: ObjectContextMenuHandler;
+    onRailContextMenu: ContextMenuHandler;
+    onTagContextMenu: ObjectContextMenuHandler;
+    onSavedSearchContextMenu: ObjectContextMenuHandler;
     onCreateNotebook: (name: string) => Promise<string | null>;
     onRenameCommit: (id: string, name: string) => Promise<string | null>;
     onRenameCancel: () => void;
@@ -332,7 +362,20 @@ const NotebookRail = memo(
                 type="button"
                 className="rail-hit tag-hit"
                 data-tag-id={node.id ?? undefined}
+                aria-haspopup="menu"
                 onClick={() => onSelectTag(activeTagId === node.id ? null : node.id)}
+                onContextMenu={(event) => {
+                  if (!node.id) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onTagContextMenu(node.id, event.currentTarget, menuPointFromMouse(event));
+                }}
+                onKeyDown={(event) => {
+                  if (!node.id || !isContextMenuKey(event)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onTagContextMenu(node.id, event.currentTarget);
+                }}
                 title={hasChildren ? `${node.key}（含子标签，共 ${node.total} 篇）` : node.key}
               >
                 <Icon name="tag" small />
@@ -353,7 +396,18 @@ const NotebookRail = memo(
     };
 
     return (
-      <nav className="notebook-rail" id="notebook-rail" aria-label="笔记本与标签">
+      <nav
+        className="notebook-rail"
+        id="notebook-rail"
+        aria-label="笔记本与标签"
+        onContextMenu={(event) => {
+          if ((event.target as HTMLElement).closest("input, textarea")) return;
+          event.preventDefault();
+          const anchor =
+            event.currentTarget.querySelector<HTMLElement>('[data-action="new-notebook"]') ?? event.currentTarget;
+          onRailContextMenu(anchor, menuPointFromMouse(event));
+        }}
+      >
         {/* 顶部留白条：无边框窗口的拖动区（点击 / 双击最大化）；只作拖动，不放任何内容 */}
         <div className="rail-drag" data-tauri-drag-region aria-hidden="true" />
         <button
@@ -388,8 +442,20 @@ const NotebookRail = memo(
                 type="button"
                 className={active ? "rail-row saved-row is-active" : "rail-row saved-row"}
                 data-saved-search={saved.id}
+                aria-haspopup="menu"
                 title={describeSavedSearch(saved, notebooks)}
                 onClick={() => onApplySavedSearch(saved.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSavedSearchContextMenu(saved.id, event.currentTarget, menuPointFromMouse(event));
+                }}
+                onKeyDown={(event) => {
+                  if (!isContextMenuKey(event)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSavedSearchContextMenu(saved.id, event.currentTarget);
+                }}
               >
                 <Icon name="search" small />
                 <span className="rail-name">{saved.name}</span>
@@ -438,11 +504,24 @@ const NotebookRail = memo(
               key={nb.id}
               className={activeNotebookId === nb.id ? "rail-row is-active" : "rail-row"}
               data-notebook-id={nb.id}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const anchor = event.currentTarget.querySelector<HTMLElement>(".rail-hit") ?? event.currentTarget;
+                onNotebookMenu(nb.id, anchor, menuPointFromMouse(event));
+              }}
             >
               <button
                 type="button"
                 className="rail-hit"
+                aria-haspopup="menu"
                 onClick={() => onSelectNotebook(nb.id)}
+                onKeyDown={(event) => {
+                  if (!isContextMenuKey(event)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onNotebookMenu(nb.id, event.currentTarget);
+                }}
                 title={nb.name}
               >
                 <Icon name="book" small />
@@ -525,6 +604,9 @@ const NotebookRail = memo(
     prev.onSelectNotebook === next.onSelectNotebook &&
     prev.onSelectTag === next.onSelectTag &&
     prev.onNotebookMenu === next.onNotebookMenu &&
+    prev.onRailContextMenu === next.onRailContextMenu &&
+    prev.onTagContextMenu === next.onTagContextMenu &&
+    prev.onSavedSearchContextMenu === next.onSavedSearchContextMenu &&
     prev.onCreateNotebook === next.onCreateNotebook &&
     prev.onRenameCommit === next.onRenameCommit &&
     prev.onRenameCancel === next.onRenameCancel &&
@@ -692,6 +774,7 @@ export function NotesPage(props: NotesPageProps) {
         index={startIndex + i}
         total={rows.length}
         onSelect={props.onSelectNote}
+        onMenu={props.onNoteContextMenu}
       />
     ));
   } else if (!rows) {
@@ -794,6 +877,9 @@ export function NotesPage(props: NotesPageProps) {
             onSelectNotebook={props.onSelectNotebook}
             onSelectTag={props.onSelectTag}
             onNotebookMenu={props.onNotebookMenu}
+            onRailContextMenu={props.onRailContextMenu}
+            onTagContextMenu={props.onTagContextMenu}
+            onSavedSearchContextMenu={props.onSavedSearchContextMenu}
             onCreateNotebook={props.onCreateNotebook}
             onRenameCommit={props.onRenameNotebook}
             onRenameCancel={props.onRenameNotebookCancel}
@@ -917,6 +1003,14 @@ export function NotesPage(props: NotesPageProps) {
             id="notes-list"
             aria-label="笔记列表"
             onKeyDown={onListKeyDown}
+            onContextMenu={(event) => {
+              if ((event.target as HTMLElement).closest(".note-item")) return;
+              event.preventDefault();
+              const anchor =
+                event.currentTarget.closest(".notes-list-pane")?.querySelector<HTMLElement>('[data-action="new-note"]') ??
+                event.currentTarget;
+              props.onNoteListContextMenu(anchor, menuPointFromMouse(event));
+            }}
           >
             {virtual ? <div className="note-list-spacer" style={{ height: range.start * 66 }} aria-hidden="true" /> : null}
             {listBody}

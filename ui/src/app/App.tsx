@@ -38,6 +38,7 @@ import {
   type FloatState,
   type LinkCandidate,
   type MenuItem,
+  type MenuPoint,
   type StructureCandidate,
 } from "../shared/FloatLayer.tsx";
 import { addDays, fmtMD, fmtMDW, localDateOf, relDay, weekStart, weekday } from "../shared/format.ts";
@@ -88,6 +89,14 @@ import { displayTitle, limitMessage, type NoteSaveState } from "../notes/autosav
 import { reuseNoteRows } from "../notes/listRows.ts";
 import { patchStructureCounts, recountStructure } from "../notes/noteSummaryPatch.ts";
 import { NoteSearchScheduler } from "../notes/searchScheduler.ts";
+import {
+  noteListMenuItems,
+  notebookMenuItems,
+  noteMenuItems,
+  railMenuItems,
+  savedSearchMenuItems,
+  tagMenuItems,
+} from "../notes/contextMenu.ts";
 import { useStableCallback } from "../shared/useStableCallback.ts";
 import { PlanPage, type PlanViewMode } from "../plan/PlanPage.tsx";
 import { TaskDetail } from "../tasks/TaskDetail.tsx";
@@ -1396,8 +1405,8 @@ export function App() {
   };
 
   /** 笔记面板的笔记本 / 标签选择器（照关联选择器：搜索 + 就地新建）。 */
-  const openStructurePicker = (pick: "notebook" | "tag", anchorEl: HTMLElement): void => {
-    const noteId = noteRef.current.id;
+  const openStructurePicker = (pick: "notebook" | "tag", anchorEl: HTMLElement, targetNoteId?: string): void => {
+    const noteId = targetNoteId ?? noteRef.current.id;
     if (!noteId) return;
     closeFloat(false);
     structurePickRef.current = { pick, noteId };
@@ -1462,21 +1471,25 @@ export function App() {
     setFloat(next);
   };
 
-  /** 侧栏笔记本行的 more 菜单：重命名（侧栏就地输入）与删除（确认面板）。 */
-  const openNotebookMenu = useStableCallback((id: string, anchor: HTMLElement): void => {
+  /** 笔记本行的 more / 右键菜单：新建、重命名与删除；右键不会改动当前范围。 */
+  const openNotebookMenu = useStableCallback((id: string, anchor: HTMLElement, point?: MenuPoint): void => {
     const nb = snapshotRef.current?.notebooks?.find((x) => x.id === id);
     if (!nb) return;
     setFloat({
       kind: "menu",
       anchor,
-      label: "笔记本操作",
-      items: [
-        { label: "重命名", action: "rename", icon: "pencil" },
-        { label: "删除笔记本", action: "delete", danger: true, icon: "trash" },
-      ],
+      point,
+      label: `笔记本操作：${nb.name}`,
+      items: notebookMenuItems(),
       onSelect: (action) => {
         closeFloat(false);
-        if (action === "rename") {
+        if (action === "new-note") {
+          // 从哪个笔记本新建，就进入哪个笔记本；其它范围也不能把新笔记藏起来。
+          setActiveNotebookId(id);
+          setActiveTagId(null);
+          setDateFilter(NO_DATE_FILTER);
+          createNoteWithTarget(id);
+        } else if (action === "rename") {
           setRenamingNotebookId(id);
         } else if (action === "delete") {
           confirmNotebookDelete(id);
@@ -1953,14 +1966,14 @@ export function App() {
     });
   });
 
-  const createNote = (): void => {
+  const createNoteWithTarget = (notebookId: string | null): void => {
     withNoteGuard(() => {
       clearNoteOrigin();
       if (noteBusyRef.current) return;
       noteBusyRef.current = true;
       void (async () => {
         try {
-          const note = await ipc.noteCreate("", "", null, notesScope.notebookId);
+          const note = await ipc.noteCreate("", "", null, notebookId);
           applyNoteSummary(summaryOf(note));
           clearNoteTimer();
           noteLoadSeqRef.current++;
@@ -2003,6 +2016,8 @@ export function App() {
       })();
     });
   };
+
+  const createNote = (): void => createNoteWithTarget(notesScope.notebookId);
 
   const undoNoteTrash = async (id: string, title: string): Promise<void> => {
     try {
@@ -2091,6 +2106,28 @@ export function App() {
     }
   };
 
+  /** 右键导出不必切走当前编辑页；只有导出当前笔记时才需要先 flush 草稿。 */
+  const exportNoteMarkdownById = async (id: string): Promise<void> => {
+    if (noteRef.current.id === id) {
+      await exportNoteMarkdown();
+      return;
+    }
+    const summary = snapshotRef.current?.notes.find((note) => note.id === id && note.deleted_at === null);
+    if (!summary) return;
+    const path = await pickSavePath({
+      title: "导出为 Markdown",
+      defaultPath: markdownFileName(summary.title),
+      filters: MARKDOWN_FILTERS,
+    });
+    if (path === null) return;
+    try {
+      const exported = await ipc.noteExportMarkdown(id, path);
+      setNotice({ kind: "info", title: "已导出为 Markdown", body: exported.path });
+    } catch (e) {
+      showError("导出失败", toIpcError(e).message);
+    }
+  };
+
   const openNoteMenu = (anchor: HTMLElement): void => {
     setFloat({
       kind: "menu",
@@ -2112,6 +2149,102 @@ export function App() {
       onClose: (restore) => closeFloat(restore),
     });
   };
+
+  /** 笔记列表右键 / 键盘菜单：所有动作都绑定被触发的 id，不静默切换当前编辑页。 */
+  const openNoteContextMenu = useStableCallback((id: string, anchor: HTMLElement, point?: MenuPoint): void => {
+    const summary = snapshotRef.current?.notes.find((note) => note.id === id && note.deleted_at === null);
+    if (!summary) return;
+    setFloat({
+      kind: "menu",
+      anchor,
+      point,
+      label: `笔记操作：${displayTitle(summary.title)}`,
+      items: noteMenuItems(),
+      onSelect: (action) => {
+        closeFloat(false);
+        if (action === "open") selectNote(id);
+        else if (action === "move") openStructurePicker("notebook", anchor, id);
+        else if (action === "tags") openStructurePicker("tag", anchor, id);
+        else if (action === "export") void exportNoteMarkdownById(id);
+        else if (action === "trash") confirmNoteTrash(id);
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  });
+
+  const openRailContextMenu = useStableCallback((anchor: HTMLElement, point?: MenuPoint): void => {
+    setFloat({
+      kind: "menu",
+      anchor,
+      point,
+      label: "笔记本栏操作",
+      items: railMenuItems(savedSearchesRef.current.length > 0),
+      onSelect: (action) => {
+        closeFloat(false);
+        if (action === "new-notebook") {
+          document.querySelector<HTMLElement>('[data-action="new-notebook"]')?.click();
+        } else if (action === "new-note") {
+          createNote();
+        } else if (action === "manage-tags") {
+          openTagManager();
+        } else if (action === "manage-saved") {
+          openSavedSearchesManager();
+        }
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  });
+
+  const openNoteListContextMenu = useStableCallback((anchor: HTMLElement, point?: MenuPoint): void => {
+    setFloat({
+      kind: "menu",
+      anchor,
+      point,
+      label: "笔记列表操作",
+      items: noteListMenuItems(),
+      onSelect: () => {
+        closeFloat(false);
+        createNote();
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  });
+
+  const openTagContextMenu = useStableCallback((id: string, anchor: HTMLElement, point?: MenuPoint): void => {
+    const tag = snapshotRef.current?.tags?.find((item) => item.id === id);
+    if (!tag) return;
+    setFloat({
+      kind: "menu",
+      anchor,
+      point,
+      label: `标签操作：${tag.name}`,
+      items: tagMenuItems(),
+      onSelect: (action) => {
+        closeFloat(false);
+        if (action === "filter") selectTagScope(id);
+        else if (action === "manage") openTagManager();
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  });
+
+  const openSavedSearchContextMenu = useStableCallback((id: string, anchor: HTMLElement, point?: MenuPoint): void => {
+    const saved = savedSearchesRef.current.find((item) => item.id === id);
+    if (!saved) return;
+    setFloat({
+      kind: "menu",
+      anchor,
+      point,
+      label: `已保存的搜索：${saved.name}`,
+      items: savedSearchMenuItems(),
+      onSelect: (action) => {
+        closeFloat(false);
+        if (action === "apply") applySavedSearch(id);
+        else if (action === "manage") openSavedSearchesManager();
+      },
+      onClose: (restore) => closeFloat(restore),
+    });
+  });
 
   const handlePreviewClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
     const anchor = (e.target as HTMLElement).closest("a");
@@ -3762,6 +3895,8 @@ export function App() {
         onModeChange={changeNoteMode}
         onRetry={() => void performSave()}
         onNoteMenu={openNoteMenu}
+        onNoteContextMenu={openNoteContextMenu}
+        onNoteListContextMenu={openNoteListContextMenu}
         onOpenHistory={() => void openNoteHistory()}
         onPreviewClick={handlePreviewClick}
         onOriginBack={backToOriginTask}
@@ -3789,6 +3924,9 @@ export function App() {
         onSelectNotebook={selectNotebookScope}
         onSelectTag={selectTagScope}
         onNotebookMenu={openNotebookMenu}
+        onRailContextMenu={openRailContextMenu}
+        onTagContextMenu={openTagContextMenu}
+        onSavedSearchContextMenu={openSavedSearchContextMenu}
         onCreateNotebook={createNotebook}
         onRenameNotebook={renameNotebook}
         onRenameNotebookCancel={cancelRenameNotebook}
