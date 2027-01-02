@@ -714,9 +714,16 @@ fn load_backup(path: &Path) -> Result<LoadedBackup, StorageError> {
 }
 
 /// 写入临时文件 → flush + sync → 改名到目标文件；失败清理临时文件（技术方案 7.2 步骤 3～4）。
-/// 备份、本地快照（经备份写出）与 Markdown 导出共用（技术方案 §26.3）；内容末尾补一个换行。
+/// 备份与本地快照（经备份写出）用这个：提交即落盘。内容末尾补一个换行。
 pub fn write_text_atomic(target: &Path, text: &str, what: &str) -> Result<(), StorageError> {
-    write_text_atomic_inner(target, text, what, None)
+    write_text_atomic_inner(target, text, what, true, None)
+}
+
+/// 同上但不 `sync_all`（技术方案 §36）：Markdown 导出用。导出只是从库里复制一份出来，源还在数据库里，
+/// 不需要每个文件一次 `FlushFileBuffers`——那让「导出全部笔记」变成每个文件约 2.8 ms（不 sync 约 0.27 ms，
+/// 探针 `perf_probe_export_write`）。临时文件 + 改名的原子性保留：任何情况下不会出现写了一半的文件。
+pub fn write_text_atomic_nosync(target: &Path, text: &str, what: &str) -> Result<(), StorageError> {
+    write_text_atomic_inner(target, text, what, false, None)
 }
 
 /// 带故障注入点的写出：只有备份的测试用（`FaultPoint::BackupAfterTemp`）。
@@ -724,6 +731,7 @@ fn write_text_atomic_inner(
     target: &Path,
     text: &str,
     what: &str,
+    sync: bool,
     fault: Option<fault::FaultPoint>,
 ) -> Result<(), StorageError> {
     let file_name = target
@@ -752,8 +760,10 @@ fn write_text_atomic_inner(
             .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
         out.flush()
             .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
-        out.sync_all()
-            .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
+        if sync {
+            out.sync_all()
+                .map_err(|e| StorageError::Database(format!("无法写入{what}文件：{e}")))?;
+        }
         drop(out);
         if let Some(point) = fault {
             fault::fail_point(point)?;
@@ -791,6 +801,7 @@ fn write_backup_atomic(target: &Path, file: &BackupFile) -> Result<(), StorageEr
         target,
         &json,
         "备份",
+        true,
         Some(fault::FaultPoint::BackupAfterTemp),
     )
 }
@@ -1022,6 +1033,7 @@ impl Db {
 
     /// 在 DB 锁内捕获一致数据；调用方可在释放锁后写文件（P6）。
     pub fn capture_backup(&mut self) -> Result<BackupCapture, StorageError> {
+        self.refresh_mmap();
         let data = self.read_backup_data()?;
         let counts = counts_of(&data);
         Ok(BackupCapture { data, counts })

@@ -2,6 +2,8 @@
 
 use super::{TestDb, LATER, LATER2, NOW};
 use crate::tests::new_task_helper;
+use crate::NoteSearchHit;
+use chronote_core::note::NoteSummary;
 
 #[test]
 fn search_matches_title_and_body_and_returns_snippets() {
@@ -153,4 +155,108 @@ fn limited_search_matches_full_search_total_and_prefix() {
     }
     let (empty_total, empty) = t.db.search_notes_limited("   ", 10).unwrap();
     assert_eq!((empty_total, empty.len()), (0, 0));
+}
+
+/// §36：限量搜索改成一遍扫描（id 投影上的窗口计数）之后，结果必须与旧的双扫 SQL 逐条相同——
+/// 旧实现留在这里当预言机。查询集覆盖：中文、ASCII 大小写、`%` / `_` / `\` 字面量、首尾空白、未命中、
+/// 命中数少于 / 等于 / 多于 limit、同一更新时间下按 id 倒序、回收站排除、标签按名字排序。
+#[test]
+fn limited_search_matches_legacy_double_scan_sql() {
+    fn legacy_limited(t: &TestDb, query: &str, limit: usize) -> (usize, Vec<NoteSearchHit>) {
+        let q = chronote_core::search::normalize_query(query);
+        if q.is_empty() {
+            return (0, Vec::new());
+        }
+        let pattern = format!("%{}%", crate::links::escape_like(q));
+        let limit = limit.max(1);
+        let tx = t.db.conn.unchecked_transaction().unwrap();
+        let total: i64 = tx
+            .query_row(
+                r#"SELECT count(*) FROM notes
+                 WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')"#,
+                rusqlite::params![&pattern],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut stmt = tx
+            .prepare(
+                r#"SELECT id, title, created_at, updated_at, body, notebook_id FROM notes
+                 WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\' OR body LIKE ?1 ESCAPE '\')
+                 ORDER BY updated_at DESC, id DESC LIMIT ?2"#,
+            )
+            .unwrap();
+        let mapped = stmt
+            .query_map(rusqlite::params![&pattern, limit as i64], |row| {
+                let summary = NoteSummary {
+                    id: row.get(0).unwrap(),
+                    title: row.get(1).unwrap(),
+                    created_at: row.get(2).unwrap(),
+                    updated_at: row.get(3).unwrap(),
+                    deleted_at: None,
+                    notebook_id: row.get::<_, Option<String>>(5).unwrap().unwrap_or_default(),
+                    tags: Vec::new(),
+                };
+                let body: String = row.get(4).unwrap();
+                Ok((summary, body))
+            })
+            .unwrap();
+        let mut hits = Vec::new();
+        for row in mapped {
+            let (note, body) = row.unwrap();
+            let snippet = crate::links::make_snippet(&body, q);
+            hits.push(NoteSearchHit { note, snippet });
+        }
+        drop(stmt);
+        crate::links::attach_tags_batch(&tx, &mut hits).unwrap();
+        tx.commit().unwrap();
+        (total.max(0) as usize, hits)
+    }
+
+    let mut t = TestDb::new();
+    let a =
+        t.db.create_note("Rust 学习笔记", "100% 纯 Rust：a_b 与 c\\d", NOW)
+            .unwrap();
+    let _b =
+        t.db.create_note("rust 小抄", "rust rust rust", LATER)
+            .unwrap();
+    let c =
+        t.db.create_note("中文标题", "这里提到 Rust 与 rust。", LATER2)
+            .unwrap();
+    // 与 c 同一更新时间：并列时按 id 倒序
+    let d =
+        t.db.create_note("rust rust", "并列更新时间甲", LATER2)
+            .unwrap();
+    let e = t.db.create_note("回收站里的 rust", "rust", NOW).unwrap();
+    t.db.note_tags_set(&a.id, &["主题/Rust".to_string(), "来源".to_string()], NOW)
+        .unwrap();
+    t.db.trash_note(&e.id, LATER2).unwrap();
+    // 并列的顺序确实依赖 id 倒序（而不是碰巧）
+    assert_ne!(c.id.cmp(&d.id), std::cmp::Ordering::Equal);
+
+    for q in [
+        "Rust",
+        "rust",
+        "RUST",
+        "100%",
+        "a_b",
+        "c\\d",
+        "  rust  ",
+        "中文",
+        "不存在的词组qxz",
+        "并列更新时间",
+    ] {
+        for limit in [1usize, 2, 3, 10] {
+            let legacy = legacy_limited(&t, q, limit);
+            let current = t.db.search_notes_limited(q, limit).unwrap();
+            assert_eq!(current, legacy, "query={q:?} limit={limit}");
+        }
+    }
+    // 标签跟着命中走（按名字排序：主 U+4E3B 在 来 U+6765 之前）
+    let (_, hits) = t.db.search_notes_limited("学习笔记", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].note.id, a.id);
+    assert_eq!(
+        hits[0].note.tags,
+        vec!["主题/Rust".to_string(), "来源".to_string()]
+    );
 }

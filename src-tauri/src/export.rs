@@ -10,7 +10,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use chronote_storage::{write_text_atomic, NoteExportSource};
+use chronote_storage::{write_text_atomic_nosync, NoteExportSource};
 
 use crate::error::IpcError;
 use crate::state::AppState;
@@ -35,7 +35,7 @@ pub struct NotesExported {
 }
 
 /// 一篇笔记的 Markdown：第一行是 `# 标题`（标题为空时省略），空一行后是正文。
-/// 末尾的那个换行由 [`chronote_storage::write_text_atomic`] 统一补。
+/// 末尾的那个换行由 [`chronote_storage::write_text_atomic_nosync`] 统一补。
 pub fn note_markdown(title: &str, body: &str) -> String {
     let heading: String = title
         .split(['\r', '\n'])
@@ -156,7 +156,8 @@ fn export_one(app: &AppHandle, note_id: &str, target: &Path) -> Result<NoteExpor
         rule: None,
     })?;
     let text = note_markdown(&note.title, &note.body);
-    write_text_atomic(target, &text, WHAT).map_err(IpcError::from)?;
+    // 导出不逐文件 sync（技术方案 §36）：源还在库里，不需要每个文件一次落盘；原子性由 temp + rename 保证
+    write_text_atomic_nosync(target, &text, WHAT).map_err(IpcError::from)?;
     Ok(NoteExported {
         path: target.display().to_string(),
         bytes: text.len() as u64 + 1,
@@ -185,7 +186,7 @@ fn export_all(app: &AppHandle, dir: &Path) -> Result<NotesExported, IpcError> {
     let mut files = Vec::with_capacity(names.len());
     for (note, name) in notes.iter().zip(&names) {
         let text = note_markdown(&note.title, &note.body);
-        write_text_atomic(&dir.join(name), &text, WHAT).map_err(IpcError::from)?;
+        write_text_atomic_nosync(&dir.join(name), &text, WHAT).map_err(IpcError::from)?;
         files.push(name.clone());
     }
     Ok(NotesExported {

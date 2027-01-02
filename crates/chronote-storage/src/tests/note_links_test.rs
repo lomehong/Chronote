@@ -155,6 +155,127 @@ fn mentions_exclude_self_and_linked_sources_and_refresh_after_edits() {
     assert!(t.db.note_mentions(&target.id).unwrap().is_empty());
 }
 
+/// §36：提及扫描回到流式全扫之后，结果必须与旧的「LIKE 粗筛 + 同一个 find」逐条相同——旧实现留在这里当预言机。
+/// 覆盖：裸标题、书名号、同一篇两种都有取书名号、ASCII 大小写（LIKE 不区分而精确判定区分——粗筛会多取
+/// 大小写不同的那篇、精确判定把它排除）、标题里的 `%` / `_` 字面量、已链接来源、自己、回收站来源、标题首尾空白。
+#[test]
+fn note_mentions_match_legacy_like_prefilter() {
+    use chronote_core::views::links::NoteMention;
+    use std::collections::HashSet;
+
+    fn legacy(
+        conn: &Connection,
+        target_id: &str,
+        target_title: &str,
+        linked: &HashSet<String>,
+    ) -> Vec<NoteMention> {
+        let title = target_title.trim();
+        let pattern = format!("%{}%", crate::links::escape_like(title));
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, body FROM notes WHERE deleted_at IS NULL AND id != ?2 AND body LIKE ?1 ESCAPE '\\'",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map(rusqlite::params![pattern, target_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap();
+        let bracketed = format!("《{title}》");
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, body) = row.unwrap();
+            if linked.contains(&id) {
+                continue;
+            }
+            let (kind, at, hit_len) = if let Some(at) = body.find(&bracketed) {
+                (MentionKind::Bracketed, at, bracketed.chars().count())
+            } else if let Some(at) = body.find(title) {
+                (MentionKind::Title, at, title.chars().count())
+            } else {
+                continue;
+            };
+            out.push(NoteMention {
+                note_id: id,
+                kind,
+                excerpt: crate::mentions::excerpt_around(&body, at, hit_len),
+            });
+        }
+        out
+    }
+
+    let mut t = TestDb::new();
+    let target =
+        t.db.create_note("Rust 100%_笔记", "自己的正文", NOW)
+            .unwrap();
+    // 小写的 rust：LIKE 粗筛取得出来，精确判定排除——两种实现都不算它
+    let _bare_case =
+        t.db.create_note("乙", "提到 rust 100%_笔记 的小写版本", NOW)
+            .unwrap();
+    let exact = t.db.create_note("丙", "看 Rust 100%_笔记", NOW).unwrap();
+    let bracket = t.db.create_note("丁", "看《Rust 100%_笔记》", NOW).unwrap();
+    let both =
+        t.db.create_note("戊", "Rust 100%_笔记 与《Rust 100%_笔记》", NOW)
+            .unwrap();
+    let linked_src =
+        t.db.create_note("己", "[Rust 100%_笔记](chronote-note://links-here)", NOW)
+            .unwrap();
+    t.db.update_note(
+        &linked_src.id,
+        "己",
+        &format!("已链接 [Rust 100%_笔记](chronote-note://{})", target.id),
+        LATER,
+    )
+    .unwrap();
+    let trashed =
+        t.db.create_note("庚", "回收站里提到 Rust 100%_笔记", NOW)
+            .unwrap();
+    t.db.trash_note(&trashed.id, LATER).unwrap();
+    let _unrelated = t.db.create_note("辛", "完全无关", NOW).unwrap();
+
+    let linked: HashSet<String> = {
+        let mut stmt =
+            t.db.conn
+                .prepare("SELECT from_note_id FROM note_links WHERE to_note_id = ?1")
+                .unwrap();
+        let rows = stmt
+            .query_map([target.id.as_str()], |row| row.get::<_, String>(0))
+            .unwrap();
+        let mut set = HashSet::new();
+        for row in rows {
+            set.insert(row.unwrap());
+        }
+        set
+    };
+    assert!(linked.contains(&linked_src.id), "链接索引已建");
+    let got = t.db.note_mentions(&target.id).unwrap();
+    assert_eq!(
+        got,
+        legacy(&t.db.conn, &target.id, "Rust 100%_笔记", &linked)
+    );
+    assert_eq!(
+        got.iter().map(|m| m.note_id.as_str()).collect::<Vec<_>>(),
+        vec![exact.id.as_str(), bracket.id.as_str(), both.id.as_str()]
+    );
+    assert_eq!(got[0].kind, MentionKind::Title);
+    assert_eq!(got[1].kind, MentionKind::Bracketed, "书名号引用");
+    assert_eq!(
+        got[2].kind,
+        MentionKind::Bracketed,
+        "同一篇两种都有取书名号"
+    );
+
+    // 标题带首尾空白：两边都按 trim 后的标题判定
+    let target2 = t.db.create_note("  复盘方法 ", "正文", NOW).unwrap();
+    let _src2 = t.db.create_note("子", "提到复盘方法", NOW).unwrap();
+    let got2 = t.db.note_mentions(&target2.id).unwrap();
+    assert_eq!(got2.len(), 1);
+    assert_eq!(
+        got2,
+        legacy(&t.db.conn, &target2.id, "  复盘方法 ", &HashSet::new())
+    );
+}
+
 #[test]
 fn mentions_cache_survives_unrelated_or_own_body_saves() {
     let mut t = TestDb::new();

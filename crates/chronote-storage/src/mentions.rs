@@ -5,7 +5,7 @@
 //! （`kind = Bracketed`）都算；同一篇里两种都有时取书名号（更明确）。排除自己、排除已在
 //! `note_links` 里建了链接的。**只读不改**：这里不碰任何正文。
 //!
-//! 正文不在快照里，所以用一次流式扫描全库（`SELECT id, title, body`），不是 N 次 LIKE：
+//! 正文不在快照里，所以用一次流式扫描全库（`SELECT id, body`），不是 N 次 LIKE：
 //! 2562 篇约 14 MB 正文，单次扫描可接受。结果按目标笔记 id 缓存，任一正文写入时清空。
 
 use rusqlite::{Connection, OptionalExtension};
@@ -54,7 +54,7 @@ pub(crate) fn find_mentions_in<'a>(
 }
 
 /// 命中处前后一小段：空白折叠、超长加省略号。
-fn excerpt_around(body: &str, at: usize, hit_len: usize) -> String {
+pub(crate) fn excerpt_around(body: &str, at: usize, hit_len: usize) -> String {
     let chars: Vec<char> = body.chars().collect();
     // at 是字节偏移；转成标量下标
     let start_scalar = body[..at].chars().count();
@@ -81,7 +81,12 @@ fn excerpt_around(body: &str, at: usize, hit_len: usize) -> String {
     out
 }
 
-/// 读全库未回收笔记的 (id, title, body)，流式（一行一行取，不一次性装进内存）。
+/// 读全库未回收笔记的 (id, body)，流式：一行一行取、借用正文（不一次性装进内存，也不拷贝）。
+///
+/// §36 回到全扫（v0.5.x 中间一度用 `body LIKE` 粗筛）：SQLite 判定 LIKE 时同样要把每篇正文从溢出页装进内存，
+/// 粗筛并不省读；而这里的精确判定是大小写敏感的 `find`，LIKE 的 ASCII 不区分大小写只会多取一些判定不了的
+/// 正文（标题含英文时）。探针 `perf_probe_scan_matrix`：5,000 篇 138 → 122 ms（开 mmap 后 72 → 62 ms），
+/// 结果逐条相同。
 pub(crate) fn scan_live_bodies(
     conn: &Connection,
     target_id: &str,
@@ -92,22 +97,17 @@ pub(crate) fn scan_live_bodies(
     if title.is_empty() {
         return Ok(Vec::new());
     }
-    // 先用 LIKE 粗筛（SQLite 对中文 LIKE 是逐字节子串匹配，能用），再在 Rust 里精确判定——
-    // 这样不用把全库正文拉过一遍，只在粗筛命中时读 body
-    let pattern = format!("%{}%", escape_like(title));
-    let mut stmt = conn.prepare(
-        "SELECT id, body FROM notes WHERE deleted_at IS NULL AND id != ?2 AND body LIKE ?1 ESCAPE '\\'",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![pattern, target_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut out = Vec::new();
+    let mut stmt =
+        conn.prepare("SELECT id, body FROM notes WHERE deleted_at IS NULL AND id != ?1")?;
+    let mut rows = stmt.query([target_id])?;
     let bracketed = format!("《{title}》");
-    for row in rows {
-        let (id, body) = row?;
-        if already_linked(&id) {
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = crate::db::borrowed_text(row, 0)?;
+        if already_linked(id) {
             continue;
         }
+        let body = crate::db::borrowed_text(row, 1)?;
         let (kind, at, hit_len) = if let Some(at) = body.find(&bracketed) {
             (MentionKind::Bracketed, at, bracketed.chars().count())
         } else if let Some(at) = body.find(title) {
@@ -116,9 +116,9 @@ pub(crate) fn scan_live_bodies(
             continue;
         };
         out.push(NoteMention {
-            note_id: id,
+            note_id: id.to_owned(),
             kind,
-            excerpt: excerpt_around(&body, at, hit_len),
+            excerpt: excerpt_around(body, at, hit_len),
         });
     }
     Ok(out)
@@ -133,10 +133,19 @@ impl Db {
                 return Ok(hit.clone());
             }
         }
-        let Some(note) = self.get_note(note_id)? else {
+        // 只要标题与回收状态：不为拿一个标题把整篇正文读出来
+        let target: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT title, deleted_at FROM notes WHERE id = ?1",
+                [note_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((title, deleted_at)) = target else {
             return Ok(Vec::new());
         };
-        if note.is_trashed() {
+        if deleted_at.is_some() {
             return Ok(Vec::new());
         }
         // 已经链接到这篇的来源笔记（外键保证来源仍在 notes 里）
@@ -151,8 +160,8 @@ impl Db {
             }
             set
         };
-        let mentions =
-            scan_live_bodies(&self.conn, note_id, &note.title, |id| linked.contains(id))?;
+        self.refresh_mmap();
+        let mentions = scan_live_bodies(&self.conn, note_id, &title, |id| linked.contains(id))?;
         if let Ok(mut cache) = self.mentions_cache.try_borrow_mut() {
             cache.insert(note_id.to_string(), mentions.clone());
         }
@@ -224,12 +233,6 @@ impl Db {
             .try_borrow()
             .map_or(0, |cache| cache.len())
     }
-}
-
-fn escape_like(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 #[cfg(test)]

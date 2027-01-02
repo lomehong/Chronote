@@ -24,8 +24,8 @@ mod tasks;
 mod tests;
 
 pub use backup::{
-    inspect_backup, quarantine_database_files, write_text_atomic, BackupCounts, BackupCreated,
-    RestoreOutcome, MAX_BACKUP_BYTES,
+    inspect_backup, quarantine_database_files, write_text_atomic, write_text_atomic_nosync,
+    BackupCounts, BackupCreated, RestoreOutcome, MAX_BACKUP_BYTES,
 };
 pub use chronote_core::notebook::Notebook;
 pub use chronote_core::tag::Tag;

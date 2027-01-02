@@ -30,6 +30,12 @@ fn file_db_uses_wal_full_sync_foreign_keys_and_exclusive_locking() {
         pragma_text(&t.db, "locking_mode").to_ascii_lowercase(),
         "exclusive"
     );
+    // §36：读走内存映射，上限是 SQLite 的编译期上限；落盘仍是 FULL，两者互不影响
+    assert_eq!(
+        pragma_text(&t.db, "mmap_size"),
+        crate::db::MMAP_BYTES.to_string()
+    );
+    assert_eq!(pragma_text(&t.db, "synchronous"), "2");
     assert_eq!(
         t.db.schema_version().unwrap().as_deref(),
         Some(SCHEMA_VERSION)

@@ -584,7 +584,13 @@ impl Db {
     /// 全部笔记的正文摘录（id → 摘录，规则见 core `views::notes::excerpt_of`）。
     /// 正文不入快照：只供笔记列表按核心顺序拼装展示；本身不做过滤与排序（口径在 core）。
     /// 暖缓存只读取缺失项的正文；永久删除的缓存项在读取时清理。
+    ///
+    /// §36 起一遍拼装：缓存命中的摘录直接按 id 顺序放进输出，只记缺失的 id 去分块读正文；
+    /// 以前先把整张缓存 clone 进一张中间表、末尾再逐个 `remove`（5,000 篇每次调用约 3n 次分配 + 4n 次哈希）。
+    /// 整表 `retain` 只在缓存条数与笔记数不一致时做（永久删除走 `remove_note_excerpt`，恢复 / 导入走
+    /// `clear_note_excerpt_cache`，残留只可能来自异常路径）。输出顺序与内容不变（`SELECT id FROM notes` 的顺序）。
     pub fn list_note_excerpts(&self) -> Result<Vec<(String, String)>, StorageError> {
+        self.refresh_mmap();
         let ids: Vec<String> = {
             let mut stmt = self.conn.prepare("SELECT id FROM notes")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -594,44 +600,58 @@ impl Db {
             }
             out
         };
-        let mut excerpts: HashMap<String, String> = HashMap::new();
-        let mut missing: Vec<String> = Vec::new();
-        match self.note_excerpts.try_borrow() {
+        // 按下标与 ids 对齐：Some = 已有摘录（缓存命中，或下面补读的）
+        let mut excerpts: Vec<Option<String>> = Vec::with_capacity(ids.len());
+        let cache_len_mismatch = match self.note_excerpts.try_borrow() {
             Ok(cache) => {
+                let mismatch = cache.len() != ids.len();
                 for id in &ids {
-                    if let Some(excerpt) = cache.get(id) {
-                        excerpts.insert(id.clone(), excerpt.clone());
-                    } else {
-                        missing.push(id.clone());
-                    }
+                    excerpts.push(cache.get(id).cloned());
                 }
+                mismatch
             }
-            Err(_) => missing.extend(ids.iter().cloned()),
-        }
+            Err(_) => {
+                excerpts.resize_with(ids.len(), || None);
+                false
+            }
+        };
+        // 缺失的（下标, id），400 个一批读正文
+        let missing: Vec<(usize, &str)> = excerpts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, excerpt)| excerpt.is_none().then_some((i, ids[i].as_str())))
+            .collect();
         for chunk in missing.chunks(400) {
             let placeholders = std::iter::repeat_n("?", chunk.len())
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!("SELECT id, body FROM notes WHERE id IN ({placeholders})");
             let mut stmt = self.conn.prepare(&sql)?;
-            let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter()))?;
+            let id_refs: Vec<&str> = chunk.iter().map(|(_, id)| *id).collect();
+            let index: HashMap<&str, usize> = chunk.iter().map(|(i, id)| (*id, *i)).collect();
+            let mut rows = stmt.query(rusqlite::params_from_iter(id_refs.iter()))?;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 let body: String = row.get(1)?;
                 let excerpt = excerpt_of(&body);
-                excerpts.insert(id.clone(), excerpt.clone());
                 if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
-                    cache.insert(id, excerpt);
+                    cache.insert(id.clone(), excerpt.clone());
+                }
+                if let Some(&i) = index.get(id.as_str()) {
+                    excerpts[i] = Some(excerpt);
                 }
             }
         }
-        let live_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
-            cache.retain(|id, _| live_ids.contains(id.as_str()));
+        if cache_len_mismatch {
+            let live_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            if let Ok(mut cache) = self.note_excerpts.try_borrow_mut() {
+                cache.retain(|id, _| live_ids.contains(id.as_str()));
+            }
         }
         Ok(ids
             .into_iter()
-            .filter_map(|id| excerpts.remove(&id).map(|excerpt| (id, excerpt)))
+            .zip(excerpts)
+            .filter_map(|(id, excerpt)| excerpt.map(|excerpt| (id, excerpt)))
             .collect())
     }
 

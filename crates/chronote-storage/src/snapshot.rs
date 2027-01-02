@@ -17,6 +17,7 @@ use crate::tasks::{task_from_row, TASK_COLS};
 
 impl Db {
     pub fn load_workspace(&self) -> Result<Workspace, StorageError> {
+        self.refresh_mmap();
         let mut tasks = Vec::new();
         {
             // 不在 SQL 里做临时排序（省一次临时 B 树），取回后在内存按 (created_at, id) 排序。
