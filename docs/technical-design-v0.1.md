@@ -1892,3 +1892,36 @@ v0.2.11 及之前两条导入入口写在正文末尾的页脚格式完全确定
 - **笔记页切换的剩余成本**：切到笔记页的脚本部分（约 15 ms）是侧栏 500 行的 React 挂载与 DOM 创建；把它虚拟化或让页面常驻都会改行为（键盘焦点顺序 / 切页后的状态），不做。
 - **任务页快速录入**：每键约 1 ms 主线程脚本，不动。
 - **`view_notes` 的载荷**：每次保存后重取 2500 行（约 0.5 MB JSON）仍保留——列表成员与顺序的口径在后端，改成就地补丁会让前端重复口径。
+
+## 36. 系统性优化·第二轮（2027-01-02，Rust 侧；v0.5.4）
+
+所有者要求「用 Rust 优化相关的 skill 对项目再做一轮系统性优化」。方法来自 `rust-router` → `m10-performance`（先量、别猜；算法 > 数据结构 > 分配 > 缓存）。边界与 §35 相同：不改口径、不改界面、不改 schema / 备份版本、不加命令与工具、**不新增任何依赖**（`Cargo.toml` / `Cargo.lock` 无改动）。验收记录（全部实测数字）见 `docs/reports/systematic-optimization-2027-01-02.md`。
+
+### 36.1 先量：第一个假设被推翻
+
+原以为搜索慢在 SQLite 的 LIKE 匹配，计划把正文扫描搬到 Rust（memchr 首字节跳跃）。探针 `perf_probe_scan_matrix` 把 I/O 变量固定住再比后端，结论相反：
+
+- **读页是地板**。5000 篇正文 71 MB 全在溢出页上，「只把正文从 SQLite 取出来、不做任何匹配」就要 120 ms；LIKE 在地板之上只多约 15 ms（≈4.7 GB/s）。Rust 流式扫描反而慢 30%（每篇正文多过一次 FFI 边界）。不搬，也不加 `memchr`。
+- **`mmap_size` 是唯一的大杠杆**：默认每次扫描都 `ReadFile` 约 1.8 万个页；mmap 直接映射 OS 页缓存，所有读正文的路径 −45～55%。`cache_size` 调大反而略差，保持缺省。
+
+### 36.2 改了什么
+
+- **连接开 mmap**（`db.rs`，`MMAP_BYTES = 0x7fff0000` 即 SQLite 编译期上限 `SQLITE_MAX_MMAP_SIZE`）：主连接在 `locking_mode = EXCLUSIVE` 之后、第一次读之前设；启动自检 `PRAGMA quick_check` 走的只读探针连接也设（自检读遍每一页，85 MB 库 73–77 → 4 ms）。只影响读：`synchronous = FULL`、WAL、独占锁、自检一个不动。映射的是文件页（可被系统回收），按文件实际大小惰性建立。
+- **文件增长后重映射**（`Db::refresh_mmap`）：Windows 的 `winFetch` 只在第一次取页时按**当时**的文件大小映射一次，之后文件变长不会自动扩展——超出的页退回 `ReadFile`；只有把 `mmap_size` 设成**不同的值**才走 FCNTL 的 `winUnmapfile + winMapfile`。已有的库打开时就是全量映射、几乎用不到；新建库 / 首次启动靠它在读路径入口（`load_workspace` / `search_notes` / `search_notes_limited` / `note_mentions` 冷路径 / `list_note_excerpts` / `capture_backup`）比较文件长度、变了就 `0 → MMAP_BYTES` 重映射（一次 `metadata` 几微秒，重映射几十微秒）。
+- **限量搜索单遍**（`links.rs::search_notes_limited`）：`count(*) OVER ()` 只投影 id（不把全部命中的正文物化进窗口），按 `updated_at DESC, id DESC LIMIT n` 取这一页的 id，再按 id 取正文造片段。以前 `count(*)` 与分页查询各扫一遍 LIKE——`notes_snapshot_v2` 按 `created_at` 排、服务不了 `updated_at DESC`，分页查询也得全扫。总数仍精确（`search_test.rs::limited_search_matches_legacy_double_scan_sql` 以旧 SQL 为预言机守着）。
+- **未链接提及回到流式全扫**（`mentions.rs::scan_live_bodies`，就是模块头注释写的做法）：`SELECT id, body` 流式、借用正文（`db::borrowed_text`）、同一个大小写敏感的 `str::find`。中间一度用 `body LIKE` 粗筛——SQLite 判 LIKE 时同样要把每篇正文装进内存，粗筛不省读，而 ASCII 不区分大小写的 LIKE 还会为大小写不同的标题多取正文。`note_mentions` 用两列查询 `SELECT title, deleted_at` 代替 `get_note`（不为拿标题读整篇）。`note_links_test.rs::note_mentions_match_legacy_like_prefilter` 以旧实现为预言机。
+- **摘录一遍拼装**（`notes.rs::list_note_excerpts`）：缓存命中的摘录按 id 顺序直接放进输出、只记缺失的 id 去分块读正文；以前先把整张缓存 clone 进中间表、末尾再逐个 `remove`。整表 `retain` 只在缓存条数与笔记数不一致时做（永久删除走 `remove_note_excerpt`，恢复 / 导入走 `clear_note_excerpt_cache`）。输出顺序与内容不变。
+- **导出不 `sync_all`**（`backup.rs::write_text_atomic_nosync`，只有 `export.rs` 用）：导出只是从库里复制一份，不需要每个文件一次 `FlushFileBuffers`（每文件 2.8 → 0.27 ms）；temp + rename 的原子性保留。备份与每日本地快照继续 sync。
+
+### 36.3 实测（改前 → 改后，三轮中位数）
+
+搜索 5000 篇只命中 1 条 115–122 → 66–68 ms（−43%），命中 ≥ 4000 条 139–153 → 80 ms（−44%）；1000 篇 30 → 16 ms。未链接提及冷扫 129–139 → 80–86 ms（−37%）。限量搜索 5000 篇未命中 230–264 → 65–75 ms（−71%）。摘录缓存热 2.5–3.0 → 1.3–1.5 ms（−48%）。冷页缓存下的快照重建 9.6 → 7.5 ms（−22%）；热重建、行映射、核心搜索、Markdown 渲染持平。导出 300 个文件 851–900 → 76–89 ms。备份创建 −12%。`note_save_long` +6%（写路径不受益，映射页被改写要先拷一份；在 15% 规则内）。
+
+### 36.4 量过但没动的
+
+Rust 流式扫描与 memchr 匹配器（§36.1）；`codegen-units = 1`（只对 workspace 三个 lib crate，−3～4%，噪声内）；`cache_size` 调大；提及摘要窗口化（200 条命中 117 → 115 ms）；提及缓存失效的逐目标 `SELECT title` 合成 `IN`（100 个目标时保存 10 万字 5.95 → 6.81 ms，查询只占 0.3 ms）；恢复备份逐行 `prepare` 改预编译（C3 恢复 2.6–3.3 s，语句编译约 80 ms）；`update_note` 的多次正文拷贝（fsync 主导）。核心投影首次有数字（1 万任务 / 5000 篇）：`view_today` 2.7、`view_review` 3.8、`view_plan_day` 0.6、`workspace_overview` 1.3、**`view_tasks(全部)` 6.4–8.8 ms**（9,729 行各 5 个 String 克隆，再加 IPC 序列化与前端解析）——属 P7「轻量 / 增量 IPC」门控，任务页切换预算达标所以不触发，只留证据。
+
+### 36.5 发现但未改（需所有者决定）
+
+- **备份超过 256 MB 能写出、不能检查 / 恢复**：`MAX_BACKUP_BYTES` 只在读取侧生效，`create_backup` 与每日本地快照都不检查。Plan 定义的 C3（1,000 篇 × 50 版）按种子长度是约 750 MB 的备份——探针第一次跑就是这样失败的。所有者当前真实库离这个量级很远，但重度长文用户每天写的本地快照会全是不可恢复的。建议创建侧对「将超过可恢复上限」的备份拒绝或警示（fail-closed）；根因是备份整份读进内存再解析（P7 备份流式化）。
+- **启动时每日本地快照争抢 DB 锁**：启动即持锁做全量捕获，首屏的笔记读取要等它；要再往前得把捕获推迟几秒（行为时序变化）。
