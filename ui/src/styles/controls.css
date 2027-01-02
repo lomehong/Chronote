@@ -26,9 +26,9 @@
 .btn--primary, .btn--primary:hover { background: var(--grad-accent); color: var(--on-accent); box-shadow: var(--sh-ctl); }
 .btn--primary:hover { filter: brightness(1.06); }
 .btn--primary:active { filter: brightness(.94); background: var(--grad-accent); }
-.btn--plain { background: transparent; box-shadow: none; color: var(--accent); }
+.btn--plain { background: transparent; box-shadow: none; color: var(--accent-text); }
 .btn--plain:hover { background: var(--fill); }
-.btn--danger { color: var(--red); }
+.btn--danger { color: var(--red-text); }
 .btn--danger:hover { background: color-mix(in srgb, var(--red) 12%, transparent); box-shadow: none; }
 .btn--danger-prominent { background: var(--grad-danger); color: var(--on-accent); font-weight: 500; box-shadow: var(--sh-ctl); }
 .btn--danger-prominent:active { filter: brightness(.93); }
@@ -51,7 +51,7 @@
 }
 .ibtn:hover { background: var(--fill-h); color: var(--label); }
 .ibtn:active { background: var(--fill-a); transform: scale(.92); }
-.ibtn.is-on { background: var(--accent-tint); color: var(--accent); }
+.ibtn.is-on { background: var(--accent-tint); color: var(--accent-text); }
 .ibtn .icon { width: var(--ico); height: var(--ico); }
 .ibtn .icon-sm { width: var(--ico-sm); height: var(--ico-sm); }
 
@@ -178,10 +178,10 @@ textarea.field { height: auto; padding: var(--sp-2); resize: none; }
   flex: none;
   letter-spacing: .01em;
 }
-.tag--amber { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange); }
-.tag--green { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
-.tag--red { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red); }
-.tag--blue { background: color-mix(in srgb, var(--blue) 18%, transparent); color: var(--blue); }
+.tag--amber { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange-text); }
+.tag--green { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green-text); }
+.tag--red { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red-text); }
+.tag--blue { background: color-mix(in srgb, var(--blue) 18%, transparent); color: var(--accent-text); }
 .count { font-size: var(--fs-small); line-height: var(--lh-small); color: var(--label-2); font-variant-numeric: tabular-nums; font-weight: 500; }
 .meta { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
@@ -244,7 +244,7 @@ textarea.field { height: auto; padding: var(--sp-2); resize: none; }
 }
 .qa-input:focus { outline: none; }
 .qa-input::placeholder { color: var(--label-3); }
-.qa-err { padding: 0 14px 10px 44px; margin-top: -6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--red); }
+.qa-err { padding: 0 14px 10px 44px; margin-top: -6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--red-text); }
 .qa-err[hidden] { display: none; }
 
 /* ---------- 快速录入：日期内联高亮与自动日期胶囊 ---------- */
@@ -280,4 +280,4 @@ textarea.field { height: auto; padding: var(--sp-2); resize: none; }
 }
 .qa-date { display: flex; align-items: center; gap: 2px; flex: none; }
 .qa-clear-date { width: 22px; height: 22px; border-radius: var(--r-xs); }
-.chip.is-auto { color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent); }
+.chip.is-auto { color: var(--accent-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent); }

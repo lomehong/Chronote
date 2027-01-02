@@ -64,6 +64,7 @@ ul, ol { list-style: none; }
   transition-delay: 0s;
 }
 [data-tip]:hover::after { opacity: 1; transition-delay: 1s; }
+[data-tip]:focus-visible::after { opacity: 1; transition-delay: 0s; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

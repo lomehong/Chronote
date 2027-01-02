@@ -25,16 +25,22 @@
   --on-accent: #ffffff;
   --accent-hi: #3d9bff;
   --accent-tint: rgba(10, 132, 255, .18);
+  /* 填充色与文字色分离：浅底文字必须有足够对比度，不能直接复用状态填充色。 */
+  --accent-text: #79bfff;
   --blue: #0a84ff;
   --orange: #ff9f0a;
   --green: #30d158;
   --red: #ff453a;
+  --orange-text: #ff9f0a;
+  --green-text: #30d158;
+  --red-text: #ff8f88;
   --yellow: #ffd60a;
   --purple: #bf5af2;
   --close: #c42b1c;
 
   /* 投影与渐变 */
   --sh-card: 0 0 0 .5px var(--rim), 0 1px 2px rgba(0, 0, 0, .04);
+  --sh-pop: 0 0 0 .5px rgba(255, 255, 255, .14), 0 22px 60px rgba(0, 0, 0, .46);
   --sh-ctl: 0 .5px 1px rgba(0, 0, 0, .30), inset 0 .5px 0 rgba(255, 255, 255, .14);
   --sh-tile: inset 0 .5px 0 rgba(255, 255, 255, .40), inset 0 -.5px 0 rgba(0, 0, 0, .10), 0 1px 1.5px rgba(0, 0, 0, .22);
   --sh-tile-on: inset 0 0 0 .5px rgba(0, 0, 0, .08), 0 1px 1.5px rgba(0, 0, 0, .22);
@@ -155,6 +161,7 @@
   --notebooks-w: 190px;
   --toolbar-end: 140px;
   --content-x: 28px;
+  --content-max: 1120px;
 
   /* ---------- 动效 §3.4 ---------- */
   --t-fast: 110ms;
@@ -184,10 +191,15 @@
   --on-accent: #ffffff;
   --accent-hi: #2b8cff;
   --accent-tint: rgba(0, 122, 255, .14);
+  --accent-text: #0057b8;
   --blue: #007aff;
   --orange: #ff9500;
   --green: #34c759;
   --red: #ff3b30;
+  --orange-text: #8a4600;
+  --green-text: #187534;
+  --red-text: #b42318;
+  --sh-pop: 0 0 0 .5px rgba(0, 0, 0, .08), 0 24px 60px rgba(0, 0, 0, .20);
   --yellow: #ffcc00;
   --purple: #af52de;
   --sh-ctl: 0 .5px 1px rgba(0, 0, 0, .10), inset 0 .5px 0 rgba(255, 255, 255, .9);

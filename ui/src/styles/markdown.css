@@ -17,7 +17,7 @@
 .md code { font-family: var(--font-mono); font-size: var(--fs-code); line-height: var(--lh-code); background: var(--fill); padding: 1px 5px; border-radius: 5px; }
 .md pre { margin: 0 0 var(--sp-3); padding: var(--sp-3) 14px; background: var(--fill); border-radius: var(--r-md); overflow-x: auto; }
 .md pre code { background: none; padding: 0; }
-.md a { color: var(--accent); text-underline-offset: 3px; }
+.md a { color: var(--accent-text); text-underline-offset: 3px; }
 .md a:hover { text-decoration: underline; }
 
 /* 表格（GFM，ui-design v0.3 S20.4、技术方案 §26.4）：只读展示；表头底色、行间细线，没有竖线。

@@ -98,7 +98,7 @@
   background: var(--sep);
 }
 .trash-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trash-row.is-untitled .trash-title { color: var(--label-3); font-style: italic; }
+.trash-row.is-untitled .trash-title { color: var(--label-2); font-style: italic; }
 .trash-row .meta { flex: none; }
 .settings-note { display: block; margin-top: 10px; color: var(--label-2); white-space: normal; }
 
@@ -190,14 +190,14 @@
 .capture-hotkey { min-width: 132px; }
 .capture-hotkey .kbd { height: 20px; min-width: 20px; padding: 0 6px; }
 /* 录制中：强调色描边，提示文字就是「请按下新的组合键…」 */
-.capture-hotkey.is-recording { color: var(--accent); box-shadow: 0 0 0 .5px var(--accent); }
+.capture-hotkey.is-recording { color: var(--accent-text); box-shadow: 0 0 0 .5px var(--accent); }
 .capture-status { margin-top: var(--sp-2); }
-.capture-status.is-error { color: var(--red); }
+.capture-status.is-error { color: var(--red-text); }
 
 /* 设置 · 关于：版本号旁的「检查更新」链接与它的一行反馈（ui-design S21，2026-12-26 所有者定稿） */
 .about-check { margin-left: 10px; }
 .about-update-line { margin-top: var(--sp-2); }
-.about-update-line.is-error { color: var(--red); }
+.about-update-line.is-error { color: var(--red-text); }
 .about-update-line .btn { margin-left: 10px; }
 
 /* 设置 · 助手：常用模型预设 chips 与上下文窗口字段（技术方案 §27，第四批） */

@@ -1,18 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { createServer as createHttpServer } from "node:http";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { pathToFileURL } from "node:url";
 import { createServer } from "vite";
 
 const UI = join(import.meta.dirname, "..", "..");
+// Windows 的 ESM 缓存区分盘符大小写：统一成实际大写盘符，避免 Vite SSR 与测试各加载一份 React。
+const RUNTIME_UI = UI.replace(/^([a-z]):/, (_, drive) => `${drive.toUpperCase()}:`);
+const runtimeModule = (...segments) => pathToFileURL(join(RUNTIME_UI, ...segments)).href;
 
 test("设置窗口为分区标题提供独立拖动栏，正文与按钮不进入拖动区域", async () => {
+  const { createElement } = await import(runtimeModule("node_modules", "react", "index.js"));
+  const { renderToStaticMarkup } = await import(runtimeModule("node_modules", "react-dom", "server.js"));
   const server = await createServer({
-    root: UI,
-    configFile: join(UI, "vite.config.ts"),
-    server: { middlewareMode: true, watch: null, hmr: { server: createHttpServer() } },
+    root: RUNTIME_UI,
+    configFile: join(RUNTIME_UI, "vite.config.ts"),
+    cacheDir: join(RUNTIME_UI, "node_modules", ".vite-test-settings"),
+    server: { middlewareMode: true, watch: null, hmr: false },
     optimizeDeps: { noDiscovery: true, include: [] },
     appType: "custom",
   });
@@ -32,6 +36,7 @@ test("设置窗口为分区标题提供独立拖动栏，正文与按钮不进�
     assert.doesNotMatch(shell[1], /data-tauri-drag-region/, "整个设置窗口不能成为拖动区域");
     assert.doesNotMatch(header[2], /<(?:button|input|select|textarea)\b/);
     assert.match(html, /<main\b[^>]*aria-labelledby="settings-title"/);
+    assert.match(html, /<button[^>]*data-value="general"[^>]*aria-label="常规"/);
     assert.match(html, /<button\b[^>]*aria-label="关闭窗口"/);
     // 数据管理页有「从印象笔记导入」卡片与两个入口按钮：选文件、用开发者 Token 从账号导入（技术方案 §29 / §30）
     assert.match(html, /<h3>从印象笔记导入<\/h3>/);

@@ -3,6 +3,7 @@
 
 import type { TaskQuery, TasksView } from "../shared/contract.ts";
 import { Icon } from "../shared/icons.tsx";
+import { LoadingState } from "../shared/LoadingState.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { taskSections } from "./grouping.ts";
@@ -52,7 +53,7 @@ export function TasksPage(props: TasksPageProps) {
   const searching = filter.search !== "";
 
   const body = () => {
-    if (!view) return null;
+    if (!view) return <LoadingState label="正在读取任务…" />;
     const noTasks = view.open_count + view.done_count === 0;
     const qrow = props.qrow.open ? (
       <QuickAddRow

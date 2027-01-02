@@ -4,6 +4,7 @@
 import type { ReviewView } from "../shared/contract.ts";
 import { localDateOf, relDay } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
+import { LoadingState } from "../shared/LoadingState.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { displayTitle } from "../notes/autosave.ts";
@@ -258,7 +259,9 @@ export function ReviewPage(props: ReviewPageProps) {
                 )}
               </section>
             </>
-          ) : null}
+          ) : (
+            <LoadingState label="正在汇总这段记录…" />
+          )}
         </div>
       </div>
     </section>

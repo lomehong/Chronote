@@ -31,7 +31,7 @@
 }
 .link-item .icon { color: var(--label-2); width: 15px; height: 15px; flex: none; }
 .link-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.link-empty { color: var(--label-3); font-size: var(--fs-meta); line-height: 18px; padding: var(--sp-1) 6px; }
+.link-empty { color: var(--label-2); font-size: var(--fs-meta); line-height: 18px; padding: var(--sp-1) 6px; }
 .hidden-hint {
   display: inline-flex;
   align-items: center;
@@ -90,7 +90,7 @@
   transition: background var(--t-fast) var(--ease);
 }
 .link-chip .cb-hit--sm { width: 22px; height: 22px; }
-.link-chip.is-done .link-chip-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.link-chip.is-done .link-chip-title { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-2); }
 .link-chip-title {
   min-width: 0;
   overflow: hidden;
@@ -128,7 +128,7 @@
 
 /* ---------- 笔记互链与未链接提及（§33） ---------- */
 .note-links-group { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
-.link-chip.is-broken .link-chip-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.link-chip.is-broken .link-chip-title { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-2); }
 .mention-list { flex: 0 0 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .mention-row { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; padding: 3px 6px; border-radius: var(--r-xs); background: var(--fill); }
 .mention-source {
@@ -142,12 +142,12 @@
   padding: 0;
   font-size: var(--fs-control);
   line-height: var(--lh-control);
-  color: var(--blue);
+  color: var(--accent-text);
   cursor: pointer;
   text-align: left;
 }
 .mention-excerpt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--label-2); }
-.mention-convert { flex: none; height: 22px; padding: 0 var(--sp-1); font-size: var(--fs-small); color: var(--blue); }
+.mention-convert { flex: none; height: 22px; padding: 0 var(--sp-1); font-size: var(--fs-small); color: var(--accent-text); }
 @media (hover: hover) and (pointer: fine) {
   .mention-source:hover { text-decoration: underline; }
   .mention-convert:hover { background: color-mix(in srgb, var(--blue) 10%, transparent); }

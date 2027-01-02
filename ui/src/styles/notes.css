@@ -32,7 +32,8 @@
   width: 1px;
   background: transparent;
 }
-.rail-resize:hover::after, .rail-resize.is-dragging::after { background: var(--blue); width: 2px; }
+.rail-resize:hover::after, .rail-resize.is-dragging::after, .rail-resize:focus-visible::after { background: var(--blue); width: 2px; }
+.rail-resize:focus-visible { outline-offset: -1px; }
 
 /* ---------- 列表栏 ---------- */
 .notes-list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--sep); }
@@ -121,7 +122,7 @@
   padding: 10px 32px;
   border-bottom: 1px solid var(--sep);
 }
-.note-limit { flex: none; padding: var(--sp-2) 32px 0; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--red); }
+.note-limit { flex: none; padding: var(--sp-2) 32px 0; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--red-text); }
 .note-body { flex: 1; min-height: 0; overflow-y: auto; }
 /* 正文（编辑与预览）铺满整栏：宽窗口不再在左右留大块空白（2027-01-01 所有者反馈，改掉原来的 760px 居中版心） */
 .note-editor, .note-preview { display: block; width: 100%; padding: var(--sp-5) 32px 80px; }
@@ -145,7 +146,7 @@
 /* overflow-x：比预览区宽的表格在这里横向滚动（技术方案 §26.4），不撑破版心。 */
 .note-preview { font-size: var(--fs-note); line-height: var(--lh-note); user-select: text; overflow-x: auto; }
 .note-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-md); }
-.note-preview-err { padding: var(--sp-5) 32px; font-size: var(--fs-control); line-height: 20px; color: var(--red); }
+.note-preview-err { padding: var(--sp-5) 32px; font-size: var(--fs-control); line-height: 20px; color: var(--red-text); }
 .note-preview-empty { padding: var(--sp-5) 32px; font-size: var(--fs-control); line-height: 20px; color: var(--label-3); }
 /* 预览里的降级说明（技术方案 §24.5）：正文里有图片 / 原始 HTML 时出现一行，告诉用户少掉的是什么（表格自 §26.4 起正常渲染）。 */
 .note-preview-note { padding: var(--sp-4) 32px 0; font-size: var(--fs-small); line-height: var(--lh-small); color: var(--label-2); }
@@ -164,9 +165,9 @@
 .save .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: none; }
 .save.is-dirty .dot { background: var(--orange); }
 .save.is-saving .dot { background: var(--blue); animation: save-pulse 900ms ease-in-out infinite; }
-.save.is-failed { color: var(--red); }
+.save.is-failed { color: var(--red-text); }
 .save.is-failed .dot { background: var(--red); }
-.save .btn--plain { height: 18px; padding: 0 var(--sp-1); color: var(--red); }
+.save .btn--plain { height: 18px; padding: 0 var(--sp-1); color: var(--red-text); }
 .save .btn--plain:hover { background: color-mix(in srgb, var(--red) 12%, transparent); }
 @keyframes save-pulse { 50% { opacity: .25; } }
 
@@ -266,12 +267,12 @@
   border-radius: 8px;
   padding: 6px 8px;
   font-size: var(--fs-control);
-  color: var(--label-1);
+  color: var(--label);
   text-align: left;
   cursor: pointer;
 }
 .rail-row .count { margin-left: auto; color: var(--label-2); font-size: var(--fs-tag); }
-.rail-row.is-active { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); font-weight: 500; }
+.rail-row.is-active { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--accent-text); font-weight: 500; }
 .rail-hit {
   display: flex;
   align-items: center;
@@ -290,26 +291,26 @@
 .rail-more { flex: none; opacity: 0; }
 .rail-row:hover .rail-more, .rail-row:focus-within .rail-more { opacity: 1; }
 .rail-add { color: var(--label-2); }
-.rail-add:hover { color: var(--blue); background: color-mix(in srgb, var(--blue) 8%, transparent); }
+.rail-add:hover { color: var(--accent-text); background: color-mix(in srgb, var(--blue) 8%, transparent); }
 .rail-row.is-renaming { padding: 2px 4px; }
 .rail-input {
   width: 100%;
   border: 1px solid var(--blue);
   border-radius: 6px;
   background: var(--card);
-  color: var(--label-1);
+  color: var(--label);
   font: inherit;
   font-size: var(--fs-control);
   padding: 4px 8px;
   outline: none;
 }
-.rail-error { margin: 4px 8px 0; font-size: var(--fs-tag); color: var(--red); }
+.rail-error { margin: 4px 8px 0; font-size: var(--fs-tag); color: var(--red-text); }
 .rail-sep { height: 1px; background: var(--sep); margin: var(--sp-2) var(--sp-1); }
 .rail-section { display: flex; flex-direction: column; gap: 2px; }
 .rail-heading { padding: 2px 8px 4px; font-size: var(--fs-tag); color: var(--label-2); }
 .rail-empty { padding: 2px 8px; font-size: var(--fs-tag); color: var(--label-2); }
 .rail-manage { margin-top: auto; color: var(--label-2); }
-.rail-manage:hover { color: var(--label-1); background: color-mix(in srgb, var(--label) 8%, transparent); }
+.rail-manage:hover { color: var(--label); background: color-mix(in srgb, var(--label) 8%, transparent); }
 
 /* 范围芯片（选中笔记本 / 标签时出现在标题行下，独立一行占满整宽，点 × 清掉） */
 .scope-row { display: flex; min-width: 0; }
@@ -320,7 +321,7 @@
   border: 0;
   border-radius: 999px;
   background: color-mix(in srgb, var(--blue) 14%, transparent);
-  color: var(--blue);
+  color: var(--accent-text);
   font-size: var(--fs-tag);
   padding: 3px 10px;
   cursor: pointer;
@@ -346,7 +347,7 @@
   border: 1px solid var(--sep);
   border-radius: 999px;
   background: color-mix(in srgb, var(--blue) 10%, transparent);
-  color: var(--blue);
+  color: var(--accent-text);
   font-size: var(--fs-tag);
   padding: 3px 10px;
   cursor: pointer;
@@ -361,7 +362,7 @@
   border: 1px solid var(--sep);
   border-radius: 999px;
   background: var(--fill);
-  color: var(--label-1);
+  color: var(--label);
   font-size: var(--fs-tag);
   padding: 3px 4px 3px 10px;
 }
@@ -376,7 +377,7 @@
 
 /* ---------- 标签管理面板 ---------- */
 .tag-manager { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; }
-.tag-manager-error { margin: 0; font-size: var(--fs-control); color: var(--red); }
+.tag-manager-error { margin: 0; font-size: var(--fs-control); color: var(--red-text); }
 .tag-manager-empty { margin: 0; font-size: var(--fs-control); color: var(--label-2); }
 .tag-manager-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .tag-manager-row {
@@ -396,24 +397,24 @@
   border: 1px solid var(--blue);
   border-radius: 6px;
   background: var(--card);
-  color: var(--label-1);
+  color: var(--label);
   font: inherit;
   font-size: var(--fs-control);
   padding: 4px 8px;
   outline: none;
 }
 .tag-manager-foot { display: flex; justify-content: flex-start; padding-top: var(--sp-1); }
-.btn--plain.is-danger { color: var(--red); }
+.btn--plain.is-danger { color: var(--red-text); }
 
 /* ---------- 已保存的搜索（§33） ---------- */
 .rail-heading-row { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 4px 8px; }
 .rail-heading-row .rail-heading { padding: 0; }
 .rail-mini { width: 20px; height: 20px; border-radius: 6px; color: var(--label-2); }
-.rail-mini:hover { background: var(--fill-h); color: var(--blue); }
+.rail-mini:hover { background: var(--fill-h); color: var(--accent-text); }
 .rail-saved { gap: 2px; }
-.saved-row { color: var(--label-1); }
+.saved-row { color: var(--label); }
 .rail-manage-inline { color: var(--label-2); padding-top: 4px; }
-.rail-manage-inline:hover { color: var(--label-1); background: color-mix(in srgb, var(--label) 8%, transparent); }
+.rail-manage-inline:hover { color: var(--label); background: color-mix(in srgb, var(--label) 8%, transparent); }
 
 /* ---------- 分层标签（§33） ---------- */
 .tag-node { display: flex; flex-direction: column; gap: 2px; }
@@ -424,15 +425,15 @@
 .tag-toggle .icon { width: 14px; height: 14px; }
 .tag-toggle-space { flex: none; width: 20px; height: 20px; }
 .tag-hit { gap: 6px; }
-.tag-group-label { cursor: default; color: var(--label-1); }
-.tag-rail-row.is-active .tag-toggle { color: var(--blue); }
+.tag-group-label { cursor: default; color: var(--label); }
+.tag-rail-row.is-active .tag-toggle { color: var(--accent-text); }
 
 /* ---------- 日期筛选（§33） ---------- */
 .search-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .search-row .search { flex: 1; min-width: 0; width: auto; }
 .date-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: var(--fill); color: var(--label-2); cursor: pointer; }
-.date-btn:hover { background: var(--fill-h); color: var(--label-1); }
-.date-btn.is-active { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); }
+.date-btn:hover { background: var(--fill-h); color: var(--label); }
+.date-btn.is-active { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--accent-text); }
 .date-btn .icon { width: 16px; height: 16px; }
 .scope-row { gap: 6px; flex-wrap: wrap; }
 .scope-chip--date { padding: 0 2px 0 0; cursor: default; }
@@ -443,29 +444,29 @@
 /* 日期筛选弹出面板 */
 .note-date-pop { width: 268px; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
 .note-date-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
-.note-date-title { font-size: var(--fs-control); font-weight: 600; color: var(--label-1); }
+.note-date-title { font-size: var(--fs-control); font-weight: 600; color: var(--label); }
 .note-date-summary { font-size: var(--fs-tag); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-date-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.note-date-pop .chip { border: 1px solid var(--sep); background: var(--fill); color: var(--label-1); border-radius: 999px; padding: 3px 10px; font-size: var(--fs-tag); cursor: pointer; }
-.note-date-pop .chip.is-on { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); border-color: transparent; font-weight: 500; }
+.note-date-pop .chip { border: 1px solid var(--sep); background: var(--fill); color: var(--label); border-radius: 999px; padding: 3px 10px; font-size: var(--fs-tag); cursor: pointer; }
+.note-date-pop .chip.is-on { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--accent-text); border-color: transparent; font-weight: 500; }
 .note-date-custom { display: flex; flex-direction: column; gap: 6px; }
 .note-date-input { display: flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--label-2); }
-.note-date-input input { flex: 1; min-width: 0; border: 1px solid var(--sep); border-radius: 6px; background: var(--card); color: var(--label-1); font: inherit; padding: 3px 6px; }
-.note-date-error { margin: 0; font-size: var(--fs-tag); color: var(--red); }
+.note-date-input input { flex: 1; min-width: 0; border: 1px solid var(--sep); border-radius: 6px; background: var(--card); color: var(--label); font: inherit; padding: 3px 6px; }
+.note-date-error { margin: 0; font-size: var(--fs-tag); color: var(--red-text); }
 .note-date-foot { display: flex; align-items: center; gap: var(--sp-2); padding-top: 2px; }
 
 /* 保存 / 管理已保存的搜索（Sheet 内） */
 .save-search-form { display: flex; flex-direction: column; gap: var(--sp-2); }
 .save-search-summary { margin: 0; font-size: var(--fs-small); line-height: var(--lh-meta); color: var(--label-2); word-break: break-word; }
-.save-search-input { width: 100%; border: 1px solid var(--sep); border-radius: 8px; background: var(--card); color: var(--label-1); font: inherit; font-size: var(--fs-control); padding: 6px 10px; outline: none; }
+.save-search-input { width: 100%; border: 1px solid var(--sep); border-radius: 8px; background: var(--card); color: var(--label); font: inherit; font-size: var(--fs-control); padding: 6px 10px; outline: none; }
 .save-search-input:focus { border-color: var(--blue); }
-.save-search-error { margin: 0; font-size: var(--fs-small); color: var(--red); }
+.save-search-error { margin: 0; font-size: var(--fs-small); color: var(--red-text); }
 .save-search-actions { display: flex; justify-content: flex-end; }
 .saved-manager { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; }
 .saved-manager-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .saved-manager-row { display: flex; align-items: center; gap: var(--sp-2); padding: 6px 6px; border-radius: 8px; }
 .saved-manager-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.saved-manager-name { font-size: var(--fs-control); color: var(--label-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-manager-name { font-size: var(--fs-control); color: var(--label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .saved-manager-desc { font-size: var(--fs-tag); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) {
   .saved-manager-row:hover { background: color-mix(in srgb, var(--label) 6%, transparent); }

@@ -5,6 +5,7 @@ import type { KeyboardEvent } from "react";
 import type { PlanDay, PlanWeek, TaskRow } from "../shared/contract.ts";
 import { addDays, fmtMD, fmtMDW, fmtYearMonth, parseIsoDate, relDay, weekStart, weekday } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
+import { LoadingState } from "../shared/LoadingState.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { QuickAddRow } from "../tasks/QuickAddRow.tsx";
@@ -204,7 +205,7 @@ export function PlanPage(props: PlanPageProps) {
       <div className="page-scroll">
         <div className="content">
           <NoticeBar notice={props.notice} onClose={props.onCloseNotice} />
-          <div id="plan-body">{body}</div>
+          <div id="plan-body">{body ?? <LoadingState label="正在读取计划…" />}</div>
         </div>
       </div>
     </section>

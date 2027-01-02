@@ -20,7 +20,7 @@
   margin: 0 0 var(--sp-2);
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
-  color: var(--label-3);
+  color: var(--label-2);
   text-align: center;
 }
 
@@ -88,7 +88,7 @@
   border: 0;
   border-radius: var(--r-xs);
   background: none;
-  color: var(--label-3);
+  color: var(--label-2);
   font: inherit;
   font-size: var(--fs-small);
   line-height: var(--lh-small);
@@ -98,7 +98,7 @@
 .agent-action:hover { background: var(--fill); color: var(--label); }
 .agent-action.is-done { color: var(--green); }
 .agent-action:disabled { opacity: .38; pointer-events: none; }
-.agent-time { padding: 0 var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.agent-time { padding: 0 var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
 @media (hover: none) {
   .agent-actions { opacity: 1; }
 }
@@ -109,14 +109,14 @@
   align-items: flex-start;
   gap: var(--sp-2);
   margin: 0;
-  color: var(--red);
+  color: var(--red-text);
   font-size: var(--fs-control);
   line-height: var(--lh-control);
 }
 .agent-note .icon { flex: none; width: var(--ico-sm); height: var(--ico-sm); margin-top: 2px; }
 .agent-note-body { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
 .agent-note-detail {
-  color: var(--label-3);
+  color: var(--label-2);
   font-size: var(--fs-small);
   line-height: var(--lh-small);
   white-space: pre-wrap;
@@ -149,8 +149,8 @@
 .agent-trail-mark .glyph { display: block; width: 100%; height: 100%; }
 .agent-trail-mark .spinner { width: var(--ico-sm); height: var(--ico-sm); }
 .agent-trail-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-trail-count { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
-.agent-trail-head .icon { color: var(--label-3); transition: transform var(--t-fast) var(--ease); }
+.agent-trail-count { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
+.agent-trail-head .icon { color: var(--label-2); transition: transform var(--t-fast) var(--ease); }
 .agent-trail-head[aria-expanded="true"] .icon { transform: rotate(180deg); }
 
 /* 竖轨落在引导符下方；步骤文字与摘要文字同一条左边线。 */
@@ -180,11 +180,11 @@
 .agent-step-row:not(:disabled) { cursor: pointer; }
 .agent-step-row:not(:disabled):hover { background: var(--fill); }
 .agent-step-label { flex: none; }
-.agent-step-object { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--label-3); }
-.agent-step-outcome { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.agent-step-object { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--label-2); }
+.agent-step-outcome { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
 .agent-step-outcome:empty { display: none; }
-.agent-step.is-failed .agent-step-outcome { color: var(--red); }
-.agent-step-chev { color: var(--label-3); opacity: 0; transition: transform var(--t-fast) var(--ease), opacity var(--t-fast) ease; }
+.agent-step.is-failed .agent-step-outcome { color: var(--red-text); }
+.agent-step-chev { color: var(--label-2); opacity: 0; transition: transform var(--t-fast) var(--ease), opacity var(--t-fast) ease; }
 .agent-step-row:hover .agent-step-chev,
 .agent-step-row[aria-expanded="true"] .agent-step-chev { opacity: 1; }
 .agent-step-row[aria-expanded="true"] .agent-step-chev { transform: rotate(180deg); }
@@ -209,7 +209,7 @@
   align-items: flex-start;
   gap: var(--sp-2);
   margin: 0;
-  color: var(--red);
+  color: var(--red-text);
   font-size: var(--fs-control);
   line-height: var(--lh-control);
 }
@@ -223,7 +223,7 @@
   font-size: var(--fs-control);
   line-height: var(--lh-control);
 }
-.agent-kv dt { color: var(--label-3); }
+.agent-kv dt { color: var(--label-2); }
 .agent-kv dd { margin: 0; color: var(--label); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-kv dd.is-mono { font-family: var(--font-mono); font-size: var(--fs-small); line-height: var(--lh-small); }
 .agent-tool-foot { display: flex; gap: var(--sp-1); margin: calc(var(--sp-1) * -1) 0; }
@@ -234,13 +234,13 @@
 .agent-result-note { color: var(--label-2); }
 .agent-result-title { color: var(--label); font-weight: 500; }
 /* 能点开的标题就是链接：按应用的惯例用强调色 */
-a.agent-result-title { color: var(--accent); font-weight: 400; text-decoration: none; }
+a.agent-result-title { color: var(--accent-text); font-weight: 400; text-decoration: none; }
 a.agent-result-title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .agent-result-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
 .agent-result-item { display: flex; flex-direction: column; font-size: var(--fs-control); line-height: var(--lh-control); }
-.agent-result-url { color: var(--label-3); overflow-wrap: anywhere; }
+.agent-result-url { color: var(--label-2); overflow-wrap: anywhere; }
 .agent-result-snippet { color: var(--label-2); }
-.agent-result-more { color: var(--label-3); }
+.agent-result-more { color: var(--label-2); }
 .agent-result-text {
   margin: 0;
   font-family: var(--font-ui);
@@ -271,6 +271,9 @@ a.agent-result-title:hover { text-decoration: underline; text-underline-offset: 
   background: var(--bg);
 }
 .agent-input-box {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
   border-radius: var(--r-2xl);
   background: var(--card);
   box-shadow: var(--sh-card);
@@ -302,13 +305,13 @@ a.agent-result-title:hover { text-decoration: underline; text-underline-offset: 
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-  color: var(--label-3);
+  color: var(--label-2);
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
 }
 .agent-status .spinner { width: var(--ico-sm); height: var(--ico-sm); }
 .agent-draft-count { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
-.agent-draft-count.is-over { color: var(--red); }
+.agent-draft-count.is-over { color: var(--red-text); }
 .agent-send {
   display: grid;
   place-items: center;

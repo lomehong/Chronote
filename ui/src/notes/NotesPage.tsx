@@ -6,6 +6,7 @@ import type { NoteLinksView, NoteListRow, NoteSearchHit, NotesView, NotebookSumm
 import { autoGrow } from "../shared/dom.ts";
 import { localDateOf, relDay } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
+import { LoadingState } from "../shared/LoadingState.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { charCount, saveStatusInfo, type NoteSaveState } from "./autosave.ts";
@@ -146,6 +147,10 @@ const MODE_OPTIONS: { value: "edit" | "preview"; label: string }[] = [
   { value: "edit", label: "编辑" },
   { value: "preview", label: "预览" },
 ];
+
+const RAIL_WIDTH_MIN = 150;
+const RAIL_WIDTH_MAX = 420;
+const RAIL_WIDTH_STEP = 16;
 
 /** ↑ / ↓ 在同一列表的笔记行之间移动焦点（不选中；Enter 才打开）。 */
 /** 笔记列表的一行：memo 化，选中 / 输入 / 自动保存时不重渲染上千行无关笔记。 */
@@ -550,12 +555,24 @@ export function NotesPage(props: NotesPageProps) {
   const onRailResizeMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
     const drag = railDragRef.current;
     if (!drag) return;
-    setRailWidth(Math.min(420, Math.max(150, drag.startW + e.clientX - drag.startX)));
+    setRailWidth(Math.min(RAIL_WIDTH_MAX, Math.max(RAIL_WIDTH_MIN, drag.startW + e.clientX - drag.startX)));
   };
   const onRailResizeEnd = (): void => {
     railDragRef.current = null;
     setRailDragging(false);
     props.onRailWidthCommit(railWidth);
+  };
+  // 与拖动同一条宽度写路径：方向键微调，Home / End 到边界，按键后立即持久化。
+  const onRailResizeKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    let next: number | null = null;
+    if (e.key === "ArrowLeft") next = Math.max(RAIL_WIDTH_MIN, railWidth - RAIL_WIDTH_STEP);
+    else if (e.key === "ArrowRight") next = Math.min(RAIL_WIDTH_MAX, railWidth + RAIL_WIDTH_STEP);
+    else if (e.key === "Home") next = RAIL_WIDTH_MIN;
+    else if (e.key === "End") next = RAIL_WIDTH_MAX;
+    if (next === null) return;
+    e.preventDefault();
+    setRailWidth(next);
+    props.onRailWidthCommit(next);
   };
   const searching = props.query.trim() !== "";
   const note = session.id && session.loaded ? session : null;
@@ -677,7 +694,9 @@ export function NotesPage(props: NotesPageProps) {
         onSelect={props.onSelectNote}
       />
     ));
-  } else if (rows && rows.length === 0) {
+  } else if (!rows) {
+    listBody = <LoadingState compact label={searching ? "正在搜索笔记…" : "正在读取笔记…"} />;
+  } else if (rows.length === 0) {
     if (searching) {
       listBody = (
         <div className="empty">
@@ -752,6 +771,12 @@ export function NotesPage(props: NotesPageProps) {
             role="separator"
             aria-orientation="vertical"
             aria-label="调整笔记本栏宽度"
+            aria-valuemin={RAIL_WIDTH_MIN}
+            aria-valuemax={RAIL_WIDTH_MAX}
+            aria-valuenow={Math.round(railWidth)}
+            aria-valuetext={`${Math.round(railWidth)} 像素`}
+            tabIndex={0}
+            onKeyDown={onRailResizeKeyDown}
             onPointerDown={onRailResizeDown}
             onPointerMove={onRailResizeMove}
             onPointerUp={onRailResizeEnd}

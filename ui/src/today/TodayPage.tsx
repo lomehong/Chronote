@@ -4,6 +4,7 @@
 import type { TaskRow, TodayView } from "../shared/contract.ts";
 import { fmtMDW } from "../shared/format.ts";
 import { Icon } from "../shared/icons.tsx";
+import { LoadingState } from "../shared/LoadingState.tsx";
 import { NoticeBar, type Notice } from "../shared/NoticeBar.tsx";
 import { QuickAddRow } from "../tasks/QuickAddRow.tsx";
 import { TaskItem } from "../tasks/TaskItem.tsx";
@@ -96,7 +97,9 @@ export function TodayPage(props: TodayPageProps) {
                 </div>
               ) : null}
             </>
-          ) : null}
+          ) : (
+            <LoadingState label="正在读取今日安排…" />
+          )}
         </div>
       </div>
     </section>

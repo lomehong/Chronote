@@ -33,14 +33,14 @@
 }
 .update-toast.is-error .update-toast-icon {
   background: color-mix(in srgb, var(--red) 14%, transparent);
-  color: var(--red);
+  color: var(--red-text);
 }
 .update-toast-icon .icon { width: 13px; height: 13px; }
 .update-toast-icon .spinner { width: 12px; height: 12px; }
 .update-toast-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .update-toast-title { font-size: var(--fs-control); line-height: 18px; font-weight: 600; color: var(--label); }
 .update-toast-text { font-size: var(--fs-meta); line-height: 18px; color: var(--label-2); overflow-wrap: anywhere; }
-.update-toast.is-error .update-toast-text { color: var(--red); }
+.update-toast.is-error .update-toast-text { color: var(--red-text); }
 
 .update-bar {
   display: block;
@@ -97,7 +97,7 @@
   overflow-wrap: anywhere;
 }
 .update-meta { margin-top: var(--sp-3); }
-.update-meta .bad { color: var(--red); }
+.update-meta .bad { color: var(--red-text); }
 .update-card .update-bar { margin-top: var(--sp-3); }
 /* 出错时的降级指引（技术方案 §24.1）：一段说明 + 打开发布页面。 */
 .update-fallback {

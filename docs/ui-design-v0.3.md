@@ -1086,3 +1086,29 @@ S24 的文件导入在印象笔记 2022 年起的加密导出上走不通（技�
 ### S29.3 验收记录
 
 见 `docs/reports/knowledge-base-2027-01-01.md` §10。
+
+## S30 系统性 UI/UX 优化（2027-01-02，所有者要求）
+
+方向是「克制的桌面工作台」：不改业务口径、导航结构、字体、系统蓝与分区彩色图标，不引入依赖；修共享基础缺陷、可读性与键盘路径，而不是换一套视觉皮肤。
+
+### S30.1 令牌、对比度与宽度
+
+- 补齐浮层实际使用的 `--sh-pop`（深 / 浅两套）；笔记侧栏误用的 `--label-1` 全部回到既有 `--label`。`ui/tests/unit/design-tokens.test.mjs` 常驻检查全部 CSS `var()` 都有定义。
+- 状态填充色与文字色分开：新增 `--accent-text` / `--orange-text` / `--green-text` / `--red-text`；原 `--accent` / `--blue` / `--orange` / `--green` / `--red` 仍负责填充、描边与图标。浅色四种状态标签实测计算基线为 1.90～3.17:1，本批统一以 ≥4.5:1 为门；文字按钮、错误文字、链接同走文字令牌。占位符仍用 `--label-3`，已完成标题、操作、结果与说明等必须读到的内容用 `--label-2`。
+- 今日 / 任务 / 计划 / 回顾的普通 `.content` 最大宽 1120px 并居中，避免超宽窗口把行拉得过长；笔记正文继续遵守 S28.8 的整栏铺满，不受此限。助手输入卡与 S23 的 760px 对话列同宽居中。
+
+### S30.2 状态与键盘 / 读屏
+
+- 新增共享 `LoadingState`：今日、任务、计划、回顾在视图未返回时显示读取中，笔记列表区分「读取笔记 / 搜索笔记」，不再把等待呈现成空白或空数据。
+- 主侧栏与设置导航始终有独立 `aria-label`；主侧栏折叠后保留 `data-tip`，悬停与键盘聚焦都能读到名称，宽侧栏不重复弹提示。
+- `Segmented` 按单选组做 roving tabindex：只有当前项进 Tab 序，四方向键循环，Home / End 到首尾；纯逻辑在 `segmentedNavigation.ts`。
+- 笔记本栏分隔线仍可拖动、松手写盘；新增 Tab 聚焦、方向键每次 16px、Home / End 到 150 / 420，按键后立即走同一宽度写盘。`aria-valuemin/max/now/text` 同步。
+- 提示条正文包进可换行的 `.notice-copy`，长错误不再挤压右侧操作；`data-tip` 增加 `:focus-visible` 触发。
+
+### S30.3 验证与未验
+
+- 已验：`npm --prefix ui run check`（TypeScript、ESLint、**166 / 166** 单元测试）、`npm --prefix ui run build`、`bash scripts/structure-guards.sh`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` 全过。新增门覆盖 CSS 令牌完整性、深浅状态标签 / 文字对比度、共享组件 SSR 语义与分段导航；设置窗口 SSR 测试统一 Windows 盘符，避免同一 React 被 ESM 缓存加载两次，三个 Vite SSR 测试使用独立缓存目录。
+- 真机走查（发版前补，`F:\cargo-target\walkthroughs\s30-e2e.mjs`，e2e 标识符 + 临时目录，真实按键走 CDP `Input.dispatchKeyEvent`）**24 / 24**：深 / 浅两套令牌在计算样式里都有定义、文字色 ≠ 填充色；2200 宽窗口下今日页 `.content` 限宽 1120 并在主区域居中，笔记正文仍整栏铺满（S28.8 不回退）；分段控件 roving tabindex（只有选中项 `tabIndex=0`）、← / → 切换焦点跟随、Home / End 到首尾；笔记本栏分隔线可聚焦、→ 两次宽度 +32、Home / End 到 150 / 420、`aria-valuenow` 跟随、按键后已写盘；主导航与每一项都有 `aria-label`、`data-tip` 与 `:focus-visible` 规则；深 × 浅 × 1200 / 860 共 20 张截图自评。
+- **走查发现并修掉一个既有缺陷**：折叠侧栏（< 880px）底部入口的键帽（命令面板「Ctrl K」、快捷键「?」）一直露在图标旁。折叠规则只藏 `.nav-key-wide`，而 `.nav-key { display: grid }` 写在 `@container` 块**之后**、同特异性，所以 `.nav-key` 从来没被藏掉过（`@container` 不加特异性）。现在用 `.nav-item .nav-key { display: none }` 高一级特异性收起；走查断言「底部三个入口的键帽全部 `display:none`、按钮不伸出 60px 栏」守着。
+- 回归：kb-regression 10 / 10、notes-layout 14 / 14、window-state 12 / 12（+ 1 既有 SKIP）、perf-opt-e2e 25 / 25。perf-ui-smoke 两遍：7 项达标，`input_to_paint_100k` 80–86 ms 超预算——与 v0.5.3 / v0.5.4 发布时的 81–95 ms 同一水平（改前构建同时段对照已排除，见技术方案 §35），非本批引入。
+- 未验：真实窗口尺寸下的人手键盘操作（走查用 CDP 真实按键事件，非合成事件，但不是人手）；所有者亲手确认。临时实例均只用测试数据目录，未访问真实用户数据。

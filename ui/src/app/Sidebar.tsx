@@ -61,6 +61,8 @@ export function Sidebar({
         type="button"
         className={active ? "nav-item active" : "nav-item"}
         data-page={entry.id}
+        aria-label={entry.label}
+        data-tip={entry.label}
         aria-current={active ? "page" : undefined}
         onClick={() => onNavigate(entry.id)}
       >
@@ -95,6 +97,8 @@ export function Sidebar({
           className="nav-item"
           id="palette-trigger"
           data-action="palette"
+          aria-label="命令面板"
+          data-tip="命令面板"
           aria-keyshortcuts="Control+k"
           onClick={onOpenPalette}
         >
@@ -104,7 +108,7 @@ export function Sidebar({
           <span className="nav-label">命令面板</span>
           <span className="nav-key nav-key-wide" aria-hidden="true">Ctrl K</span>
         </button>
-        <button type="button" className="nav-item" data-action="shortcuts" onClick={onOpenShortcuts}>
+        <button type="button" className="nav-item" data-action="shortcuts" aria-label="快捷键" data-tip="快捷键" onClick={onOpenShortcuts}>
           <span className="nav-tile">
             <Glyph name="keys" />
           </span>
@@ -112,7 +116,7 @@ export function Sidebar({
           <span className="nav-key" aria-hidden="true">?</span>
         </button>
         {/* 设置是独立窗口（从侧栏底部齿轮打开） */}
-        <button type="button" className="nav-item" data-action="open-settings" onClick={onOpenSettings}>
+        <button type="button" className="nav-item" data-action="open-settings" aria-label="设置" data-tip="设置" onClick={onOpenSettings}>
           <span className="nav-tile">
             <Glyph name="settings" />
           </span>

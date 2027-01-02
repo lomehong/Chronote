@@ -15,7 +15,8 @@ test("侧栏实际渲染选中的品牌图标，资源与母版一致", async ()
   const server = await createServer({
     root: UI,
     configFile: join(UI, "vite.config.ts"),
-    server: { middlewareMode: true, watch: null },
+    cacheDir: join(UI, "node_modules", ".vite-test-brand"),
+    server: { middlewareMode: true, watch: null, hmr: false },
     optimizeDeps: { noDiscovery: true, include: [] },
     appType: "custom",
   });
@@ -29,6 +30,8 @@ test("侧栏实际渲染选中的品牌图标，资源与母版一致", async ()
     }));
     assert.ok(/<img\b[^>]*src="\/brand\/app-icon\.svg"/.test(html), "侧栏缺少选中的品牌图标");
     assert.ok(/<img\b[^>]*alt=""/.test(html), "品牌图标应避免重复朗读名称");
+    assert.match(html, /<button[^>]*aria-label="今日"[^>]*data-tip="今日"/, "折叠导航需要独立名称与提示");
+    assert.match(html, /<button[^>]*aria-label="设置"[^>]*data-tip="设置"/, "折叠后的设置入口同样需要名称");
     assert.deepEqual(
       readFileSync(join(UI, "public", "brand", "app-icon.svg")),
       readFileSync(join(ROOT, "assets", "brand", "app-icon.svg")),

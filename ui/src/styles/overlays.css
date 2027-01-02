@@ -79,16 +79,16 @@
   white-space: nowrap;
 }
 .menu-item:hover, .menu-item.is-active { background: var(--accent); color: var(--on-accent); }
-.menu-item.is-danger { color: var(--red); }
+.menu-item.is-danger { color: var(--red-text); }
 .menu-item.is-danger:hover { background: var(--accent); color: var(--on-accent); }
-.menu-item[aria-disabled="true"] { color: var(--label-3); cursor: default; }
-.menu-item[aria-disabled="true"]:hover { background: none; color: var(--label-3); }
+.menu-item[aria-disabled="true"] { color: var(--label-2); cursor: default; }
+.menu-item[aria-disabled="true"]:hover { background: none; color: var(--label-2); }
 /* 菜单项的图标位与右侧说明（助手页的对话切换用；ui-design S23）。只有带图标的菜单才渲染图标位。 */
 .menu-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--ico-sm); color: var(--label-2); }
 .menu-ico .icon { width: var(--ico-sm); height: var(--ico-sm); }
 .menu-item:hover .menu-ico { color: inherit; }
 .menu-label { flex: 1 1 auto; min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
-.menu-meta { flex: none; margin-left: var(--sp-4); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.menu-meta { flex: none; margin-left: var(--sp-4); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
 .menu-item:hover .menu-meta { color: inherit; opacity: .8; }
 .menu-sep { height: 1px; margin: 5px var(--sp-2); background: var(--sep); }
 
@@ -96,7 +96,7 @@
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-2); }
 .cal-title { font-weight: 600; font-size: var(--fs-control); line-height: var(--lh-control); font-variant-numeric: tabular-nums; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
-.cal-wd { font-size: var(--fs-tag); line-height: 22px; color: var(--label-3); text-align: center; height: 22px; }
+.cal-wd { font-size: var(--fs-tag); line-height: 22px; color: var(--label-2); text-align: center; height: 22px; }
 .cal-day {
   height: var(--row-cal);
   border-radius: var(--r-md);
@@ -109,7 +109,7 @@
   color: var(--label);
 }
 .cal-day:hover { background: var(--fill-h); }
-.cal-day.is-today { font-weight: 600; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.cal-day.is-today { font-weight: 600; color: var(--accent-text); box-shadow: inset 0 0 0 1.5px var(--accent); }
 .cal-day[aria-selected="true"] { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .cal-foot { display: flex; justify-content: center; margin-top: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--sep); }
 
@@ -173,7 +173,7 @@
 /* 备份 / 恢复面板：进行中、检查通过清单与错误说明（技术方案 §7；ui-design §7.8） */
 .sheet-foot:empty { display: none; }
 .sheet-body .warn { color: var(--orange); }
-.sheet-body .bad { color: var(--red); }
+.sheet-body .bad { color: var(--red-text); }
 .sheet-body .path { width: 100%; }
 .sheet-progress { display: flex; align-items: center; gap: 10px; color: var(--label-2); font-size: var(--fs-control); line-height: 20px; }
 .spinner {
@@ -252,7 +252,7 @@
   font-size: var(--fs-tag);
   line-height: 16px;
   font-weight: 600;
-  color: var(--label-3);
+  color: var(--label-2);
   letter-spacing: .04em;
   margin-bottom: var(--sp-2);
 }
@@ -261,7 +261,7 @@
 .shortcuts-row dt { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; flex: none; max-width: 100%; }
 .shortcuts-row dd { margin: 0; flex: 1 1 150px; min-width: 0; font-size: var(--fs-control); line-height: 19px; color: var(--label-2); }
 .shortcut-keys { display: inline-flex; align-items: center; gap: 4px; }
-.shortcut-or { font-size: var(--fs-tag); color: var(--label-3); }
+.shortcut-or { font-size: var(--fs-tag); color: var(--label-2); }
 .kbd {
   display: inline-flex;
   align-items: center;
@@ -279,7 +279,7 @@
   color: var(--label);
   white-space: nowrap;
 }
-.shortcuts-foot { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.shortcuts-foot { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
 @media (max-width: 600px) {
   .shortcuts-groups { grid-template-columns: minmax(0, 1fr); }
 }
@@ -315,7 +315,7 @@
   flex: none;
   padding: 12px 16px;
   border-bottom: 1px solid var(--sep);
-  color: var(--label-3);
+  color: var(--label-2);
 }
 .palette-input {
   flex: 1 1 auto;
@@ -336,7 +336,7 @@
   font-size: var(--fs-tag);
   line-height: 16px;
   font-weight: 600;
-  color: var(--label-3);
+  color: var(--label-2);
   letter-spacing: .04em;
 }
 /* 每一项是不进 Tab 序的按钮（焦点始终在输入框）；高亮行与弹出菜单同一个强调色 */
@@ -360,9 +360,9 @@
 }
 .palette-item.is-active { background: var(--accent); color: var(--on-accent); }
 .palette-item-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-item-hint { flex: 0 1 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--label-3); }
+.palette-item-hint { flex: 0 1 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--label-2); }
 .palette-item.is-active .palette-item-hint { color: var(--on-accent); opacity: .8; }
-.palette-empty { margin: 0; padding: var(--sp-6) 16px; text-align: center; font-size: var(--fs-control); color: var(--label-3); }
+.palette-empty { margin: 0; padding: var(--sp-6) 16px; text-align: center; font-size: var(--fs-control); color: var(--label-2); }
 .palette-foot {
   flex: none;
   margin: 0;
@@ -370,5 +370,5 @@
   border-top: 1px solid var(--sep);
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
-  color: var(--label-3);
+  color: var(--label-2);
 }

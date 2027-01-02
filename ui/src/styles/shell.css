@@ -59,7 +59,7 @@
   font-size: var(--fs-tag);
   line-height: 15px;
   font-weight: 600;
-  color: var(--label-3);
+  color: var(--label-2);
   padding: 14px 10px var(--sp-1);
   letter-spacing: .02em;
 }
@@ -120,7 +120,7 @@
   box-shadow: var(--sh-tile-on);
 }
 .nav-foot { margin-top: auto; padding: 10px; }
-.nav-note { padding: var(--sp-1) 10px var(--sp-2); font-size: var(--fs-tag); line-height: 15px; color: var(--label-3); }
+.nav-note { padding: var(--sp-1) 10px var(--sp-2); font-size: var(--fs-tag); line-height: 15px; color: var(--label-2); }
 
 /* ---------- 主区与工具栏 ---------- */
 .main { position: relative; min-width: 0; min-height: 0; display: flex; }
@@ -139,7 +139,28 @@
 .page-title { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; letter-spacing: -.02em; }
 .page-sub { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); margin-left: var(--sp-1); }
 .page-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
-.content { padding: 22px var(--content-x) var(--sp-10); display: flex; flex-direction: column; }
+.content {
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: 22px var(--content-x) var(--sp-10);
+  display: flex;
+  flex-direction: column;
+}
+
+/* 读取中保留页面位置与文字上下文；与「没有数据」的空态严格区分。 */
+.loading-state {
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6);
+  color: var(--label-2);
+  font-size: var(--fs-control);
+  line-height: var(--lh-control);
+}
+.loading-state--compact { min-height: 96px; padding: var(--sp-4) var(--sp-3); }
 
 /* ---------- 分组卡与行 ---------- */
 .group { margin-top: var(--sp-6); }
@@ -189,7 +210,7 @@
   color: var(--label);
   padding: 6px 0;
 }
-.row.is-done .row-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.row.is-done .row-title { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-3); }
 .row-meta { display: inline-flex; align-items: center; gap: 10px; flex: none; }
 .link-count {
   display: inline-flex;
@@ -243,18 +264,39 @@
   font-size: var(--fs-control);
   line-height: var(--lh-control);
 }
+.notice > .icon { flex: none; }
+.notice-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+  flex-wrap: wrap;
+}
+.notice .nt { min-width: 0; overflow-wrap: anywhere; }
 .notice .icon { width: var(--ico); height: var(--ico); color: var(--accent); }
 .notice.is-error { background: color-mix(in srgb, var(--red) 14%, transparent); }
-.notice.is-error .icon { color: var(--red); }
-.notice .nb { color: var(--label-2); }
+.notice.is-error .icon { color: var(--red-text); }
+.notice .nb { min-width: 0; color: var(--label-2); overflow-wrap: anywhere; }
+
+/* 宽侧栏文字已经可见，不重复弹提示；折叠后由图标按钮的 data-tip 提供名称。 */
+.nav-item[data-tip]::after { content: none; }
 
 /* ---------- 窄窗口（应用壳宽度 < 880px）：侧栏收成 60px 图标栏 ---------- */
 @container (max-width: 879px) {
   .app { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
   .titlebar { padding: var(--sp-3) 0 0; justify-content: center; align-items: center; }
   .brand-copy, .nav-label, .nav-count, .nav-group, .nav-note, .nav-key-wide { display: none; }
+  /* 键帽单独用高一级的特异性收起：@container 不加特异性，下面的 .nav-key { display: grid } 同特异性且排在后面，会把 .nav-key 顶回来 */
+  .nav-item .nav-key { display: none; }
   .nav-list { padding: var(--sp-2) var(--sp-2) 0; align-items: center; }
   .nav-item { justify-content: center; width: var(--sp-10); height: var(--row-task); padding: 0; }
+  .nav-item[data-tip]::after {
+    content: attr(data-tip);
+    top: 50%;
+    left: calc(100% + var(--sp-2));
+    transform: translateY(-50%);
+  }
   .nav-foot { padding: var(--sp-2); }
   .nav-foot .nav-item { margin: 0 auto; }
   .toolbar { height: auto; min-height: var(--h-toolbar); flex-wrap: wrap; padding: var(--sp-2) 132px var(--sp-2) var(--sp-4); row-gap: 6px; }

@@ -1,6 +1,7 @@
 // 分段控件（ui-design v0.3 §5）：单选语义（role=radiogroup / radio），方向键切换并选中。
 
 import type { KeyboardEvent } from "react";
+import { segmentIndexForKey } from "./segmentedNavigation.ts";
 
 export interface SegOption<T extends string> {
   value: T;
@@ -19,10 +20,9 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
 }) {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
     const index = options.findIndex((o) => o.value === value);
-    const forward = e.key === "ArrowRight" || e.key === "ArrowDown";
-    const nextIndex = (index + (forward ? 1 : -1) + options.length) % options.length;
+    const nextIndex = segmentIndexForKey(e.key, index, options.length);
+    if (nextIndex === null) return;
     const next = options[nextIndex];
     if (!next) return;
     e.preventDefault();
@@ -39,6 +39,7 @@ export function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={o.value === value}
+          tabIndex={o.value === value ? 0 : -1}
           onClick={() => onChange(o.value)}
         >
           {o.label}

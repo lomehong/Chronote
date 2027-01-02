@@ -17,9 +17,10 @@ export function NoticeBar({ notice, onClose }: { notice: Notice | null; onClose:
   return (
     <div className={error ? "notice is-error" : "notice"} role={error ? "alert" : "status"}>
       <Icon name={error ? "warn" : "info"} />
-      <span className="nt">{notice.title}</span>
-      {notice.body ? <span className="nb">{notice.body}</span> : null}
-      <span className="spacer" />
+      <span className="notice-copy">
+        <span className="nt">{notice.title}</span>
+        {notice.body ? <span className="nb">{notice.body}</span> : null}
+      </span>
       {notice.actionLabel && notice.onAction ? (
         <button type="button" className="btn btn--sm" onClick={notice.onAction}>
           {notice.actionLabel}

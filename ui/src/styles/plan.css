@@ -39,7 +39,7 @@
   color: var(--label);
   font-variant-numeric: tabular-nums;
 }
-.day-cell.is-today .day-wd, .day-cell.is-today .day-num { color: var(--accent); }
+.day-cell.is-today .day-wd, .day-cell.is-today .day-num { color: var(--accent-text); }
 .day-cell.is-today .day-num::after {
   content: "";
   display: inline-block;
@@ -62,7 +62,7 @@
   transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
 }
 .day-add .icon { width: var(--tile-glyph); height: var(--tile-glyph); }
-.day-add:hover { background: var(--accent-tint); color: var(--accent); }
+.day-add:hover { background: var(--accent-tint); color: var(--accent-text); }
 .day-add:active { transform: scale(.92); }
 
 .plan-task {
@@ -86,8 +86,8 @@
   color: var(--label);
   padding: 2px 0;
 }
-.plan-task.is-done .plan-task-title { color: var(--label-3); text-decoration: line-through; text-decoration-color: var(--label-3); }
-.day-empty { padding: var(--sp-1) var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-3); }
+.plan-task.is-done .plan-task-title { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.day-empty { padding: var(--sp-1) var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--label-2); }
 
 @media (hover: hover) and (pointer: fine) {
   .plan-task:hover { background: var(--fill); }

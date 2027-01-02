@@ -2057,6 +2057,7 @@ export function SettingsApp({ initialInfo }: { initialInfo: SettingsInfo | null 
                   type="button"
                   className={active ? "nav-item active" : "nav-item"}
                   data-value={entry.id}
+                  aria-label={entry.label}
                   aria-current={active ? "page" : undefined}
                   onClick={() => setView(entry.id)}
                 >
