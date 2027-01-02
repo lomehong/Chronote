@@ -29,7 +29,7 @@ pulldown-cmark-escape = "0.11"
 # 印象笔记导入（技术方案 §29）：解析 .enex / ENML（XML）。0.42 已在依赖树里（tauri-codegen → plist），不新增包；
 # `escape-html` 让它认 HTML 命名实体（ENML 里的 &nbsp; 这类）。
 quick-xml = { version = "0.42", features = ["escape-html"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # tray-icon：系统托盘（托盘图标 + 右键菜单，技术方案 §23）；不引入托盘相关的 JS API，权限清单不变。
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
