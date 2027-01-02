@@ -104,6 +104,10 @@ Windows VFS 的 `winFetch` 只在 `pMapRegion == 0` 时按**当时**的文件大
 - 原始日志（仓库外）：`F:\cargo-target\walkthroughs\perf-2027-01-02\`——`base-*`（基线 3 轮）、`evidence-*`（实现前的证据探针）、`c1-*`（codegen-units A/B）、`final-*`（改后 3 轮）、`gate-*`（全量门）、`smoke-*`、`build-*`。
 - 所有者明确指示「提交推送发新版」；发布验证见 §4.1。
 
+## 4.1 发布验证（2027-01-02）
+
+所有者明确指示「提交推送发新版」。提交 `2f56879`（perf）、`88c8ccf`（docs）、`dd094bd`（发版 v0.5.4）；推送走直连，tag `v0.5.4`。CI 53238163183 **success**，Release 53238198636 **success**（02:50:45Z → 03:21:03Z，Build signed NSIS release）。`verify-release.mjs 0.5.4`：**7 / 7**——minisign 签名与 trusted comment（version:0.5.4）、latest.json 版本 / windows-x86_64 / 签名一致 / 下载地址指向该 tag、安装包含双 exe；安装包 15,683,678 字节，SHA-256 `7ceb942ed32f7ff99ac35ae851df8819059a4a22b8fbd3aff5458010b5496c71`。解包冒烟本机 3 / 4（等 WebView2 调试端口超时——已安装版单实例在运行，与历次发布相同；解包出的 `chronote.exe` 25,394,688 字节），CI 上同样 3 / 4（步骤日志 SUMMARY 3/4，runner 缺 WebView2 运行时；应用本身已启动并写了每日快照）。发布说明已用 `gh release edit` 写入（含固定两行：数据库结构变更：否；回滚方式：直接覆盖安装 v0.5.3；以及 §6 的已知问题）。发布后几分钟内所有者已安装的应用自动更新到 0.5.4（运行中进程的文件版本已是 0.5.4）——本轮改动已在真实库上生效。资产经代理用 `curl -C -` 从 `releases/download/v0.5.4/` 公开地址下载（`api.github.com` 的资产端点未认证会撞速率限制）。
+
 ## 5. 量过但没动的（如实记录）
 
 - **把搜索扫描搬到 Rust**（流式读正文 + memchr 首字节跳跃）：见 §3，比 LIKE 慢 30%；差分断言结果相同，但代价更高。还发现一个陷阱：首字节在中文正文里很密（搜「性能」时满篇「性」），每遇一个候选就重启 `memchr` 的写法会被重启开销吃掉，要单遍迭代——但即使这样也没有收益，因为地板在 I/O。**不加 `memchr` 依赖**。
